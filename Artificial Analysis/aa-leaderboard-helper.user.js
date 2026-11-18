@@ -43,7 +43,6 @@
     const CUSTOM_COL_COST_TIME = 'cost-per-time';
     const CUSTOM_COL_FC = 'frontiercode';
     const CUSTOM_COL_TB = 'terminalbench';
-    const CUSTOM_COL_AVG_TOKS = 'avg-tok-s';
     const CUSTOM_COL_AVG_TOK_MIN = 'avg-tok-min';
     const CUSTOM_COL_TOTAL_TOK_OUT = 'total-tok-out';
     const MOVED_COL_ATTR = 'data-aa-moved-col';
@@ -874,6 +873,7 @@
                     scoreCache.set(key, {
                         fc: prev ? prev.fc : null,
                         tb: prev ? prev.tb : null,
+                        hasIntel: prev ? Boolean(prev.hasIntel) : false,
                         cost: costVal,
                         time: timeVal,
                         avgTokS: avgVal,
@@ -922,6 +922,7 @@
             scoreCache.set(key, {
                 fc: parsePercentValue(fcText),
                 tb: parsePercentValue(tbText),
+                hasIntel: true,
                 cost: costVal,
                 time: timeVal,
                 avgTokS: avgVal,
@@ -930,7 +931,7 @@
         return true;
     }
 
-    function hasMissingCacheForVisibleRows(table, checkSpeedOnly = false) {
+    function hasMissingCacheForVisibleRows(table) {
         const tbody = table.querySelector('tbody');
         if (!tbody) return false;
         let currentParentName = '';
@@ -942,8 +943,7 @@
             }
             const key = `${info.modelName}|||${info.variantName}`;
             const entry = scoreCache.get(key);
-            if (!entry) return true;
-            if (checkSpeedOnly && entry.avgTokS === undefined) return true;
+            if (!entry || !entry.hasIntel) return true;
         }
         return false;
     }
@@ -989,41 +989,6 @@
                 await waitForCondition(() => {
                     const { fcIdx } = findMetricIndicesInDom(table);
                     return fcIdx === -1;
-                }, 3000, 25);
-                await waitFrames(1);
-            }
-        } finally {
-            if (tableObserver) tableObserver.takeRecords();
-            isSyncing = false;
-        }
-    }
-
-    async function ensureSpeedCached(table) {
-        if (IS_EXPORTED_SNAPSHOT && snapshotInitialized) return;
-        harvestScoresFromVisibleDom(table);
-        if (findMetricIndicesInDom(table).avgTokSIdx !== -1) return;
-        if (!hasMissingCacheForVisibleRows(table, true)) return;
-
-        const { superRow } = getHeaderRows(table);
-        if (!superRow) return;
-        const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
-        const speedBtn = speedSuperTh && speedSuperTh.querySelector('button');
-        if (!speedBtn) return;
-
-        isSyncing = true;
-        try {
-            restoreMovedFrontGroups(table);
-            speedBtn.click();
-            const expandedOk = await waitForCondition(() => {
-                return findMetricIndicesInDom(table).avgTokSIdx !== -1;
-            }, 3000, 25);
-
-            if (expandedOk) {
-                await waitFrames(1);
-                harvestScoresFromVisibleDom(table);
-                speedBtn.click();
-                await waitForCondition(() => {
-                    return findMetricIndicesInDom(table).avgTokSIdx === -1;
                 }, 3000, 25);
                 await waitFrames(1);
             }
@@ -1287,42 +1252,31 @@
             if (!superRow || !metricRow || !tbody) return;
 
             const nativeHeaders = getNativeMetricHeaders(table);
-            const timeTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('Time per Task'));
-            if (!timeTh) return;
-
             const nativeAvgTh = nativeHeaders.find((th) => {
                 const t = cleanText(th.textContent);
                 return t.startsWith('Average') && t.toLowerCase().includes('tok/s');
             });
-            const hasNativeAvg = Boolean(nativeAvgTh);
-            const addedSpeedCols = hasNativeAvg ? 2 : 3;
-
             const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
-            const alreadyInjected = Boolean(metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`));
-            updateSuperThColspan(speedSuperTh, alreadyInjected, addedSpeedCols);
 
-            let avgAnchorTh;
-            if (hasNativeAvg) {
-                removeCustomColsByTypes(table, [CUSTOM_COL_AVG_TOKS]);
-                avgAnchorTh = nativeAvgTh;
-            } else {
-                avgAnchorTh = upsertMetricThAfter(
-                    table,
-                    metricRow,
-                    CUSTOM_COL_AVG_TOKS,
-                    timeTh,
-                    'Average',
-                    'Average output speed (tokens/second)',
-                    '105px',
-                    'tok/s'
-                );
+            // Collapsed Speed: keep default (only Time per Task); reveal Average tok/min & Total Token Output when Speed is expanded
+            if (!nativeAvgTh) {
+                if (speedSuperTh && speedSuperTh.dataset.aaOrigColspan) {
+                    speedSuperTh.setAttribute('colspan', speedSuperTh.dataset.aaOrigColspan);
+                    delete speedSuperTh.dataset.aaOrigColspan;
+                    delete speedSuperTh.dataset.aaAddedCols;
+                }
+                removeCustomColsByTypes(table, [CUSTOM_COL_AVG_TOK_MIN, CUSTOM_COL_TOTAL_TOK_OUT]);
+                return;
             }
+
+            const alreadyInjected = Boolean(metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`));
+            updateSuperThColspan(speedSuperTh, alreadyInjected, 2);
 
             const avgTokMinTh = upsertMetricThAfter(
                 table,
                 metricRow,
                 CUSTOM_COL_AVG_TOK_MIN,
-                avgAnchorTh,
+                nativeAvgTh,
                 'Average',
                 'Average output speed (tokens/minute = tok/s × 60)',
                 '115px',
@@ -1348,15 +1302,15 @@
 
                 const nativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
                 const timeTd = timeCurIdx !== -1 ? nativeTds[timeCurIdx] : null;
-                const avgTd = hasNativeAvg && avgTokSIdx !== -1 ? nativeTds[avgTokSIdx] : null;
-                if (!timeTd && !avgTd) continue;
+                const avgTd = avgTokSIdx !== -1 ? nativeTds[avgTokSIdx] : null;
+                if (!avgTd) continue;
 
                 const cached = scoreCache.get(`${info.modelName}|||${info.variantName}`);
                 const liveTimeVal = timeTd ? parseMinutesValue(timeTd.textContent) : null;
                 const effectiveTime = liveTimeVal !== null ? liveTimeVal : cached ? cached.time : null;
                 if (cached && liveTimeVal !== null) cached.time = liveTimeVal;
 
-                const liveAvgVal = avgTd ? parseNumberValue(avgTd.textContent) : null;
+                const liveAvgVal = parseNumberValue(avgTd.textContent);
                 const effectiveAvg =
                     liveAvgVal !== null
                         ? liveAvgVal
@@ -1365,26 +1319,11 @@
                           : null;
                 if (cached && liveAvgVal !== null) cached.avgTokS = liveAvgVal;
 
-                let avgAnchorTd = avgTd;
-                if (!hasNativeAvg) {
-                    avgAnchorTd = upsertSyntheticCellAfter(
-                        tr,
-                        CUSTOM_COL_AVG_TOKS,
-                        timeTd,
-                        info.isChild,
-                        expParent,
-                        formatTokPerSec(effectiveAvg),
-                        effectiveAvg,
-                        '105px'
-                    );
-                }
-                if (!avgAnchorTd) continue;
-
                 const avgTokMinVal = computeAvgTokMin(effectiveAvg);
                 const avgTokMinTd = upsertSyntheticCellAfter(
                     tr,
                     CUSTOM_COL_AVG_TOK_MIN,
-                    avgAnchorTd,
+                    avgTd,
                     info.isChild,
                     expParent,
                     formatWholeNumber(avgTokMinVal),
@@ -2121,22 +2060,6 @@
                     }
                 }
             }
-            if (findMetricIndicesInDom(table).avgTokSIdx === -1) {
-                const { superRow } = getHeaderRows(table);
-                const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
-                const speedBtn = speedSuperTh && speedSuperTh.querySelector('button');
-                if (speedBtn) {
-                    speedBtn.click();
-                    const ok = await waitForCondition(() => findMetricIndicesInDom(table).avgTokSIdx !== -1, 3000, 25);
-                    if (ok) {
-                        await waitFrames(1);
-                        harvestScoresFromVisibleDom(table);
-                        speedBtn.click();
-                        await waitForCondition(() => findMetricIndicesInDom(table).avgTokSIdx === -1, 3000, 25);
-                        await waitFrames(1);
-                    }
-                }
-            }
 
             harvestVariantSnapshotsFromVisibleDom(table);
 
@@ -2205,12 +2128,6 @@
         );
 
         const avgTokSVal = cached && cached.avgTokS !== undefined ? cached.avgTokS : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOKS}"]`),
-            formatTokPerSec(avgTokSVal),
-            avgTokSVal
-        );
-
         const avgTokMinVal = computeAvgTokMin(avgTokSVal);
         updateCustomTdContent(
             tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`),
@@ -2491,7 +2408,6 @@
         if (
             customCol === CUSTOM_COL_CAI_COST ||
             customCol === CUSTOM_COL_COST_TIME ||
-            customCol === CUSTOM_COL_AVG_TOKS ||
             customCol === CUSTOM_COL_AVG_TOK_MIN ||
             customCol === CUSTOM_COL_TOTAL_TOK_OUT
         ) {
@@ -2502,7 +2418,6 @@
                     let fmt = '#,##0';
                     if (customCol === CUSTOM_COL_CAI_COST) fmt = '0.0" / $"';
                     else if (customCol === CUSTOM_COL_COST_TIME) fmt = '$#,##0.0" / min"';
-                    else if (customCol === CUSTOM_COL_AVG_TOKS) fmt = Number.isInteger(num) ? '#,##0' : '#,##0.0';
                     return { t: 'n', v: num, z: fmt };
                 }
             }
@@ -2529,9 +2444,8 @@
                 await toggleExpandAll(true);
             }
 
-            updateFloatingUI('Calculating scores...');
-            await ensureSpeedCached(table);
             if (showCodingAgentIndex) {
+                updateFloatingUI('Calculating scores...');
                 await ensureScoresCached(table);
             }
             moveFrontGroupsAfterModel(table);
@@ -4305,7 +4219,6 @@ ${'<'}/script>
                 stampOriginalOrder(table);
             }
 
-            await ensureSpeedCached(table);
             if (showCodingAgentIndex) {
                 await ensureScoresCached(table);
             }
