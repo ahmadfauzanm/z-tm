@@ -31,14 +31,25 @@
     const STORAGE_KEY_ACTIVE_PRESET = IS_EXPORTED_SNAPSHOT
         ? `${SNAP_STORAGE_PREFIX}active_preset`
         : 'aa_helper_active_preset_v1';
+    const STORAGE_KEY_GROUP_ORDER = IS_EXPORTED_SNAPSHOT
+        ? `${SNAP_STORAGE_PREFIX}group_order`
+        : 'aa_helper_group_order_v1';
+    const STORAGE_KEY_FULL_WIDTH = IS_EXPORTED_SNAPSHOT
+        ? `${SNAP_STORAGE_PREFIX}full_width`
+        : 'aa_helper_full_width_v1';
     const CUSTOM_COL_ATTR = 'data-aa-custom-col';
     const CUSTOM_COL_VALUE = 'coding-agent-index';
     const CUSTOM_COL_CAI_COST = 'cai-cost-per-task';
     const CUSTOM_COL_COST_TIME = 'cost-per-time';
     const CUSTOM_COL_FC = 'frontiercode';
     const CUSTOM_COL_TB = 'terminalbench';
+    const CUSTOM_COL_AVG_TOKS = 'avg-tok-s';
+    const CUSTOM_COL_AVG_TOK_MIN = 'avg-tok-min';
+    const CUSTOM_COL_TOTAL_TOK_OUT = 'total-tok-out';
     const MOVED_COL_ATTR = 'data-aa-moved-col';
     const MOVED_GROUP_ATTR = 'data-aa-moved-group';
+    const NATIVE_GROUP_ORDER = ['Intelligence', 'Price', 'Speed', 'Latency', 'Features'];
+    const DEFAULT_GROUP_ORDER = ['Price', 'Speed', 'Intelligence', 'Latency', 'Features'];
     const ORIG_NATIVE_IDX_ATTR = 'data-aa-orig-native-idx';
     const INTEL_ANCHOR_ATTR = 'data-aa-intel-anchor';
     const ORIG_INDEX_ATTR = 'data-aa-orig-idx';
@@ -106,6 +117,35 @@
         if (stored !== null) return stored !== 'false';
         if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialShowCai === 'boolean') return cfg.initialShowCai;
         return true;
+    })();
+    function normalizeGroupOrder(raw) {
+        if (!Array.isArray(raw)) return [...DEFAULT_GROUP_ORDER];
+        const valid = raw.filter((g) => NATIVE_GROUP_ORDER.includes(g));
+        const unique = Array.from(new Set(valid));
+        for (const g of DEFAULT_GROUP_ORDER) {
+            if (!unique.includes(g)) unique.push(g);
+        }
+        return unique;
+    }
+    let groupOrder = (() => {
+        const stored = safeGetStorage(STORAGE_KEY_GROUP_ORDER);
+        if (stored) {
+            try {
+                return normalizeGroupOrder(JSON.parse(stored));
+            } catch {
+                // ignore
+            }
+        }
+        if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialGroupOrder)) {
+            return normalizeGroupOrder(cfg.initialGroupOrder);
+        }
+        return [...DEFAULT_GROUP_ORDER];
+    })();
+    let fullWidthMode = (() => {
+        const stored = safeGetStorage(STORAGE_KEY_FULL_WIDTH);
+        if (stored !== null) return stored === 'true';
+        if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialFullWidth === 'boolean') return cfg.initialFullWidth;
+        return false;
     })();
     let customSortCol = null; // null | CUSTOM_COL_VALUE | CUSTOM_COL_FC | CUSTOM_COL_TB
     let customSortDir = null; // null | 'desc' | 'asc'
@@ -276,51 +316,60 @@
         return nativeSuperThs[1] || null;
     }
 
-    function getSuperGroupLayout(superRow) {
+    function getSuperGroupSpans(superRow) {
         const modelSuperTh = superRow.querySelector(`th:not([${CUSTOM_COL_ATTR}])`);
-        const priceSuperTh = findSuperThByPrefix(superRow, 'Price');
-        const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
-        const intelSuperTh = getIntelSuperTh(superRow);
-        if (!modelSuperTh || !priceSuperTh || !intelSuperTh) return null;
-
+        if (!modelSuperTh) return null;
         const modelSpan = parseInt(modelSuperTh.getAttribute('colspan') || '1', 10);
-        const priceSpan = parseInt(priceSuperTh.getAttribute('colspan') || '1', 10);
-        const speedSpan = speedSuperTh ? parseInt(speedSuperTh.getAttribute('colspan') || '1', 10) : 0;
-        const intelSpan = intelSuperTh.dataset.aaOrigColspan
-            ? parseInt(intelSuperTh.dataset.aaOrigColspan, 10)
-            : parseInt(intelSuperTh.getAttribute('colspan') || '1', 10);
-        return { modelSuperTh, priceSuperTh, speedSuperTh, intelSuperTh, modelSpan, priceSpan, speedSpan, intelSpan };
+        const spansMap = new Map();
+        for (const gName of NATIVE_GROUP_ORDER) {
+            const sth = findSuperThByPrefix(superRow, gName);
+            if (!sth) continue;
+            const origSpan = sth.dataset.aaOrigColspan
+                ? parseInt(sth.dataset.aaOrigColspan, 10)
+                : parseInt(sth.getAttribute('colspan') || '1', 10);
+            spansMap.set(gName, { superTh: sth, origSpan });
+        }
+        return { modelSuperTh, modelSpan, spansMap };
     }
 
-    function alignFrontGroupsCells(rowEl, cellSelector, modelSpan, priceSpan, speedSpan, intelSpan) {
+    function alignRowByGroupOrder(rowEl, cellSelector, modelSpan, spansMap, targetOrder, tagCells) {
         const nativeCells = Array.from(rowEl.querySelectorAll(`${cellSelector}:not([${CUSTOM_COL_ATTR}])`));
-        if (nativeCells.length < modelSpan + priceSpan + speedSpan + intelSpan) return;
-
-        const movedPriceCells = nativeCells.filter((el) => el.getAttribute(MOVED_GROUP_ATTR) === 'price');
-        const movedSpeedCells = nativeCells.filter((el) => el.getAttribute(MOVED_GROUP_ATTR) === 'speed');
-        const alreadyPrice = movedPriceCells.length;
-        const alreadySpeed = movedSpeedCells.length;
-        const neededPrice = Math.max(0, priceSpan - alreadyPrice);
-        const neededSpeed = Math.max(0, speedSpan - alreadySpeed);
-
+        if (nativeCells.length <= modelSpan) return;
         const anchorHead = nativeCells[modelSpan - 1];
         if (!anchorHead) return;
 
-        const unmovedPriceStart = modelSpan + alreadyPrice + alreadySpeed + intelSpan;
-        const newPriceCells = neededPrice > 0 ? nativeCells.slice(unmovedPriceStart, unmovedPriceStart + neededPrice) : [];
-        const unmovedSpeedStart = unmovedPriceStart + neededPrice;
-        const newSpeedCells = neededSpeed > 0 ? nativeCells.slice(unmovedSpeedStart, unmovedSpeedStart + neededSpeed) : [];
+        const hasAnyMoved = nativeCells.some((el) => el.hasAttribute(MOVED_GROUP_ATTR));
+        const grouped = new Map();
+        for (const gName of NATIVE_GROUP_ORDER) grouped.set(gName, []);
 
-        const groupsToAlign = [
-            { tag: 'price', cells: movedPriceCells.concat(newPriceCells) },
-            { tag: 'speed', cells: movedSpeedCells.concat(newSpeedCells) },
-        ];
+        if (!hasAnyMoved) {
+            let cursor = modelSpan;
+            for (const gName of NATIVE_GROUP_ORDER) {
+                const info = spansMap.get(gName);
+                if (!info) continue;
+                const slice = nativeCells.slice(cursor, cursor + info.origSpan);
+                grouped.set(gName, slice);
+                cursor += info.origSpan;
+            }
+        } else {
+            for (const cell of nativeCells) {
+                const gName = cell.getAttribute(MOVED_GROUP_ATTR);
+                if (gName && grouped.has(gName)) {
+                    grouped.get(gName).push(cell);
+                }
+            }
+        }
 
         let refAfter = anchorHead;
-        for (const grp of groupsToAlign) {
-            for (const cell of grp.cells) {
-                if (cell.getAttribute(MOVED_GROUP_ATTR) !== grp.tag) {
-                    cell.setAttribute(MOVED_GROUP_ATTR, grp.tag);
+        for (const gName of targetOrder) {
+            const cells = grouped.get(gName) || [];
+            for (const cell of cells) {
+                if (tagCells) {
+                    if (cell.getAttribute(MOVED_GROUP_ATTR) !== gName) {
+                        cell.setAttribute(MOVED_GROUP_ATTR, gName);
+                    }
+                } else if (cell.hasAttribute(MOVED_GROUP_ATTR)) {
+                    cell.removeAttribute(MOVED_GROUP_ATTR);
                 }
                 if (refAfter.nextElementSibling !== cell) {
                     rowEl.insertBefore(cell, refAfter.nextElementSibling);
@@ -335,15 +384,17 @@
         runWithoutObserving(() => {
             const { superRow, metricRow } = getHeaderRows(table);
             if (!superRow || !metricRow) return;
-            const layout = getSuperGroupLayout(superRow);
+            const layout = getSuperGroupSpans(superRow);
             if (!layout) return;
 
-            const { modelSuperTh, priceSuperTh, speedSuperTh, modelSpan, priceSpan, speedSpan, intelSpan } = layout;
+            const { modelSuperTh, modelSpan, spansMap } = layout;
             let superAnchor = modelSuperTh;
-            for (const [tag, sth] of [['price', priceSuperTh], ['speed', speedSuperTh]]) {
-                if (!sth) continue;
-                if (sth.getAttribute(MOVED_GROUP_ATTR) !== tag) {
-                    sth.setAttribute(MOVED_GROUP_ATTR, tag);
+            for (const gName of groupOrder) {
+                const info = spansMap.get(gName);
+                if (!info) continue;
+                const sth = info.superTh;
+                if (sth.getAttribute(MOVED_GROUP_ATTR) !== gName) {
+                    sth.setAttribute(MOVED_GROUP_ATTR, gName);
                 }
                 if (superAnchor.nextElementSibling !== sth) {
                     superRow.insertBefore(sth, superAnchor.nextElementSibling);
@@ -351,13 +402,14 @@
                 superAnchor = sth;
             }
 
-            alignFrontGroupsCells(metricRow, 'th', modelSpan, priceSpan, speedSpan, intelSpan);
+            alignRowByGroupOrder(metricRow, 'th', modelSpan, spansMap, groupOrder, true);
             const tbody = table.querySelector('tbody');
             if (tbody) {
                 Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}])`)).forEach((tr) => {
-                    alignFrontGroupsCells(tr, 'td', modelSpan, priceSpan, speedSpan, intelSpan);
+                    alignRowByGroupOrder(tr, 'td', modelSpan, spansMap, groupOrder, true);
                 });
             }
+            attachSuperHeaderDragAndDrop(table);
         });
     }
 
@@ -366,51 +418,157 @@
         runWithoutObserving(() => {
             const { superRow, metricRow } = getHeaderRows(table);
             if (!superRow || !metricRow) return;
-            const layout = getSuperGroupLayout(superRow);
+            const layout = getSuperGroupSpans(superRow);
             if (!layout) return;
 
-            const { priceSuperTh, speedSuperTh, intelSuperTh, modelSpan, intelSpan } = layout;
-            let superAnchor = intelSuperTh;
-            for (const sth of [priceSuperTh, speedSuperTh]) {
-                if (!sth) continue;
+            const { modelSuperTh, modelSpan, spansMap } = layout;
+            let superAnchor = modelSuperTh;
+            for (const gName of NATIVE_GROUP_ORDER) {
+                const info = spansMap.get(gName);
+                if (!info) continue;
+                const sth = info.superTh;
                 if (sth.hasAttribute(MOVED_GROUP_ATTR)) {
                     sth.removeAttribute(MOVED_GROUP_ATTR);
-                    if (superAnchor.nextElementSibling !== sth) {
-                        superRow.insertBefore(sth, superAnchor.nextElementSibling);
-                    }
+                }
+                if (superAnchor.nextElementSibling !== sth) {
+                    superRow.insertBefore(sth, superAnchor.nextElementSibling);
                 }
                 superAnchor = sth;
             }
 
-            const restoreRow = (rowEl, cellSelector) => {
-                const nativeCells = Array.from(rowEl.querySelectorAll(`${cellSelector}:not([${CUSTOM_COL_ATTR}])`));
-                const movedPriceCells = nativeCells.filter((el) => el.getAttribute(MOVED_GROUP_ATTR) === 'price');
-                const movedSpeedCells = nativeCells.filter((el) => el.getAttribute(MOVED_GROUP_ATTR) === 'speed');
-                const totalMoved = movedPriceCells.length + movedSpeedCells.length;
-                if (totalMoved === 0) return;
-
-                const lastIntelIdx = modelSpan + totalMoved + intelSpan - 1;
-                const lastIntelCell = nativeCells[lastIntelIdx];
-                if (!lastIntelCell) return;
-
-                let refAfter = lastIntelCell;
-                for (const cell of movedPriceCells.concat(movedSpeedCells)) {
-                    cell.removeAttribute(MOVED_GROUP_ATTR);
-                    if (refAfter.nextElementSibling !== cell) {
-                        rowEl.insertBefore(cell, refAfter.nextElementSibling);
-                    }
-                    refAfter = cell;
-                }
-            };
-
-            restoreRow(metricRow, 'th');
+            alignRowByGroupOrder(metricRow, 'th', modelSpan, spansMap, NATIVE_GROUP_ORDER, false);
             const tbody = table.querySelector('tbody');
             if (tbody) {
                 Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}])`)).forEach((tr) => {
-                    restoreRow(tr, 'td');
+                    alignRowByGroupOrder(tr, 'td', modelSpan, spansMap, NATIVE_GROUP_ORDER, false);
                 });
             }
         });
+    }
+
+    let draggedGroupName = null;
+    function attachSuperHeaderDragAndDrop(table) {
+        const { superRow } = getHeaderRows(table);
+        if (!superRow) return;
+        for (const gName of NATIVE_GROUP_ORDER) {
+            const sth = findSuperThByPrefix(superRow, gName);
+            if (!sth) continue;
+            sth.setAttribute('draggable', 'true');
+            sth.dataset.aaDndGroup = gName;
+            if (!sth.title) sth.title = 'Drag kiri/kanan untuk mengubah urutan grup header';
+            if (sth.dataset.aaDndAttached) continue;
+            sth.dataset.aaDndAttached = '1';
+
+            sth.addEventListener('dragstart', (e) => {
+                draggedGroupName = sth.dataset.aaDndGroup || null;
+                sth.classList.add('aa-dnd-dragging');
+                if (e.dataTransfer) {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', draggedGroupName || '');
+                }
+            });
+            sth.addEventListener('dragover', (e) => {
+                if (!draggedGroupName || draggedGroupName === sth.dataset.aaDndGroup) return;
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                const rect = sth.getBoundingClientRect();
+                const isLeft = e.clientX < rect.left + rect.width / 2;
+                sth.classList.toggle('aa-dnd-over-left', isLeft);
+                sth.classList.toggle('aa-dnd-over-right', !isLeft);
+            });
+            sth.addEventListener('dragleave', () => {
+                sth.classList.remove('aa-dnd-over-left', 'aa-dnd-over-right');
+            });
+            sth.addEventListener('drop', (e) => {
+                e.preventDefault();
+                const targetGroup = sth.dataset.aaDndGroup;
+                const rect = sth.getBoundingClientRect();
+                const insertBefore = e.clientX < rect.left + rect.width / 2;
+                sth.classList.remove('aa-dnd-over-left', 'aa-dnd-over-right');
+                if (!draggedGroupName || !targetGroup || draggedGroupName === targetGroup) return;
+
+                const nextOrder = groupOrder.filter((g) => g !== draggedGroupName);
+                let targetIdx = nextOrder.indexOf(targetGroup);
+                if (targetIdx === -1) return;
+                if (!insertBefore) targetIdx += 1;
+                nextOrder.splice(targetIdx, 0, draggedGroupName);
+                groupOrder = normalizeGroupOrder(nextOrder);
+                safeSetStorage(STORAGE_KEY_GROUP_ORDER, JSON.stringify(groupOrder));
+                draggedGroupName = null;
+                fullSync();
+            });
+            sth.addEventListener('dragend', () => {
+                draggedGroupName = null;
+                superRow.querySelectorAll('th').forEach((el) => {
+                    el.classList.remove('aa-dnd-dragging', 'aa-dnd-over-left', 'aa-dnd-over-right');
+                });
+            });
+        }
+    }
+
+    function applyFullWidthState(table) {
+        if (document.body) {
+            document.body.classList.toggle('aa-helper-fullwidth', fullWidthMode);
+        }
+        if (!table) return;
+        const wrap = table.parentElement;
+        if (wrap) wrap.classList.add('aa-helper-scroll-wrap');
+        const container = table.closest('.container');
+        if (container) container.classList.add('aa-helper-wide-container');
+    }
+
+    function attachTableHorizontalScroll(table) {
+        if (!table) return;
+        applyFullWidthState(table);
+        const wrap = table.parentElement;
+        if (!wrap || wrap.dataset.aaHscrollAttached) return;
+        wrap.dataset.aaHscrollAttached = '1';
+
+        let isDown = false;
+        let dragging = false;
+        let startX = 0;
+        let startScrollLeft = 0;
+
+        wrap.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            if (e.target.closest('button, a, input, select, textarea, [draggable="true"]')) return;
+            const sel = window.getSelection();
+            if (sel && sel.toString().length > 0) return;
+            isDown = true;
+            dragging = false;
+            startX = e.clientX;
+            startScrollLeft = wrap.scrollLeft;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isDown) return;
+            const dx = e.clientX - startX;
+            if (!dragging && Math.abs(dx) > 5) {
+                dragging = true;
+                wrap.classList.add('aa-helper-dragging');
+            }
+            if (dragging) {
+                wrap.scrollLeft = startScrollLeft - dx;
+            }
+        });
+
+        window.addEventListener('mouseup', () => {
+            if (!isDown) return;
+            isDown = false;
+            dragging = false;
+            wrap.classList.remove('aa-helper-dragging');
+        });
+
+        wrap.addEventListener(
+            'wheel',
+            (e) => {
+                if (e.shiftKey && Math.abs(e.deltaY) > 0) {
+                    e.preventDefault();
+                    wrap.scrollLeft += e.deltaY;
+                }
+            },
+            { passive: false }
+        );
     }
 
     function ensureHelperStyles() {
@@ -437,6 +595,43 @@
             body.aa-helper-cai-on table tbody tr td:first-child span.text-neutral-500 {
                 font-size: 11px;
                 line-height: 1.25;
+            }
+            table thead tr:nth-child(1) th:first-child,
+            table thead tr:nth-child(2) th:first-child,
+            table tbody tr td:first-child {
+                position: sticky;
+                left: 0;
+            }
+            table tbody tr td:first-child {
+                z-index: 10;
+                background-color: hsl(var(--background, 0 0% 100%));
+            }
+            .aa-helper-scroll-wrap {
+                overflow-x: auto !important;
+                scrollbar-width: thin;
+                cursor: grab;
+            }
+            .aa-helper-scroll-wrap.aa-helper-dragging {
+                cursor: grabbing !important;
+                user-select: none !important;
+            }
+            body.aa-helper-fullwidth .aa-helper-wide-container {
+                max-width: 100% !important;
+                width: 100% !important;
+                padding-left: 16px !important;
+                padding-right: 16px !important;
+            }
+            table thead tr:nth-child(1) th[draggable="true"] {
+                cursor: grab;
+            }
+            table thead tr:nth-child(1) th.aa-dnd-dragging {
+                opacity: 0.45;
+            }
+            table thead tr:nth-child(1) th.aa-dnd-over-left {
+                box-shadow: inset 3px 0 0 0 #2563eb;
+            }
+            table thead tr:nth-child(1) th.aa-dnd-over-right {
+                box-shadow: inset -3px 0 0 0 #2563eb;
             }
         `;
         document.head.appendChild(style);
@@ -588,6 +783,34 @@
         return `${val.toFixed(1)}%`;
     }
 
+    function parseNumberValue(text) {
+        if (!text) return null;
+        const cleaned = cleanText(text).replace(/\u2212/g, '-').replace(/,/g, '');
+        if (!cleaned || cleaned === '--' || cleaned === 'N/A' || cleaned === '-') return null;
+        const val = parseFloat(cleaned);
+        return Number.isFinite(val) ? val : null;
+    }
+
+    function computeAvgTokMin(avgTokS) {
+        if (avgTokS === null || !Number.isFinite(avgTokS)) return null;
+        return avgTokS * 60;
+    }
+
+    function computeTotalTokOut(timeMin, avgTokS) {
+        if (timeMin === null || avgTokS === null || !Number.isFinite(timeMin) || !Number.isFinite(avgTokS)) return null;
+        return timeMin * avgTokS * 60;
+    }
+
+    function formatTokPerSec(val) {
+        if (val === null || !Number.isFinite(val)) return '--';
+        return Number.isInteger(val) ? String(val) : val.toFixed(1);
+    }
+
+    function formatWholeNumber(val) {
+        if (val === null || !Number.isFinite(val)) return '--';
+        return Math.round(val).toLocaleString('en-US');
+    }
+
     // -------------------------------------------------------------------------
     // Score Extraction & Caching (Works in both Collapsed & Expanded Columns)
     // -------------------------------------------------------------------------
@@ -598,6 +821,7 @@
         let tbIdx = -1;
         let costCurIdx = -1;
         let timeCurIdx = -1;
+        let avgTokSIdx = -1;
         headers.forEach((th, idx) => {
             const txt = cleanText(th.textContent);
             const origAttr = th.getAttribute(ORIG_NATIVE_IDX_ATTR);
@@ -606,18 +830,19 @@
             else if (txt.startsWith('Terminal-Bench 4.0')) tbIdx = nativeIdx;
             else if (txt.startsWith('Cost per Task')) costCurIdx = idx;
             else if (txt.startsWith('Time per Task')) timeCurIdx = idx;
+            else if (txt.startsWith('Average') && txt.toLowerCase().includes('tok/s')) avgTokSIdx = idx;
         });
-        return { fcIdx, tbIdx, costCurIdx, timeCurIdx };
+        return { fcIdx, tbIdx, costCurIdx, timeCurIdx, avgTokSIdx };
     }
 
     function harvestScoresFromVisibleDom(table) {
-        const { fcIdx, tbIdx, costCurIdx, timeCurIdx } = findMetricIndicesInDom(table);
+        const { fcIdx, tbIdx, costCurIdx, timeCurIdx, avgTokSIdx } = findMetricIndicesInDom(table);
         const tbody = table.querySelector('tbody');
         if (!tbody) return false;
 
         if (fcIdx === -1 || tbIdx === -1) {
-            // Even when Intelligence is collapsed, Cost/Time per Task are visible: keep existing entries fresh
-            if (costCurIdx !== -1 || timeCurIdx !== -1) {
+            // Even when Intelligence is collapsed, keep Cost/Time/Average tok/s fresh
+            if (costCurIdx !== -1 || timeCurIdx !== -1 || avgTokSIdx !== -1) {
                 let currentParentName = '';
                 for (const tr of getRealBodyRows(tbody)) {
                     const info = getRowModelAndVariant(tr, currentParentName);
@@ -626,18 +851,33 @@
                         if (isExpandedParentRow(tr)) continue;
                     }
                     const key = `${info.modelName}|||${info.variantName}`;
-                    const existing = scoreCache.get(key);
-                    if (existing) {
-                        const allNativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-                        if (costCurIdx !== -1) {
-                            const costText = allNativeTds[costCurIdx] ? allNativeTds[costCurIdx].textContent : '';
-                            existing.cost = parseCurrencyValue(costText);
-                        }
-                        if (timeCurIdx !== -1) {
-                            const timeText = allNativeTds[timeCurIdx] ? allNativeTds[timeCurIdx].textContent : '';
-                            existing.time = parseMinutesValue(timeText);
-                        }
-                    }
+                    const prev = scoreCache.get(key);
+                    const allNativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
+                    const costVal =
+                        costCurIdx !== -1 && allNativeTds[costCurIdx]
+                            ? parseCurrencyValue(allNativeTds[costCurIdx].textContent)
+                            : prev
+                              ? prev.cost
+                              : null;
+                    const timeVal =
+                        timeCurIdx !== -1 && allNativeTds[timeCurIdx]
+                            ? parseMinutesValue(allNativeTds[timeCurIdx].textContent)
+                            : prev
+                              ? prev.time
+                              : null;
+                    const avgVal =
+                        avgTokSIdx !== -1 && allNativeTds[avgTokSIdx]
+                            ? parseNumberValue(allNativeTds[avgTokSIdx].textContent)
+                            : prev
+                              ? prev.avgTokS
+                              : undefined;
+                    scoreCache.set(key, {
+                        fc: prev ? prev.fc : null,
+                        tb: prev ? prev.tb : null,
+                        cost: costVal,
+                        time: timeVal,
+                        avgTokS: avgVal,
+                    });
                 }
             }
             return false;
@@ -673,21 +913,24 @@
 
             const costText = costCurIdx !== -1 && allNativeTds[costCurIdx] ? allNativeTds[costCurIdx].textContent : '';
             const timeText = timeCurIdx !== -1 && allNativeTds[timeCurIdx] ? allNativeTds[timeCurIdx].textContent : '';
+            const avgText = avgTokSIdx !== -1 && allNativeTds[avgTokSIdx] ? allNativeTds[avgTokSIdx].textContent : '';
             const key = `${info.modelName}|||${info.variantName}`;
             const prev = scoreCache.get(key);
             const costVal = costCurIdx !== -1 ? parseCurrencyValue(costText) : prev ? prev.cost : null;
             const timeVal = timeCurIdx !== -1 ? parseMinutesValue(timeText) : prev ? prev.time : null;
+            const avgVal = avgTokSIdx !== -1 ? parseNumberValue(avgText) : prev ? prev.avgTokS : undefined;
             scoreCache.set(key, {
                 fc: parsePercentValue(fcText),
                 tb: parsePercentValue(tbText),
                 cost: costVal,
                 time: timeVal,
+                avgTokS: avgVal,
             });
         }
         return true;
     }
 
-    function hasMissingCacheForVisibleRows(table) {
+    function hasMissingCacheForVisibleRows(table, checkSpeedOnly = false) {
         const tbody = table.querySelector('tbody');
         if (!tbody) return false;
         let currentParentName = '';
@@ -698,7 +941,9 @@
                 if (isExpandedParentRow(tr)) continue;
             }
             const key = `${info.modelName}|||${info.variantName}`;
-            if (!scoreCache.has(key)) return true;
+            const entry = scoreCache.get(key);
+            if (!entry) return true;
+            if (checkSpeedOnly && entry.avgTokS === undefined) return true;
         }
         return false;
     }
@@ -753,6 +998,41 @@
         }
     }
 
+    async function ensureSpeedCached(table) {
+        if (IS_EXPORTED_SNAPSHOT && snapshotInitialized) return;
+        harvestScoresFromVisibleDom(table);
+        if (findMetricIndicesInDom(table).avgTokSIdx !== -1) return;
+        if (!hasMissingCacheForVisibleRows(table, true)) return;
+
+        const { superRow } = getHeaderRows(table);
+        if (!superRow) return;
+        const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
+        const speedBtn = speedSuperTh && speedSuperTh.querySelector('button');
+        if (!speedBtn) return;
+
+        isSyncing = true;
+        try {
+            restoreMovedFrontGroups(table);
+            speedBtn.click();
+            const expandedOk = await waitForCondition(() => {
+                return findMetricIndicesInDom(table).avgTokSIdx !== -1;
+            }, 3000, 25);
+
+            if (expandedOk) {
+                await waitFrames(1);
+                harvestScoresFromVisibleDom(table);
+                speedBtn.click();
+                await waitForCondition(() => {
+                    return findMetricIndicesInDom(table).avgTokSIdx === -1;
+                }, 3000, 25);
+                await waitFrames(1);
+            }
+        } finally {
+            if (tableObserver) tableObserver.takeRecords();
+            isSyncing = false;
+        }
+    }
+
     function waitFrames(count = 1) {
         return new Promise((resolve) => {
             const step = (n) => {
@@ -790,6 +1070,12 @@
         }
     }
 
+    function removeCustomColsByTypes(table, colTypes) {
+        if (!table) return;
+        const selector = colTypes.map((t) => `[${CUSTOM_COL_ATTR}="${t}"]`).join(', ');
+        if (selector) table.querySelectorAll(selector).forEach((el) => el.remove());
+    }
+
     function removeCodingAgentColumn(table) {
         if (document.body) document.body.classList.remove('aa-helper-cai-on');
         if (!table) return;
@@ -800,9 +1086,16 @@
                 if (intelTh && intelTh.dataset.aaOrigColspan) {
                     intelTh.setAttribute('colspan', intelTh.dataset.aaOrigColspan);
                     delete intelTh.dataset.aaOrigColspan;
+                    delete intelTh.dataset.aaAddedCols;
                 }
             }
-            table.querySelectorAll(`[${CUSTOM_COL_ATTR}]`).forEach((el) => el.remove());
+            removeCustomColsByTypes(table, [
+                CUSTOM_COL_VALUE,
+                CUSTOM_COL_CAI_COST,
+                CUSTOM_COL_COST_TIME,
+                CUSTOM_COL_FC,
+                CUSTOM_COL_TB,
+            ]);
 
             if (metricRow) {
                 restoreMovedCellsInRow(metricRow, 'th');
@@ -816,6 +1109,23 @@
                     tr.querySelectorAll(`[${INTEL_ANCHOR_ATTR}]`).forEach((td) => td.removeAttribute(INTEL_ANCHOR_ATTR));
                 });
             }
+        });
+    }
+
+    function removeAllCustomColumns(table) {
+        removeCodingAgentColumn(table);
+        if (!table) return;
+        runWithoutObserving(() => {
+            const { superRow } = getHeaderRows(table);
+            if (superRow) {
+                const speedTh = findSuperThByPrefix(superRow, 'Speed');
+                if (speedTh && speedTh.dataset.aaOrigColspan) {
+                    speedTh.setAttribute('colspan', speedTh.dataset.aaOrigColspan);
+                    delete speedTh.dataset.aaOrigColspan;
+                    delete speedTh.dataset.aaAddedCols;
+                }
+            }
+            table.querySelectorAll(`[${CUSTOM_COL_ATTR}]`).forEach((el) => el.remove());
         });
     }
 
@@ -852,7 +1162,7 @@
         metricRow.querySelectorAll(`th[${CUSTOM_COL_ATTR}]`).forEach((th) => updateHeaderSortButton(th));
     }
 
-    function createSortableCustomTh(table, colAttrVal, label, title, minWidth = '135px') {
+    function createSortableCustomTh(table, colAttrVal, label, title, minWidth = '135px', subLabel = '') {
         const th = document.createElement('th');
         th.setAttribute(CUSTOM_COL_ATTR, colAttrVal);
         const dirForThisCol = customSortCol === colAttrVal ? customSortDir : null;
@@ -860,10 +1170,11 @@
         th.className = 'text-left align-middle font-medium [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] text-black h-9 p-0 bg-brand-blue-light';
         th.setAttribute('colspan', '1');
         th.style.cssText = `position: sticky; top: 36px; z-index: 20; min-width: ${minWidth}; max-width: 9.0072e+15px;`;
+        const subHtml = subLabel ? `<span class="text-[10px] text-muted-foreground font-normal">${subLabel}</span>` : '';
         th.innerHTML = `
             <button type="button" title="${title}" class="inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full">
                 <span class="flex flex-col gap-0.5 min-w-0 text-[11px] leading-tight">
-                    <span style="text-wrap:balance">${label}</span>
+                    <span style="text-wrap:balance">${label}</span>${subHtml}
                 </span>
                 ${createSortIconSvg(dirForThisCol)}
             </button>
@@ -907,10 +1218,10 @@
         return td;
     }
 
-    function upsertMetricThBefore(table, metricRow, attrVal, beforeEl, labelText, tooltipText, minWidth = '135px') {
+    function upsertMetricThBefore(table, metricRow, attrVal, beforeEl, labelText, tooltipText, minWidth = '135px', subLabel = '') {
         let th = metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${attrVal}"]`);
         if (!th) {
-            th = createSortableCustomTh(table, attrVal, labelText, tooltipText, minWidth);
+            th = createSortableCustomTh(table, attrVal, labelText, tooltipText, minWidth, subLabel);
             metricRow.insertBefore(th, beforeEl);
         } else {
             updateHeaderSortButton(th);
@@ -919,6 +1230,181 @@
             }
         }
         return th;
+    }
+
+    function upsertMetricThAfter(table, metricRow, attrVal, afterEl, labelText, tooltipText, minWidth = '115px', subLabel = '') {
+        let th = metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${attrVal}"]`);
+        const nextRef = afterEl ? afterEl.nextElementSibling : null;
+        if (!th) {
+            th = createSortableCustomTh(table, attrVal, labelText, tooltipText, minWidth, subLabel);
+            metricRow.insertBefore(th, nextRef);
+        } else {
+            updateHeaderSortButton(th);
+            if (afterEl && afterEl.nextElementSibling !== th) {
+                metricRow.insertBefore(th, nextRef);
+            }
+        }
+        return th;
+    }
+
+    function upsertSyntheticCellAfter(tr, colAttrVal, afterEl, isChild, isExpParent, textValue, numericValue, minWidth = '115px') {
+        const td = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${colAttrVal}"]`);
+        const insertBeforeEl =
+            td && afterEl && afterEl.nextElementSibling === td
+                ? td.nextElementSibling
+                : afterEl
+                  ? afterEl.nextElementSibling
+                  : null;
+        return upsertSyntheticCell(tr, colAttrVal, insertBeforeEl, isChild, isExpParent, textValue, numericValue, minWidth);
+    }
+
+    function updateSuperThColspan(superTh, alreadyInjected, addedColCount) {
+        if (!superTh) return;
+        const currentColspan = parseInt(superTh.getAttribute('colspan') || '1', 10);
+        if (!alreadyInjected) {
+            superTh.dataset.aaOrigColspan = String(currentColspan);
+            superTh.setAttribute('colspan', String(currentColspan + addedColCount));
+        } else if (superTh.dataset.aaOrigColspan) {
+            const prevAdded = parseInt(superTh.dataset.aaAddedCols || String(addedColCount), 10);
+            const expected = parseInt(superTh.dataset.aaOrigColspan, 10) + prevAdded;
+            if (currentColspan !== expected) {
+                superTh.dataset.aaOrigColspan = String(currentColspan);
+                superTh.setAttribute('colspan', String(currentColspan + addedColCount));
+            } else if (prevAdded !== addedColCount) {
+                const orig = parseInt(superTh.dataset.aaOrigColspan, 10);
+                superTh.setAttribute('colspan', String(orig + addedColCount));
+            }
+        }
+        superTh.dataset.aaAddedCols = String(addedColCount);
+    }
+
+    function injectOrUpdateSpeedColumns(table) {
+        if (!table) return;
+        ensureHelperStyles();
+        runWithoutObserving(() => {
+            const { superRow, metricRow } = getHeaderRows(table);
+            const tbody = table.querySelector('tbody');
+            if (!superRow || !metricRow || !tbody) return;
+
+            const nativeHeaders = getNativeMetricHeaders(table);
+            const timeTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('Time per Task'));
+            if (!timeTh) return;
+
+            const nativeAvgTh = nativeHeaders.find((th) => {
+                const t = cleanText(th.textContent);
+                return t.startsWith('Average') && t.toLowerCase().includes('tok/s');
+            });
+            const hasNativeAvg = Boolean(nativeAvgTh);
+            const addedSpeedCols = hasNativeAvg ? 2 : 3;
+
+            const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
+            const alreadyInjected = Boolean(metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`));
+            updateSuperThColspan(speedSuperTh, alreadyInjected, addedSpeedCols);
+
+            let avgAnchorTh;
+            if (hasNativeAvg) {
+                removeCustomColsByTypes(table, [CUSTOM_COL_AVG_TOKS]);
+                avgAnchorTh = nativeAvgTh;
+            } else {
+                avgAnchorTh = upsertMetricThAfter(
+                    table,
+                    metricRow,
+                    CUSTOM_COL_AVG_TOKS,
+                    timeTh,
+                    'Average',
+                    'Average output speed (tokens/second)',
+                    '105px',
+                    'tok/s'
+                );
+            }
+
+            const avgTokMinTh = upsertMetricThAfter(
+                table,
+                metricRow,
+                CUSTOM_COL_AVG_TOK_MIN,
+                avgAnchorTh,
+                'Average',
+                'Average output speed (tokens/minute = tok/s × 60)',
+                '115px',
+                'tok/min'
+            );
+            upsertMetricThAfter(
+                table,
+                metricRow,
+                CUSTOM_COL_TOTAL_TOK_OUT,
+                avgTokMinTh,
+                'Total Token Output',
+                'Total output tokens (Time per Task × Average tok/s × 60)',
+                '135px',
+                'tokens'
+            );
+
+            const { timeCurIdx, avgTokSIdx } = findMetricIndicesInDom(table);
+            let currentParentName = '';
+            for (const tr of getRealBodyRows(tbody)) {
+                const info = getRowModelAndVariant(tr, currentParentName);
+                if (!info.isChild) currentParentName = info.modelName;
+                const expParent = !info.isChild && isExpandedParentRow(tr);
+
+                const nativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
+                const timeTd = timeCurIdx !== -1 ? nativeTds[timeCurIdx] : null;
+                const avgTd = hasNativeAvg && avgTokSIdx !== -1 ? nativeTds[avgTokSIdx] : null;
+                if (!timeTd && !avgTd) continue;
+
+                const cached = scoreCache.get(`${info.modelName}|||${info.variantName}`);
+                const liveTimeVal = timeTd ? parseMinutesValue(timeTd.textContent) : null;
+                const effectiveTime = liveTimeVal !== null ? liveTimeVal : cached ? cached.time : null;
+                if (cached && liveTimeVal !== null) cached.time = liveTimeVal;
+
+                const liveAvgVal = avgTd ? parseNumberValue(avgTd.textContent) : null;
+                const effectiveAvg =
+                    liveAvgVal !== null
+                        ? liveAvgVal
+                        : cached && cached.avgTokS !== undefined
+                          ? cached.avgTokS
+                          : null;
+                if (cached && liveAvgVal !== null) cached.avgTokS = liveAvgVal;
+
+                let avgAnchorTd = avgTd;
+                if (!hasNativeAvg) {
+                    avgAnchorTd = upsertSyntheticCellAfter(
+                        tr,
+                        CUSTOM_COL_AVG_TOKS,
+                        timeTd,
+                        info.isChild,
+                        expParent,
+                        formatTokPerSec(effectiveAvg),
+                        effectiveAvg,
+                        '105px'
+                    );
+                }
+                if (!avgAnchorTd) continue;
+
+                const avgTokMinVal = computeAvgTokMin(effectiveAvg);
+                const avgTokMinTd = upsertSyntheticCellAfter(
+                    tr,
+                    CUSTOM_COL_AVG_TOK_MIN,
+                    avgAnchorTd,
+                    info.isChild,
+                    expParent,
+                    formatWholeNumber(avgTokMinVal),
+                    avgTokMinVal,
+                    '115px'
+                );
+
+                const totalTokOutVal = computeTotalTokOut(effectiveTime, effectiveAvg);
+                upsertSyntheticCellAfter(
+                    tr,
+                    CUSTOM_COL_TOTAL_TOK_OUT,
+                    avgTokMinTd,
+                    info.isChild,
+                    expParent,
+                    formatWholeNumber(totalTokOutVal),
+                    totalTokOutVal,
+                    '135px'
+                );
+            }
+        });
     }
 
     function injectOrUpdateCodingAgentColumn(table) {
@@ -1614,8 +2100,9 @@
             }
             await waitFrames(1);
 
-            // If Coding Agent Index is ON and columns are collapsed, harvest scores while all children are visible!
-            if (showCodingAgentIndex && !harvestScoresFromVisibleDom(table)) {
+            // Harvest scores & Speed tok/s while all children are visible!
+            harvestScoresFromVisibleDom(table);
+            if (showCodingAgentIndex && findMetricIndicesInDom(table).fcIdx === -1) {
                 const { superRow } = getHeaderRows(table);
                 const intelSuperTh = getIntelSuperTh(superRow);
                 const intelBtn = intelSuperTh && intelSuperTh.querySelector('button');
@@ -1630,6 +2117,22 @@
                         harvestScoresFromVisibleDom(table);
                         intelBtn.click();
                         await waitForCondition(() => findMetricIndicesInDom(table).fcIdx === -1, 3000, 25);
+                        await waitFrames(1);
+                    }
+                }
+            }
+            if (findMetricIndicesInDom(table).avgTokSIdx === -1) {
+                const { superRow } = getHeaderRows(table);
+                const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
+                const speedBtn = speedSuperTh && speedSuperTh.querySelector('button');
+                if (speedBtn) {
+                    speedBtn.click();
+                    const ok = await waitForCondition(() => findMetricIndicesInDom(table).avgTokSIdx !== -1, 3000, 25);
+                    if (ok) {
+                        await waitFrames(1);
+                        harvestScoresFromVisibleDom(table);
+                        speedBtn.click();
+                        await waitForCondition(() => findMetricIndicesInDom(table).avgTokSIdx === -1, 3000, 25);
                         await waitFrames(1);
                     }
                 }
@@ -1699,6 +2202,27 @@
             tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_TB}"]`),
             formatPercentScore(tbVal),
             tbVal
+        );
+
+        const avgTokSVal = cached && cached.avgTokS !== undefined ? cached.avgTokS : null;
+        updateCustomTdContent(
+            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOKS}"]`),
+            formatTokPerSec(avgTokSVal),
+            avgTokSVal
+        );
+
+        const avgTokMinVal = computeAvgTokMin(avgTokSVal);
+        updateCustomTdContent(
+            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`),
+            formatWholeNumber(avgTokMinVal),
+            avgTokMinVal
+        );
+
+        const totalTokOutVal = cached ? computeTotalTokOut(cached.time, avgTokSVal) : null;
+        updateCustomTdContent(
+            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_TOTAL_TOK_OUT}"]`),
+            formatWholeNumber(totalTokOutVal),
+            totalTokOutVal
         );
     }
 
@@ -1964,12 +2488,21 @@
     function buildCellForExport(td) {
         if (!td) return buildExcelCell('');
         const customCol = td.getAttribute(CUSTOM_COL_ATTR);
-        if (customCol === CUSTOM_COL_CAI_COST || customCol === CUSTOM_COL_COST_TIME) {
+        if (
+            customCol === CUSTOM_COL_CAI_COST ||
+            customCol === CUSTOM_COL_COST_TIME ||
+            customCol === CUSTOM_COL_AVG_TOKS ||
+            customCol === CUSTOM_COL_AVG_TOK_MIN ||
+            customCol === CUSTOM_COL_TOTAL_TOK_OUT
+        ) {
             const rawScore = td.getAttribute('data-aa-score');
             if (rawScore !== null && rawScore !== '') {
                 const num = parseFloat(rawScore);
                 if (Number.isFinite(num)) {
-                    const fmt = customCol === CUSTOM_COL_CAI_COST ? '0.0" / $"' : '$#,##0.0" / min"';
+                    let fmt = '#,##0';
+                    if (customCol === CUSTOM_COL_CAI_COST) fmt = '0.0" / $"';
+                    else if (customCol === CUSTOM_COL_COST_TIME) fmt = '$#,##0.0" / min"';
+                    else if (customCol === CUSTOM_COL_AVG_TOKS) fmt = Number.isInteger(num) ? '#,##0' : '#,##0.0';
                     return { t: 'n', v: num, z: fmt };
                 }
             }
@@ -1996,15 +2529,17 @@
                 await toggleExpandAll(true);
             }
 
+            updateFloatingUI('Calculating scores...');
+            await ensureSpeedCached(table);
             if (showCodingAgentIndex) {
-                updateFloatingUI('Calculating scores...');
                 await ensureScoresCached(table);
             }
             moveFrontGroupsAfterModel(table);
+            injectOrUpdateSpeedColumns(table);
             if (showCodingAgentIndex) {
                 injectOrUpdateCodingAgentColumn(table);
-                if (customSortCol && customSortDir) applyCustomSort(table);
             }
+            if (customSortCol && customSortDir) applyCustomSort(table);
             applyCustomFilters(table);
 
             updateFloatingUI('Generating .xlsx...');
@@ -2244,7 +2779,7 @@
         if (!metricRow || !tbody) return;
 
         removeAllSubstituteRows(table);
-        removeCodingAgentColumn(table);
+        removeAllCustomColumns(table);
         restoreMovedFrontGroups(table);
 
         grp.expanded = !grp.expanded;
@@ -2639,7 +3174,7 @@
             updateFloatingUI('Preparing Web...');
             removeAllSubstituteRows(table);
             if (prevCustomSortCol !== null) restoreOriginalDomOrder(table);
-            removeCodingAgentColumn(table);
+            removeAllCustomColumns(table);
             restoreMovedFrontGroups(table);
             await waitFrames(1);
 
@@ -2889,6 +3424,8 @@
                 collapsedParentsMap,
                 initialExpandedModels: origExpandedModels,
                 initialShowCai: prevShowCai,
+                initialGroupOrder: [...groupOrder],
+                initialFullWidth: fullWidthMode,
                 initialFilterState: normalizeFilterState(filterState),
                 initialPresets: loadPresets(),
                 initialActivePreset: activePresetName,
@@ -3598,7 +4135,14 @@ ${'<'}/script>
             showCodingAgentIndex = !showCodingAgentIndex;
             safeSetStorage(STORAGE_KEY_SHOW_CAI, String(showCodingAgentIndex));
             if (!showCodingAgentIndex) {
-                if (customSortCol !== null) {
+                const caiSortCols = [
+                    CUSTOM_COL_VALUE,
+                    CUSTOM_COL_CAI_COST,
+                    CUSTOM_COL_COST_TIME,
+                    CUSTOM_COL_FC,
+                    CUSTOM_COL_TB,
+                ];
+                if (customSortCol !== null && caiSortCols.includes(customSortCol)) {
                     customSortCol = null;
                     customSortDir = null;
                     const table = getTable();
@@ -3631,6 +4175,30 @@ ${'<'}/script>
             if (!isBusy) exportToXlsx();
         });
 
+        const widthBtn = document.createElement('button');
+        widthBtn.id = 'aa-helper-width-btn';
+        widthBtn.type = 'button';
+        widthBtn.style.cssText = btnStyle;
+        widthBtn.title = 'Toggle lebar tabel penuh (Full Width)';
+        widthBtn.addEventListener('click', () => {
+            fullWidthMode = !fullWidthMode;
+            safeSetStorage(STORAGE_KEY_FULL_WIDTH, String(fullWidthMode));
+            applyFullWidthState(getTable());
+            updateFloatingUI();
+        });
+
+        const resetOrderBtn = document.createElement('button');
+        resetOrderBtn.id = 'aa-helper-reset-order-btn';
+        resetOrderBtn.type = 'button';
+        resetOrderBtn.style.cssText = `${btnStyle}; background: #4b5563; display: none;`;
+        resetOrderBtn.title = 'Reset urutan grup header ke default (Price, Speed, Intelligence, Latency, Features)';
+        resetOrderBtn.textContent = 'Reset Order';
+        resetOrderBtn.addEventListener('click', () => {
+            groupOrder = [...DEFAULT_GROUP_ORDER];
+            safeSetStorage(STORAGE_KEY_GROUP_ORDER, JSON.stringify(groupOrder));
+            fullSync();
+        });
+
         if (!IS_EXPORTED_SNAPSHOT) {
             const exportWebBtn = document.createElement('button');
             exportWebBtn.id = 'aa-helper-export-web-btn';
@@ -3641,9 +4209,9 @@ ${'<'}/script>
             exportWebBtn.addEventListener('click', () => {
                 if (!isBusy) exportToWebHtml();
             });
-            bar.append(expandBtn, caiBtn, filterBtn, exportBtn, exportWebBtn);
+            bar.append(expandBtn, caiBtn, widthBtn, resetOrderBtn, filterBtn, exportBtn, exportWebBtn);
         } else {
-            bar.append(expandBtn, caiBtn, filterBtn, exportBtn);
+            bar.append(expandBtn, caiBtn, widthBtn, resetOrderBtn, filterBtn, exportBtn);
         }
 
         document.body.appendChild(bar);
@@ -3654,6 +4222,8 @@ ${'<'}/script>
     function updateFloatingUI(statusText = null) {
         const expandBtn = document.getElementById('aa-helper-expand-btn');
         const caiBtn = document.getElementById('aa-helper-cai-btn');
+        const widthBtn = document.getElementById('aa-helper-width-btn');
+        const resetOrderBtn = document.getElementById('aa-helper-reset-order-btn');
         const filterBtn = document.getElementById('aa-helper-filter-btn');
         const exportBtn = document.getElementById('aa-helper-export-btn');
         const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
@@ -3665,6 +4235,8 @@ ${'<'}/script>
         if (statusText) {
             expandBtn.disabled = true;
             caiBtn.disabled = true;
+            if (widthBtn) widthBtn.disabled = true;
+            if (resetOrderBtn) resetOrderBtn.disabled = true;
             filterBtn.disabled = true;
             exportBtn.disabled = true;
             if (exportWebBtn) exportWebBtn.disabled = true;
@@ -3674,6 +4246,17 @@ ${'<'}/script>
 
         expandBtn.disabled = state.total === 0;
         caiBtn.disabled = false;
+        if (widthBtn) {
+            widthBtn.disabled = false;
+            widthBtn.textContent = fullWidthMode ? 'Full Width: ON' : 'Full Width: OFF';
+            widthBtn.style.background = fullWidthMode ? '#0f766e' : '#374151';
+            widthBtn.style.borderColor = fullWidthMode ? '#14b8a6' : 'rgba(255,255,255,0.18)';
+        }
+        if (resetOrderBtn) {
+            resetOrderBtn.disabled = false;
+            const isDefaultOrder = groupOrder.join('|') === DEFAULT_GROUP_ORDER.join('|');
+            resetOrderBtn.style.display = isDefaultOrder ? 'none' : '';
+        }
         filterBtn.disabled = false;
         exportBtn.disabled = state.total === 0 && !table;
         if (exportWebBtn) exportWebBtn.disabled = state.total === 0 && !table;
@@ -3722,6 +4305,7 @@ ${'<'}/script>
                 stampOriginalOrder(table);
             }
 
+            await ensureSpeedCached(table);
             if (showCodingAgentIndex) {
                 await ensureScoresCached(table);
             }
@@ -3733,6 +4317,8 @@ ${'<'}/script>
             }
 
             moveFrontGroupsAfterModel(table);
+            injectOrUpdateSpeedColumns(table);
+            attachTableHorizontalScroll(table);
 
             if (showCodingAgentIndex) {
                 injectOrUpdateCodingAgentColumn(table);
@@ -3742,7 +4328,7 @@ ${'<'}/script>
 
             applyCustomFilters(table);
 
-            if (showCodingAgentIndex && customSortCol && customSortDir) {
+            if (customSortCol && customSortDir) {
                 applyCustomSort(table);
             } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
                 applyNativeSort(table);
