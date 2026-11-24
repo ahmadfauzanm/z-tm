@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      1.0.0
-// @description  Expand/Collapse all model variants, add sortable Coding Agent Index column, and export leaderboard to XLSX
+// @version      1.1.0
+// @description  Expand/Collapse all model variants, add sortable Coding Agent Index, SWE-Atlas-QnA-AA & Speed columns, reorderable header groups, and export leaderboard to XLSX/HTML
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -43,6 +43,7 @@
     const CUSTOM_COL_COST_TIME = 'cost-per-time';
     const CUSTOM_COL_FC = 'frontiercode';
     const CUSTOM_COL_TB = 'terminalbench';
+    const CUSTOM_COL_SWE_ATLAS = 'swe-atlas-qna';
     const CUSTOM_COL_AVG_TOK_MIN = 'avg-tok-min';
     const CUSTOM_COL_TOTAL_TOK_OUT = 'total-tok-out';
     const MOVED_COL_ATTR = 'data-aa-moved-col';
@@ -103,8 +104,22 @@
         ['non-reasoning', 'Non-reasoning'],
     ]);
 
-    // Cache: `${modelName}|||${variantName}` -> { fc: number|null, tb: number|null }
+    // Cache: `${modelName}|||${variantName}` -> { fc: number|null, tb: number|null, cost: number|null, time: number|null }
     const scoreCache = new Map();
+    // Cache: modelKey (exact & lower) -> { score: number, bestAgents: string[], entries: Array<{ agent: string, score: number }> }
+    const sweAtlasScoreMap = new Map();
+    const sweAtlasLowerMap = new Map();
+    let sweAtlasLoaded = false;
+    let sweAtlasPromise = null;
+    if (IS_EXPORTED_SNAPSHOT && cfg.initialSweAtlasScores && typeof cfg.initialSweAtlasScores === 'object') {
+        for (const [k, v] of Object.entries(cfg.initialSweAtlasScores)) {
+            if (v && typeof v.score === 'number' && Number.isFinite(v.score)) {
+                sweAtlasScoreMap.set(k, v);
+                sweAtlasLowerMap.set(k.toLowerCase(), v);
+            }
+        }
+        sweAtlasLoaded = true;
+    }
     // Cache: modelName -> { colSig: number, variants: Array<{ variantName: string, cats: string[], byColName: Map<string, string> }> }
     const variantSnapshotCache = new Map();
     const discoveredCreators = new Set();
@@ -146,7 +161,7 @@
         if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialFullWidth === 'boolean') return cfg.initialFullWidth;
         return false;
     })();
-    let customSortCol = null; // null | CUSTOM_COL_VALUE | CUSTOM_COL_FC | CUSTOM_COL_TB
+    let customSortCol = null; // null | CUSTOM_COL_VALUE | CUSTOM_COL_FC | CUSTOM_COL_TB | CUSTOM_COL_SWE_ATLAS | CUSTOM_COL_AVG_TOK_MIN | CUSTOM_COL_TOTAL_TOK_OUT
     let customSortDir = null; // null | 'desc' | 'asc'
     let nativeSortOrigColIdx = null; // snapshot-only native sort column index
     let nativeSortDir = null; // null | 'desc' | 'asc'
@@ -714,10 +729,12 @@
         }
 
         const div = firstTd.querySelector('div.border-l-4') || firstTd;
+        const variantSpan = div.querySelector('span.text-neutral-500');
+        const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__standalone__';
         const clone = div.cloneNode(true);
-        clone.querySelectorAll('svg, img').forEach((el) => el.remove());
+        clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
         const modelName = cleanText(clone.textContent);
-        return { modelName, variantName: '__standalone__', isChild: false };
+        return { modelName, variantName, isChild: false };
     }
 
     function cleanText(str) {
@@ -960,13 +977,506 @@
         });
     }
 
+    // -------------------------------------------------------------------------
+    // SWE-Atlas-QnA-AA Fetcher (from /agents/coding-agents, max score per model)
+    // -------------------------------------------------------------------------
+
+    function extractNextRscText(htmlText) {
+        const marker = 'self.__next_f.push(';
+        const chunks = [];
+        let pos = 0;
+        while (pos < htmlText.length) {
+            const start = htmlText.indexOf(marker, pos);
+            if (start === -1) break;
+            const arrStart = start + marker.length;
+            let inStr = false;
+            let escaped = false;
+            let depth = 0;
+            let end = -1;
+            for (let i = arrStart; i < htmlText.length; i++) {
+                const ch = htmlText[i];
+                if (inStr) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (ch === '\\') {
+                        escaped = true;
+                    } else if (ch === '"') {
+                        inStr = false;
+                    }
+                } else {
+                    if (ch === '"') {
+                        inStr = true;
+                    } else if (ch === '[') {
+                        depth++;
+                    } else if (ch === ']') {
+                        depth--;
+                        if (depth === 0) {
+                            end = i + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (end === -1) break;
+            try {
+                const parsed = JSON.parse(htmlText.slice(arrStart, end));
+                if (Array.isArray(parsed) && parsed[0] === 1 && typeof parsed[1] === 'string') {
+                    chunks.push(parsed[1]);
+                }
+            } catch {
+                // ignore malformed chunk
+            }
+            pos = end;
+        }
+        return chunks.join('');
+    }
+
+    function extractJsonArraysByKey(text, keyName) {
+        const token = `"${keyName}":[`;
+        const results = [];
+        let searchPos = 0;
+        while (searchPos < text.length) {
+            const idx = text.indexOf(token, searchPos);
+            if (idx === -1) break;
+            const arrStart = idx + token.length - 1;
+            let inStr = false;
+            let escaped = false;
+            let depth = 0;
+            let endIdx = -1;
+            for (let i = arrStart; i < text.length; i++) {
+                const ch = text[i];
+                if (inStr) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (ch === '\\') {
+                        escaped = true;
+                    } else if (ch === '"') {
+                        inStr = false;
+                    }
+                } else {
+                    if (ch === '"') {
+                        inStr = true;
+                    } else if (ch === '[') {
+                        depth++;
+                    } else if (ch === ']') {
+                        depth--;
+                        if (depth === 0) {
+                            endIdx = i + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (endIdx === -1) break;
+            try {
+                const arr = JSON.parse(text.slice(arrStart, endIdx));
+                if (Array.isArray(arr)) results.push(arr);
+            } catch {
+                // ignore
+            }
+            searchPos = endIdx;
+        }
+        return results;
+    }
+
+    function addSweAtlasEntry(key, agent, score) {
+        if (!key) return;
+        const lower = key.toLowerCase();
+        let rec = sweAtlasScoreMap.get(key);
+        if (!rec) {
+            rec = { score, bestAgents: [agent], entries: [{ agent, score }] };
+            sweAtlasScoreMap.set(key, rec);
+            sweAtlasLowerMap.set(lower, rec);
+        } else {
+            rec.entries.push({ agent, score });
+            if (score > rec.score + 1e-9) {
+                rec.score = score;
+                rec.bestAgents = [agent];
+            } else if (Math.abs(score - rec.score) <= 1e-9 && !rec.bestAgents.includes(agent)) {
+                rec.bestAgents.push(agent);
+            }
+        }
+    }
+
+    async function ensureSweAtlasScores() {
+        if (sweAtlasLoaded || IS_EXPORTED_SNAPSHOT) return;
+        if (sweAtlasPromise) return sweAtlasPromise;
+
+        sweAtlasPromise = (async () => {
+            try {
+                const resp = await fetch('/agents/coding-agents', { credentials: 'same-origin' });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const htmlText = await resp.text();
+                const rscText = extractNextRscText(htmlText);
+
+                const rowArrays = extractJsonArraysByKey(rscText, 'rows');
+                const rows =
+                    rowArrays.find((arr) => arr.some((x) => x && typeof x === 'object' && Array.isArray(x.evals))) ||
+                    [];
+                const benchArrays = extractJsonArraysByKey(rscText, 'benchmarkRows');
+                const benchmarkRows =
+                    benchArrays.find((arr) =>
+                        arr.some(
+                            (x) =>
+                                (typeof x === 'string' && x.includes(':rows:')) ||
+                                (x && typeof x === 'object' && Array.isArray(x.evals))
+                        )
+                    ) || [];
+
+                const sourceRows = benchmarkRows.length > 0 ? benchmarkRows : rows;
+                const resolved = sourceRows
+                    .map((item) => {
+                        if (typeof item === 'string') {
+                            const m = item.match(/:rows:(\d+)$/);
+                            if (m) return rows[parseInt(m[1], 10)] || null;
+                            return null;
+                        }
+                        return item && typeof item === 'object' ? item : null;
+                    })
+                    .filter(Boolean);
+
+                for (const r of resolved) {
+                    const evalItem = Array.isArray(r.evals)
+                        ? r.evals.find((e) => e && e.datasetIndexName === 'swe-atlas-qna')
+                        : null;
+                    const reward = evalItem && evalItem.mean ? evalItem.mean.reward : null;
+                    if (typeof reward !== 'number' || !Number.isFinite(reward)) continue;
+
+                    const score = reward * 100;
+                    const agent = cleanText(r.agentName || (r.display && r.display.agent) || 'Unknown');
+                    const candidates = new Set();
+                    const dispModel = cleanText(r.display && r.display.model);
+                    const modelName = cleanText(r.model && r.model.name);
+                    if (dispModel) candidates.add(dispModel);
+                    if (modelName) candidates.add(modelName);
+                    for (const c of candidates) {
+                        addSweAtlasEntry(c, agent, score);
+                    }
+                }
+
+                for (const rec of sweAtlasScoreMap.values()) {
+                    rec.entries.sort((a, b) => b.score - a.score);
+                }
+                sweAtlasLoaded = true;
+            } catch (err) {
+                console.warn('[AA Helper] Failed to fetch SWE-Atlas-QnA-AA from /agents/coding-agents:', err);
+            } finally {
+                sweAtlasPromise = null;
+            }
+        })();
+
+        return sweAtlasPromise;
+    }
+
+    function lookupSweAtlasEntry(modelName, variantName) {
+        if (!modelName) return null;
+        const cleanModel = cleanText(modelName);
+        const cleanVar = cleanText(variantName);
+        const candidates = [];
+        if (cleanVar && cleanVar !== '__standalone__' && cleanVar !== '__default__') {
+            candidates.push(`${cleanModel} (${cleanVar})`);
+            const stripped = cleanText(cleanVar.replace(/,\s*Default Fallback$/i, ''));
+            if (stripped && stripped !== cleanVar) {
+                candidates.push(`${cleanModel} (${stripped})`);
+            }
+        }
+        candidates.push(cleanModel);
+
+        for (const c of candidates) {
+            if (sweAtlasScoreMap.has(c)) return sweAtlasScoreMap.get(c);
+        }
+        for (const c of candidates) {
+            const hit = sweAtlasLowerMap.get(c.toLowerCase());
+            if (hit) return hit;
+        }
+        return null;
+    }
+
+    function formatSweAtlasTooltip(entry) {
+        if (!entry || typeof entry.score !== 'number' || !Number.isFinite(entry.score)) return '';
+        const bestStr = (entry.bestAgents || []).join(', ');
+        const entries = Array.isArray(entry.entries) ? entry.entries : [];
+        if (entries.length <= 1) {
+            return `Agent: ${bestStr} (${formatPercentScore(entry.score)})`;
+        }
+        const topList = entries
+            .slice(0, 5)
+            .map((e) => `${e.agent}: ${formatPercentScore(e.score)}`)
+            .join(' | ');
+        const extra = entries.length > 5 ? ` (+${entries.length - 5} more)` : '';
+        return `Max: ${formatPercentScore(entry.score)} (${bestStr}) — ${entries.length} agents: ${topList}${extra}`;
+    }
+
+    function serializeSweAtlasScores() {
+        const out = {};
+        for (const [k, v] of sweAtlasScoreMap.entries()) {
+            out[k] = {
+                score: v.score,
+                bestAgents: Array.isArray(v.bestAgents) ? v.bestAgents : [],
+                entries: Array.isArray(v.entries) ? v.entries : [],
+            };
+        }
+        return out;
+    }
+
+    // -------------------------------------------------------------------------
+    // Direct React Fiber Extraction (Instant, Zero-Freeze on ?status=all)
+    // -------------------------------------------------------------------------
+
+    function getReactTableInstance(table) {
+        if (!table || IS_EXPORTED_SNAPSHOT) return null;
+        const fiberKey = Object.keys(table).find((k) => k.startsWith('__reactFiber$'));
+        if (!fiberKey) return null;
+        let fiber = table[fiberKey];
+        for (let depth = 0; depth < 14 && fiber; depth++) {
+            const tbl = fiber.memoizedProps && fiber.memoizedProps.table;
+            if (tbl && typeof tbl.getGroupedRowModel === 'function' && typeof tbl.getCoreRowModel === 'function') {
+                return tbl;
+            }
+            fiber = fiber.return;
+        }
+        return null;
+    }
+
+    function findColIdFromThFiber(th) {
+        if (!th) return null;
+        const fiberKey = Object.keys(th).find((k) => k.startsWith('__reactFiber$'));
+        if (!fiberKey) return null;
+        const startFiber = th[fiberKey];
+        const queue = [startFiber];
+        let visited = 0;
+        while (queue.length > 0 && visited < 16) {
+            const node = queue.shift();
+            visited++;
+            if (!node) continue;
+            const colId = node.memoizedProps && node.memoizedProps.header && node.memoizedProps.header.column && node.memoizedProps.header.column.id;
+            if (colId) return colId;
+            if (node.child) queue.push(node.child);
+        }
+        let parent = startFiber && startFiber.return;
+        for (let up = 0; up < 4 && parent; up++) {
+            const colId = parent.memoizedProps && parent.memoizedProps.header && parent.memoizedProps.header.column && parent.memoizedProps.header.column.id;
+            if (colId) return colId;
+            parent = parent.return;
+        }
+        return null;
+    }
+
+    const HEADER_PREFIX_TO_COL_ID = [
+        ['Model', 'release'],
+        ['Artificial Analysis Intelligence Index', 'intelligenceIndex'],
+        ['Cost per Task', 'intelligenceIndexCostPerTask'],
+        ['Time per Task', 'timePerTask'],
+        ['First Answer', 'timeToFirstAnswerToken'],
+        ['First Token', 'timeToFirstToken'],
+        ['First', 'timeToFirstToken'],
+        ['Average', 'outputSpeed'],
+        ['Input Price', 'price1mInputTokens'],
+        ['Output Price', 'price1mOutputTokens'],
+        ['Cache Hit', 'cacheHitPrice'],
+        ['Cache Write', 'cacheWritePrice'],
+        ['FrontierCode-AA 2.0', 'frontiercode-2-0'],
+        ['Terminal-Bench 4.0', 'terminalbench-4-0'],
+        ['Context Window', 'contextWindowTokens'],
+        ['License', 'isOpenWeights'],
+        ['Further Analysis', 'actions'],
+    ];
+
+    function inferColIdFromHeaderName(headerName, fallbackCol) {
+        if (headerName) {
+            for (const [prefix, colId] of HEADER_PREFIX_TO_COL_ID) {
+                if (headerName.startsWith(prefix)) return colId;
+            }
+        }
+        return fallbackCol ? fallbackCol.id : null;
+    }
+
+    function formatUsdValue(val) {
+        if (val === null || val === undefined || !Number.isFinite(val)) return '--';
+        if (Math.abs(val) >= 0.1) {
+            return '$' + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+        return '$' + val.toFixed(4).replace(/\.?0+$/, '');
+    }
+
+    function formatReactCellHtml(colId, val) {
+        if (val === null || val === undefined || (typeof val === 'number' && !Number.isFinite(val))) {
+            return '<div class="text-center">--</div>';
+        }
+        let text = '--';
+        if (colId === 'intelligenceIndex' || colId === 'omniscience' || colId === 'aa-briefcase' || colId === 'gdpval-aa-normalized' || colId === 'aa-3d' || colId === 'code2video-aa') {
+            text = typeof val === 'number' ? String(Math.round(val)) : String(val);
+        } else if (
+            colId === 'intelligenceIndexCostPerTask' ||
+            colId === 'price1mInputTokens' ||
+            colId === 'price1mOutputTokens' ||
+            colId === 'cacheHitPrice' ||
+            colId === 'cacheWritePrice'
+        ) {
+            text = typeof val === 'number' ? formatUsdValue(val) : String(val);
+        } else if (colId === 'timePerTask') {
+            text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : String(val);
+        } else if (colId === 'timeToFirstAnswerToken' || colId === 'timeToFirstToken') {
+            text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(val);
+        } else if (colId === 'outputSpeed') {
+            text = typeof val === 'number' ? Math.round(val).toLocaleString('en-US') : String(val);
+        } else if (colId === 'omniscience-accuracy' || colId === 'omniscience-non-hallucination') {
+            text = typeof val === 'number' ? `${(val * 100).toFixed(2)}%` : String(val);
+        } else if (colId === 'isOpenWeights') {
+            text = val ? 'Open' : 'Proprietary';
+        } else if (typeof val === 'number') {
+            text = `${(val * 100).toFixed(1)}%`;
+        } else {
+            text = String(val);
+        }
+        return `<div class="text-center">${escapeHtml(text)}</div>`;
+    }
+
+    const SAME_FOR_GROUP_COLS = new Set(['release', 'contextWindowTokens', 'isOpenWeights', 'actions']);
+
+    function harvestFromReactTable(table, { populateSnapshots = true } = {}) {
+        const reactTable = getReactTableInstance(table);
+        if (!reactTable) return false;
+
+        try {
+            const coreModel = reactTable.getCoreRowModel();
+            const flatRows = coreModel && Array.isArray(coreModel.flatRows) ? coreModel.flatRows : [];
+            if (flatRows.length === 0) return false;
+
+            const groupedModel = reactTable.getGroupedRowModel();
+            const groupedRows = groupedModel && Array.isArray(groupedModel.rows) ? groupedModel.rows : [];
+
+            const nativeHeaders = getNativeMetricHeaders(table);
+            const nativeColNames = nativeHeaders.map((th) => cleanText(th.textContent));
+            const colSig = nativeColNames.length;
+            const visibleCols = typeof reactTable.getVisibleLeafColumns === 'function' ? reactTable.getVisibleLeafColumns() : [];
+
+            // Map each DOM native header (even if moved by moveFrontGroupsAfterModel) to its React column ID
+            const colMetaForHeaders = nativeHeaders.map((th, idx) => {
+                const colId = findColIdFromThFiber(th) || inferColIdFromHeaderName(nativeColNames[idx], visibleCols[idx]);
+                return { colName: nativeColNames[idx], colId };
+            });
+
+            // 1. Populate scoreCache for every single model + variant in O(N) without expanding UI columns
+            for (const row of flatRows) {
+                const orig = row.original;
+                if (!orig) continue;
+                const modelName = cleanText((orig.release && orig.release.name) || orig.shortName || orig.name || '');
+                if (!modelName) continue;
+
+                const scores = orig.scores || {};
+                const fcRaw = scores['frontiercode-2-0'];
+                const tbRaw = scores['terminalbench-4-0'];
+                const fc = typeof fcRaw === 'number' && Number.isFinite(fcRaw) ? fcRaw * 100 : null;
+                const tb = typeof tbRaw === 'number' && Number.isFinite(tbRaw) ? tbRaw * 100 : null;
+                const cost = typeof orig.intelligenceIndexCostPerTask === 'number' && Number.isFinite(orig.intelligenceIndexCostPerTask)
+                    ? orig.intelligenceIndexCostPerTask
+                    : null;
+                const time = typeof orig.intelligenceIndexTimePerTask === 'number' && Number.isFinite(orig.intelligenceIndexTimePerTask)
+                    ? orig.intelligenceIndexTimePerTask
+                    : null;
+
+                const suffix = orig.suffix ? cleanText(orig.suffix) : '';
+                if (suffix) {
+                    const key = `${modelName}|||${suffix}`;
+                    const prev = scoreCache.get(key);
+                    scoreCache.set(key, {
+                        fc,
+                        tb,
+                        hasIntel: true,
+                        cost,
+                        time,
+                        avgTokS: prev ? prev.avgTokS : undefined,
+                    });
+                } else {
+                    const standaloneKey = `${modelName}|||__standalone__`;
+                    const prevStandalone = scoreCache.get(standaloneKey);
+                    const standaloneEntry = {
+                        fc,
+                        tb,
+                        hasIntel: true,
+                        cost,
+                        time,
+                        avgTokS: prevStandalone ? prevStandalone.avgTokS : undefined,
+                    };
+                    scoreCache.set(standaloneKey, standaloneEntry);
+                    scoreCache.set(`${modelName}|||${modelName}`, standaloneEntry);
+                }
+                if (orig.modelCreatorName) discoveredCreators.add(cleanText(orig.modelCreatorName));
+                discoveredModels.add(modelName);
+            }
+
+            // 2. Populate variantSnapshotCache & discoveredVariants for all grouped rows
+            for (const gRow of groupedRows) {
+                const subRows = Array.isArray(gRow.subRows) ? gRow.subRows : [];
+                const repOrig = gRow.original || (subRows[0] && subRows[0].original);
+                if (!repOrig) continue;
+                const modelName = cleanText((repOrig.release && repOrig.release.name) || repOrig.shortName || repOrig.name || '');
+                if (!modelName) continue;
+
+                if (subRows.length <= 1) {
+                    const orig = (subRows[0] && subRows[0].original) || repOrig;
+                    const suffix = orig.suffix ? cleanText(orig.suffix) : '';
+                    if (suffix) {
+                        getVariantCategories(suffix, false).forEach((c) => discoveredVariants.add(c));
+                    } else {
+                        discoveredVariants.add('No Variant (Standalone)');
+                    }
+                    continue;
+                }
+
+                // Multi-variant parent release: pick representative default score fallback too
+                const leafScores = subRows.map((sr) => {
+                    const o = sr.original || {};
+                    const vName = cleanText(o.suffix || modelName);
+                    return { vName, idx: typeof o.intelligenceIndex === 'number' ? o.intelligenceIndex : -Infinity };
+                });
+                leafScores.sort((a, b) => b.idx - a.idx);
+                if (leafScores[0]) {
+                    const defEntry = scoreCache.get(`${modelName}|||${leafScores[0].vName}`);
+                    if (defEntry && !scoreCache.has(`${modelName}|||__default__`)) {
+                        scoreCache.set(`${modelName}|||__default__`, defEntry);
+                    }
+                }
+
+                if (!populateSnapshots) continue;
+                const existingSnap = variantSnapshotCache.get(modelName);
+                if (existingSnap && existingSnap.colSig === colSig && existingSnap.fromDom) continue;
+
+                const variants = [];
+                for (const sr of subRows) {
+                    const orig = sr.original || {};
+                    const variantName = cleanText(orig.suffix || (orig.release && orig.release.name) || modelName);
+                    const cats = getVariantCategories(variantName, false);
+                    cats.forEach((c) => discoveredVariants.add(c));
+
+                    const byColName = new Map();
+                    for (let i = 1; i < colMetaForHeaders.length; i++) {
+                        const meta = colMetaForHeaders[i];
+                        if (!meta || !meta.colId || SAME_FOR_GROUP_COLS.has(meta.colId)) continue;
+                        const val = typeof sr.getValue === 'function' ? sr.getValue(meta.colId) : undefined;
+                        byColName.set(meta.colName, formatReactCellHtml(meta.colId, val));
+                    }
+
+                    variants.push({ variantName, cats, byColName });
+                }
+
+                variantSnapshotCache.set(modelName, { colSig, variants, fromDom: false });
+            }
+            return true;
+        } catch (err) {
+            console.warn('[AA Helper] harvestFromReactTable failed, falling back to DOM:', err);
+            return false;
+        }
+    }
+
     async function ensureScoresCached(table) {
         if (IS_EXPORTED_SNAPSHOT && snapshotInitialized) return;
+        if (harvestFromReactTable(table, { populateSnapshots: false }) && !hasMissingCacheForVisibleRows(table)) return;
         if (harvestScoresFromVisibleDom(table)) return;
         if (!hasMissingCacheForVisibleRows(table)) return;
 
-        // Columns are currently collapsed: briefly toggle Intelligence super-header
-        // to read FrontierCode-AA 2.0 & Terminal-Bench 4.0 (0 network requests), then restore.
+        // Fallback if React Fiber wasn't available: briefly toggle Intelligence super-header
         const { superRow } = getHeaderRows(table);
         if (!superRow) return;
         const intelSuperTh = getIntelSuperTh(superRow);
@@ -980,7 +1490,7 @@
             const expandedOk = await waitForCondition(() => {
                 const { fcIdx, tbIdx } = findMetricIndicesInDom(table);
                 return fcIdx !== -1 && tbIdx !== -1;
-            }, 3000, 25);
+            }, 15000, 50);
 
             if (expandedOk) {
                 await waitFrames(1);
@@ -989,7 +1499,7 @@
                 await waitForCondition(() => {
                     const { fcIdx } = findMetricIndicesInDom(table);
                     return fcIdx === -1;
-                }, 3000, 25);
+                }, 15000, 50);
                 await waitFrames(1);
             }
         } finally {
@@ -1060,6 +1570,7 @@
                 CUSTOM_COL_COST_TIME,
                 CUSTOM_COL_FC,
                 CUSTOM_COL_TB,
+                CUSTOM_COL_SWE_ATLAS,
             ]);
 
             if (metricRow) {
@@ -1369,8 +1880,8 @@
             const nativeFcTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('FrontierCode-AA 2.0'));
             const nativeTbTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('Terminal-Bench 4.0'));
             const hasNativePair = Boolean(nativeFcTh && nativeTbTh);
-            // Expanded adds Coding Agent Index + 2 ratio cols (3); Collapsed also adds synthetic FC & TB (5)
-            const addedColCount = hasNativePair ? 3 : 5;
+            // Expanded adds Coding Agent Index + SWE-Atlas-QnA-AA + 2 ratio cols (4); Collapsed also adds synthetic FC & TB (6)
+            const addedColCount = hasNativePair ? 4 : 6;
 
             // 1. Update Intelligence super-header colspan to cover custom cols placed to the left of Intelligence Index
             const superIntelTh = getIntelSuperTh(superRow);
@@ -1414,8 +1925,18 @@
                 '155px'
             );
 
-            // 3. Ensure Coding Agent Index & FC/TB columns sit right before the ratio columns
-            // Final order: Model -> Coding Agent Index -> FC -> TB -> CAI/Cost -> Cost/Time -> Intelligence Index
+            // 3. Ensure Coding Agent Index, FC, TB, and SWE-Atlas-QnA-AA columns sit right before the ratio columns
+            // Final order: Model -> Coding Agent Index -> FC -> TB -> SWE-Atlas-QnA-AA -> CAI/Cost -> Cost/Time -> Intelligence Index
+            const sweAtlasTh = upsertMetricThBefore(
+                table,
+                metricRow,
+                CUSTOM_COL_SWE_ATLAS,
+                caiCostTh,
+                'SWE-Atlas-QnA-AA',
+                'SWE-Atlas-QnA-AA from Coding Agents leaderboard (highest score across tested agents)',
+                '145px'
+            );
+
             let customTh = metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_VALUE}"]`);
             if (!customTh) {
                 customTh = createSortableCustomTh(
@@ -1425,7 +1946,7 @@
                     '60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0',
                     '145px'
                 );
-                metricRow.insertBefore(customTh, caiCostTh);
+                metricRow.insertBefore(customTh, sweAtlasTh);
             } else {
                 updateHeaderSortButton(customTh);
             }
@@ -1460,11 +1981,11 @@
                 nativeFcTh.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origFcIdx));
                 nativeTbTh.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origTbIdx));
 
-                if (nativeTbTh.nextElementSibling !== caiCostTh) metricRow.insertBefore(nativeTbTh, caiCostTh);
+                if (nativeTbTh.nextElementSibling !== sweAtlasTh) metricRow.insertBefore(nativeTbTh, sweAtlasTh);
                 if (nativeFcTh.nextElementSibling !== nativeTbTh) metricRow.insertBefore(nativeFcTh, nativeTbTh);
                 if (customTh.nextElementSibling !== nativeFcTh) metricRow.insertBefore(customTh, nativeFcTh);
             } else {
-                // Collapsed mode: inject synthetic FC & TB headers right after customTh
+                // Collapsed mode: inject synthetic FC & TB headers right after customTh (before sweAtlasTh)
                 delete metricRow.dataset.aaFcDelta;
                 delete metricRow.dataset.aaTbDelta;
 
@@ -1472,7 +1993,7 @@
                     table,
                     metricRow,
                     CUSTOM_COL_TB,
-                    caiCostTh,
+                    sweAtlasTh,
                     'Terminal-Bench 4.0',
                     'Agentic coding & terminal use'
                 );
@@ -1545,13 +2066,29 @@
                     '155px'
                 );
 
-                // Upsert Coding Agent Index cell before caiCostTd
+                // Upsert SWE-Atlas-QnA-AA cell immediately before caiCostTd (to the right of Terminal-Bench)
+                const sweEntry = !expParent ? lookupSweAtlasEntry(info.modelName, info.variantName) : null;
+                const sweVal = sweEntry ? sweEntry.score : null;
+                const sweAtlasTd = upsertSyntheticCell(
+                    tr,
+                    CUSTOM_COL_SWE_ATLAS,
+                    caiCostTd,
+                    info.isChild,
+                    expParent,
+                    formatPercentScore(sweVal),
+                    sweVal,
+                    '145px'
+                );
+                if (sweEntry) sweAtlasTd.title = formatSweAtlasTooltip(sweEntry);
+                else sweAtlasTd.removeAttribute('title');
+
+                // Upsert Coding Agent Index cell before sweAtlasTd
                 let customTd = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_VALUE}"]`);
                 if (!customTd) {
                     customTd = document.createElement('td');
                     customTd.setAttribute(CUSTOM_COL_ATTR, CUSTOM_COL_VALUE);
                     customTd.style.cssText = 'position: relative; z-index: 0; min-width: 145px; max-width: 9.0072e+15px;';
-                    tr.insertBefore(customTd, caiCostTd);
+                    tr.insertBefore(customTd, sweAtlasTd);
                 }
 
                 const baseClass = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
@@ -1571,7 +2108,7 @@
                     else customTd.removeAttribute('data-aa-score');
                 }
 
-                // Place FrontierCode-AA 2.0 & Terminal-Bench 4.0 right after customTd (before caiCostTd)
+                // Place FrontierCode-AA 2.0 & Terminal-Bench 4.0 right after customTd (before sweAtlasTd)
                 if (hasNativePair) {
                     let fcTd = tr.querySelector(`td[${MOVED_COL_ATTR}="${CUSTOM_COL_FC}"]`);
                     let tbTd = tr.querySelector(`td[${MOVED_COL_ATTR}="${CUSTOM_COL_TB}"]`);
@@ -1585,15 +2122,15 @@
                         tbTd.setAttribute(MOVED_COL_ATTR, CUSTOM_COL_TB);
                     }
                     if (tbTd) tbTd.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origTbIdx));
-                    if (tbTd && tbTd.nextElementSibling !== caiCostTd) tr.insertBefore(tbTd, caiCostTd);
-                    if (fcTd && fcTd.nextElementSibling !== (tbTd || caiCostTd)) tr.insertBefore(fcTd, tbTd || caiCostTd);
-                    if (customTd.nextElementSibling !== (fcTd || tbTd || caiCostTd)) tr.insertBefore(customTd, fcTd || tbTd || caiCostTd);
+                    if (tbTd && tbTd.nextElementSibling !== sweAtlasTd) tr.insertBefore(tbTd, sweAtlasTd);
+                    if (fcTd && fcTd.nextElementSibling !== (tbTd || sweAtlasTd)) tr.insertBefore(fcTd, tbTd || sweAtlasTd);
+                    if (customTd.nextElementSibling !== (fcTd || tbTd || sweAtlasTd)) tr.insertBefore(customTd, fcTd || tbTd || sweAtlasTd);
                 } else {
                     const fcVal = cached ? cached.fc : null;
                     const tbVal = cached ? cached.tb : null;
                     const fcText = formatPercentScore(fcVal);
                     const tbText = formatPercentScore(tbVal);
-                    const synTbTd = upsertSyntheticCell(tr, CUSTOM_COL_TB, caiCostTd, info.isChild, expParent, tbText, tbVal);
+                    const synTbTd = upsertSyntheticCell(tr, CUSTOM_COL_TB, sweAtlasTd, info.isChild, expParent, tbText, tbVal);
                     const synFcTd = upsertSyntheticCell(tr, CUSTOM_COL_FC, synTbTd, info.isChild, expParent, fcText, fcVal);
                     if (customTd.nextElementSibling !== synFcTd) tr.insertBefore(customTd, synFcTd);
                 }
@@ -1803,10 +2340,16 @@
                 stampOriginalOrder(table);
             } else {
                 const CHUNK = 30;
+                const targetExpandedAttr = shouldExpand ? 'true' : 'false';
                 for (let i = 0; i < targets.length; i += CHUNK) {
                     const slice = targets.slice(i, i + CHUNK);
                     slice.forEach((btn) => btn.click());
                     updateFloatingUI(`Processing ${Math.min(i + CHUNK, targets.length)}/${targets.length}...`);
+                    await waitForCondition(
+                        () => slice.every((btn) => btn.getAttribute('aria-expanded') === targetExpandedAttr),
+                        3000,
+                        25
+                    );
                     await waitFrames(1);
                 }
                 // Refresh original order indices while DOM is in exact React order
@@ -1840,7 +2383,8 @@
                 currentParentName = info.modelName;
                 if (info.modelName) discoveredModels.add(info.modelName);
 
-                const isStandalone = !getExpandButton(tr);
+                const hasButton = Boolean(getExpandButton(tr));
+                const isStandalone = !hasButton && (!info.variantName || info.variantName === '__standalone__');
                 if (isStandalone || info.variantName !== '__default__') {
                     const cats = getVariantCategories(info.variantName, isStandalone);
                     cats.forEach((c) => discoveredVariants.add(c));
@@ -2000,12 +2544,13 @@
                     byColName,
                 });
             }
-            variantSnapshotCache.set(parentInfo.modelName, { colSig, variants });
+            variantSnapshotCache.set(parentInfo.modelName, { colSig, variants, fromDom: true });
         }
     }
 
     async function ensureVariantSnapshots(table) {
         if (IS_EXPORTED_SNAPSHOT) return;
+        harvestFromReactTable(table, { populateSnapshots: true });
         harvestVariantSnapshotsFromVisibleDom(table);
         const colSig = getNativeMetricHeaders(table).length;
         const tbody = table && table.querySelector('tbody');
@@ -2032,16 +2577,26 @@
         isSyncing = true;
         try {
             restoreMovedFrontGroups(table);
-            const CHUNK = 45;
+            const CHUNK = 30;
             for (let i = 0; i < missingExpandBtns.length; i += CHUNK) {
-                missingExpandBtns.slice(i, i + CHUNK).forEach((b) => b.click());
+                const slice = missingExpandBtns.slice(i, i + CHUNK);
+                slice.forEach((b) => b.click());
+                await waitForCondition(
+                    () =>
+                        slice.every((b) => {
+                            if (b.getAttribute('aria-expanded') !== 'true') return false;
+                            const tr = b.closest('tr');
+                            return Boolean(tr && tr.nextElementSibling && isChildRow(tr.nextElementSibling));
+                        }),
+                    4000,
+                    25
+                );
                 await waitFrames(1);
             }
-            await waitFrames(1);
 
             // Harvest scores & Speed tok/s while all children are visible!
             harvestScoresFromVisibleDom(table);
-            if (showCodingAgentIndex && findMetricIndicesInDom(table).fcIdx === -1) {
+            if (showCodingAgentIndex && hasMissingCacheForVisibleRows(table) && findMetricIndicesInDom(table).fcIdx === -1) {
                 const { superRow } = getHeaderRows(table);
                 const intelSuperTh = getIntelSuperTh(superRow);
                 const intelBtn = intelSuperTh && intelSuperTh.querySelector('button');
@@ -2050,12 +2605,12 @@
                     const ok = await waitForCondition(() => {
                         const { fcIdx, tbIdx } = findMetricIndicesInDom(table);
                         return fcIdx !== -1 && tbIdx !== -1;
-                    }, 3000, 25);
+                    }, 15000, 50);
                     if (ok) {
                         await waitFrames(1);
                         harvestScoresFromVisibleDom(table);
                         intelBtn.click();
-                        await waitForCondition(() => findMetricIndicesInDom(table).fcIdx === -1, 3000, 25);
+                        await waitForCondition(() => findMetricIndicesInDom(table).fcIdx === -1, 15000, 50);
                         await waitFrames(1);
                     }
                 }
@@ -2065,10 +2620,15 @@
 
             // Collapse those temporary rows back
             for (let i = 0; i < missingExpandBtns.length; i += CHUNK) {
-                missingExpandBtns.slice(i, i + CHUNK).forEach((b) => b.click());
+                const slice = missingExpandBtns.slice(i, i + CHUNK);
+                slice.forEach((b) => b.click());
+                await waitForCondition(
+                    () => slice.every((b) => b.getAttribute('aria-expanded') === 'false'),
+                    4000,
+                    25
+                );
                 await waitFrames(1);
             }
-            await waitFrames(1);
         } finally {
             if (tableObserver) tableObserver.takeRecords();
             isSyncing = false;
@@ -2141,6 +2701,15 @@
             formatWholeNumber(totalTokOutVal),
             totalTokOutVal
         );
+
+        const sweEntry = lookupSweAtlasEntry(modelName, variantName);
+        const sweVal = sweEntry ? sweEntry.score : null;
+        const sweTd = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_SWE_ATLAS}"]`);
+        updateCustomTdContent(sweTd, formatPercentScore(sweVal), sweVal);
+        if (sweTd) {
+            if (sweEntry) sweTd.title = formatSweAtlasTooltip(sweEntry);
+            else sweTd.removeAttribute('title');
+        }
     }
 
     function removeSubstituteRow(parentTr) {
@@ -2190,9 +2759,17 @@
             subTr.setAttribute('data-aa-sub-variant', variantEntry.variantName);
             subTr.style.display = '';
 
-            const span = subTr.querySelector('td:first-child button[aria-expanded] span.text-neutral-500');
+            const subBtnRef = subTr.querySelector('td:first-child button[aria-expanded]');
+            const span = subBtnRef && subBtnRef.querySelector('span.text-neutral-500');
             if (span) {
                 span.textContent = variantEntry.variantName;
+            } else if (subBtnRef && variantEntry.variantName && variantEntry.variantName !== '__default__') {
+                const newSpan = document.createElement('span');
+                newSpan.className = 'font-normal text-neutral-500';
+                newSpan.textContent = variantEntry.variantName;
+                const chevron = subBtnRef.querySelector('svg');
+                subBtnRef.insertBefore(document.createTextNode(' '), chevron || null);
+                subBtnRef.insertBefore(newSpan, chevron || null);
             }
 
             const nativeTds = Array.from(subTr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
@@ -2266,10 +2843,11 @@
                 if (g.parentTr.style.display !== parentDisplay) g.parentTr.style.display = parentDisplay;
             } else {
                 totalDataRows++;
-                const isStandalone = !getExpandButton(g.parentTr);
-                if (isStandalone) {
+                const hasExpandBtn = Boolean(getExpandButton(g.parentTr));
+                if (!hasExpandBtn) {
                     removeSubstituteRow(g.parentTr);
-                    const cats = getVariantCategories(parentInfo.variantName, true);
+                    const isStandalone = !parentInfo.variantName || parentInfo.variantName === '__standalone__' || parentInfo.variantName === '__default__';
+                    const cats = getVariantCategories(parentInfo.variantName, isStandalone);
                     const pass = evaluateRowFilter(creator, cats, modelName, knownLowerSet, parentInfo.variantName);
                     const desiredDisplay = pass ? '' : 'none';
                     if (g.parentTr.style.display !== desiredDisplay) g.parentTr.style.display = desiredDisplay;
@@ -2446,7 +3024,7 @@
 
             if (showCodingAgentIndex) {
                 updateFloatingUI('Calculating scores...');
-                await ensureScoresCached(table);
+                await Promise.all([ensureScoresCached(table), ensureSweAtlasScores()]);
             }
             moveFrontGroupsAfterModel(table);
             injectOrUpdateSpeedColumns(table);
@@ -3086,6 +3664,9 @@
         isSyncing = true;
         try {
             updateFloatingUI('Preparing Web...');
+            if (prevShowCai) {
+                await ensureSweAtlasScores();
+            }
             removeAllSubstituteRows(table);
             if (prevCustomSortCol !== null) restoreOriginalDomOrder(table);
             removeAllCustomColumns(table);
@@ -3132,8 +3713,8 @@
                     btn.click();
                     await waitForCondition(
                         () => getNativeMetricHeaders(table).length !== beforeHeaders.length,
-                        1500,
-                        25
+                        15000,
+                        50
                     );
                     await waitFrames(1);
 
@@ -3340,6 +3921,7 @@
                 initialShowCai: prevShowCai,
                 initialGroupOrder: [...groupOrder],
                 initialFullWidth: fullWidthMode,
+                initialSweAtlasScores: serializeSweAtlasScores(),
                 initialFilterState: normalizeFilterState(filterState),
                 initialPresets: loadPresets(),
                 initialActivePreset: activePresetName,
@@ -3436,8 +4018,8 @@ ${'<'}/script>
                                 btn.click();
                                 await waitForCondition(
                                     () => getNativeMetricHeaders(table).length !== beforeLen,
-                                    1500,
-                                    25
+                                    15000,
+                                    50
                                 );
                                 await waitFrames(1);
                             }
@@ -4043,7 +4625,7 @@ ${'<'}/script>
         caiBtn.id = 'aa-helper-cai-btn';
         caiBtn.type = 'button';
         caiBtn.style.cssText = btnStyle;
-        caiBtn.title = 'Toggle Coding Agent Index (60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0)';
+        caiBtn.title = 'Toggle Coding Agent Index (60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0) & SWE-Atlas-QnA-AA';
         caiBtn.addEventListener('click', async () => {
             if (isBusy) return;
             showCodingAgentIndex = !showCodingAgentIndex;
@@ -4055,6 +4637,7 @@ ${'<'}/script>
                     CUSTOM_COL_COST_TIME,
                     CUSTOM_COL_FC,
                     CUSTOM_COL_TB,
+                    CUSTOM_COL_SWE_ATLAS,
                 ];
                 if (customSortCol !== null && caiSortCols.includes(customSortCol)) {
                     customSortCol = null;
@@ -4220,12 +4803,13 @@ ${'<'}/script>
             }
 
             if (showCodingAgentIndex) {
-                await ensureScoresCached(table);
+                await Promise.all([ensureScoresCached(table), ensureSweAtlasScores()]);
             }
 
             if (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled)) {
                 await ensureVariantSnapshots(table);
             } else {
+                harvestFromReactTable(table, { populateSnapshots: false });
                 harvestVariantSnapshotsFromVisibleDom(table);
             }
 
