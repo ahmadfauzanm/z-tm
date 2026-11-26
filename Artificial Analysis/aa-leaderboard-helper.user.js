@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.0.4
+// @version      2.0.5
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -98,7 +98,7 @@
                 kind: 'custom',
                 label: 'Frontier+Terminal Index',
                 subLabel: '',
-                tooltip: 'Frontier+Terminal Index custom score: 60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0',
+                tooltip: 'Frontier+Terminal Index: 50% FrontierCode-AA 2.0 + 50% Terminal-Bench 4.1 (mengikuti Coding Agent Index tanpa SWE-Atlas-QnA-AA)',
                 minWidth: '155px',
                 bold: true,
             },
@@ -156,6 +156,7 @@
             { colId: 'intelligenceIndex', group: 'Intelligence', label: 'AA Intelligence Index', minWidth: '150px' },
             { colId: 'frontiercode-2-0', group: 'Intelligence', label: 'FrontierCode-AA 2.0', minWidth: '135px' },
             { colId: 'terminalbench-4-0', group: 'Intelligence', label: 'Terminal-Bench 4.0', minWidth: '135px' },
+            { colId: 'terminalbench-4-1', group: 'Intelligence', label: 'Terminal-Bench 4.1', minWidth: '135px' },
             { colId: 'intelligenceIndexCostPerTask', group: 'Intelligence', label: 'Cost per Task (USD)', minWidth: '125px' },
             { colId: 'timePerTask', aliasId: 'intelligenceIndexTimePerTask', group: 'Intelligence', label: 'Time per Task (Min)', minWidth: '125px' },
             { colId: 'price1mInputTokens', group: 'Price', label: 'Input Price ($/1M)', minWidth: '120px' },
@@ -199,7 +200,7 @@
             'custom:aa-cai',
             'custom:cai',
             'native:frontiercode-2-0',
-            'native:terminalbench-4-0',
+            'native:terminalbench-4-1',
             'custom:swe-atlas',
             'custom:cai-per-cost',
             'custom:cost-per-time',
@@ -581,6 +582,7 @@
                 rowDataCache.set(key, {
                     fc: entry.fc ?? null,
                     tb: entry.tb ?? null,
+                    tb41: entry.tb41 ?? null,
                     cost: entry.cost ?? null,
                     time: entry.time ?? null,
                     avgTokS: entry.avgTokS ?? undefined,
@@ -888,13 +890,13 @@
             return String(Math.round(val));
         }
 
-        function computeFronTerIndex(fc, tb) {
-            if (fc === null || tb === null || !Number.isFinite(fc) || !Number.isFinite(tb)) return null;
-            return 0.6 * fc + 0.4 * tb;
+        function computeFronTerIndex(fc, tb41) {
+            if (fc === null || tb41 === null || !Number.isFinite(fc) || !Number.isFinite(tb41)) return null;
+            return 0.5 * fc + 0.5 * tb41;
         }
 
-        function computeFronTerPerCost(fc, tb, cost) {
-            const ft = computeFronTerIndex(fc, tb);
+        function computeFronTerPerCost(fc, tb41, cost) {
+            const ft = computeFronTerIndex(fc, tb41);
             if (ft === null || cost === null || !Number.isFinite(cost) || cost <= 0) return null;
             return ft / cost;
         }
@@ -1292,6 +1294,7 @@
             ['Cache Hit', 'cacheHitPrice'],
             ['Cache Write', 'cacheWritePrice'],
             ['FrontierCode-AA 2.0', 'frontiercode-2-0'],
+            ['Terminal-Bench 4.1', 'terminalbench-4-1'],
             ['Terminal-Bench 4.0', 'terminalbench-4-0'],
             ['Context Window', 'contextWindowTokens'],
             ['License', 'isOpenWeights'],
@@ -1335,8 +1338,10 @@
             const scores = orig.scores || {};
             const fcRaw = scores['frontiercode-2-0'] ?? readColumnValueFromReactRow(row, orig, 'frontiercode-2-0');
             const tbRaw = scores['terminalbench-4-0'] ?? readColumnValueFromReactRow(row, orig, 'terminalbench-4-0');
+            const tb41Raw = scores['terminalbench-4-1'] ?? readColumnValueFromReactRow(row, orig, 'terminalbench-4-1');
             const fc = typeof fcRaw === 'number' && Number.isFinite(fcRaw) ? fcRaw * 100 : null;
             const tb = typeof tbRaw === 'number' && Number.isFinite(tbRaw) ? tbRaw * 100 : null;
+            const tb41 = typeof tb41Raw === 'number' && Number.isFinite(tb41Raw) ? tb41Raw * 100 : null;
             const costRaw = readColumnValueFromReactRow(row, orig, 'intelligenceIndexCostPerTask');
             const cost = typeof costRaw === 'number' && Number.isFinite(costRaw) ? costRaw : null;
             const timeRaw = readColumnValueFromReactRow(row, orig, 'timePerTask');
@@ -1360,7 +1365,7 @@
                 }
             }
 
-            return { fc, tb, cost, time, avgTokS, hasIntel: true, nativeCells };
+            return { fc, tb, tb41, cost, time, avgTokS, hasIntel: true, nativeCells };
         }
 
         function harvestFromReactTable(table, { populateSnapshots = true } = {}) {
@@ -1529,6 +1534,7 @@
 
             const fcEntry = colIdAtIdx.find((c) => c.colId === 'frontiercode-2-0');
             const tbEntry = colIdAtIdx.find((c) => c.colId === 'terminalbench-4-0');
+            const tb41Entry = colIdAtIdx.find((c) => c.colId === 'terminalbench-4-1');
             const costEntry = colIdAtIdx.find((c) => c.colId === 'intelligenceIndexCostPerTask');
             const timeEntry = colIdAtIdx.find((c) => c.colId === 'timePerTask');
             const speedEntry = colIdAtIdx.find((c) => c.colId === 'outputSpeed');
@@ -1575,6 +1581,7 @@
 
                 const fcVal = fcEntry && nativeTds[fcEntry.idx] ? parsePercentValue(nativeTds[fcEntry.idx].textContent) : prev ? prev.fc : null;
                 const tbVal = tbEntry && nativeTds[tbEntry.idx] ? parsePercentValue(nativeTds[tbEntry.idx].textContent) : prev ? prev.tb : null;
+                const tb41Val = tb41Entry && nativeTds[tb41Entry.idx] ? parsePercentValue(nativeTds[tb41Entry.idx].textContent) : prev ? prev.tb41 : null;
                 const costVal = costEntry && nativeTds[costEntry.idx] ? parseCurrencyValue(nativeTds[costEntry.idx].textContent) : prev ? prev.cost : null;
                 const timeVal = timeEntry && nativeTds[timeEntry.idx] ? parseMinutesValue(nativeTds[timeEntry.idx].textContent) : prev ? prev.time : null;
                 const avgVal = speedEntry && nativeTds[speedEntry.idx] ? parseNumberValue(nativeTds[speedEntry.idx].textContent) : prev ? prev.avgTokS : undefined;
@@ -1583,6 +1590,7 @@
                 rowDataCache.set(key, {
                     fc: fcVal,
                     tb: tbVal,
+                    tb41: tb41Val,
                     cost: costVal,
                     time: timeVal,
                     avgTokS: avgVal,
@@ -1670,7 +1678,7 @@
                         };
                     }
                     case 'custom:cai': {
-                        const score = cached ? computeFronTerIndex(cached.fc, cached.tb) : null;
+                        const score = cached ? computeFronTerIndex(cached.fc, cached.tb41) : null;
                         const text = formatIndexScore(score);
                         return { text, html: `<div class="text-center font-medium">${text}</div>`, num: score, title: '' };
                     }
@@ -1686,7 +1694,7 @@
                         };
                     }
                     case 'custom:cai-per-cost': {
-                        const val = cached ? computeFronTerPerCost(cached.fc, cached.tb, cached.cost) : null;
+                        const val = cached ? computeFronTerPerCost(cached.fc, cached.tb41, cached.cost) : null;
                         const text = formatRatioScore(val);
                         return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
                     }
@@ -3183,6 +3191,7 @@
                 out[k] = {
                     fc: entry.fc,
                     tb: entry.tb,
+                    tb41: entry.tb41,
                     cost: entry.cost,
                     time: entry.time,
                     avgTokS: entry.avgTokS,
