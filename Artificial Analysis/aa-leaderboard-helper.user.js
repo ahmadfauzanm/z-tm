@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.0.2
+// @version      2.0.3
 // @description  Configurable "zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -1408,8 +1408,14 @@
                             const val = readColumnValueFromReactRow(sr, orig, meta.colId);
                             byColName.set(meta.colName, formatReactValue(meta.colId, val, orig).html);
                         }
-                        variants.push({ variantName, cats, byColName });
+                        variants.push({
+                            variantName,
+                            cats,
+                            intelScore: typeof orig.intelligenceIndex === 'number' ? orig.intelligenceIndex : null,
+                            byColName,
+                        });
                     }
+                    sortVariantSnapshots(modelName, variants);
                     variantSnapshotCache.set(modelName, { colSig, variants, fromDom: false });
                 }
                 return true;
@@ -2153,11 +2159,30 @@
         // Variant Snapshots & Substitute Row Management
         // ---------------------------------------------------------------------
 
+        function getVariantEffortRank(cats) {
+            let best = -1;
+            for (const c of cats || []) {
+                const idx = BASE_VARIANT_ORDER.indexOf(c);
+                if (idx > best) best = idx;
+            }
+            return best;
+        }
+
+        function sortVariantSnapshots(modelName, variants) {
+            variants.sort((a, b) => {
+                const aScore = typeof a.intelScore === 'number' && Number.isFinite(a.intelScore) ? a.intelScore : -Infinity;
+                const bScore = typeof b.intelScore === 'number' && Number.isFinite(b.intelScore) ? b.intelScore : -Infinity;
+                if (bScore !== aScore) return bScore - aScore;
+                return getVariantEffortRank(b.cats) - getVariantEffortRank(a.cats);
+            });
+        }
+
         function harvestVariantSnapshotsFromVisibleDom(table) {
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
             const nativeColNames = getNativeColNames(table);
             const colSig = nativeColNames.length;
+            const intelColIdx = nativeColNames.findIndex((n) => inferColIdFromHeaderName(n) === 'intelligenceIndex');
             const groups = buildRowGroups(tbody);
 
             for (const g of groups) {
@@ -2174,12 +2199,16 @@
                     for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
                         byColName.set(nativeColNames[i], nativeTds[i].innerHTML);
                     }
+                    const intelText = intelColIdx > 0 && nativeTds[intelColIdx] ? cleanText(nativeTds[intelColIdx].textContent) : '';
+                    const intelParsed = intelText ? parseFloat(intelText) : NaN;
                     variants.push({
                         variantName: cInfo.variantName,
                         cats: getVariantCategories(cInfo.variantName, false),
+                        intelScore: Number.isFinite(intelParsed) ? intelParsed : null,
                         byColName,
                     });
                 }
+                sortVariantSnapshots(parentInfo.modelName, variants);
                 variantSnapshotCache.set(parentInfo.modelName, { colSig, variants, fromDom: true });
             }
         }
