@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.0.3
-// @description  Configurable "zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
+// @version      2.0.4
+// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -149,23 +149,51 @@
             },
         ];
 
+        const NATIVE_GROUP_FALLBACK_ORDER = ['Intelligence', 'Price', 'Speed', 'Latency', 'Features', 'Other'];
+        const discoveredNativeGroupOrder = [...NATIVE_GROUP_FALLBACK_ORDER];
+
         const BASE_NATIVE_FIELDS = [
-            { colId: 'intelligenceIndex', label: 'AA Intelligence Index', minWidth: '150px' },
-            { colId: 'frontiercode-2-0', label: 'FrontierCode-AA 2.0', minWidth: '135px' },
-            { colId: 'terminalbench-4-0', label: 'Terminal-Bench 4.0', minWidth: '135px' },
-            { colId: 'intelligenceIndexCostPerTask', label: 'Cost per Task (USD)', minWidth: '125px' },
-            { colId: 'timePerTask', aliasId: 'intelligenceIndexTimePerTask', label: 'Time per Task (Min)', minWidth: '125px' },
-            { colId: 'outputSpeed', label: 'Average (tok/s)', minWidth: '115px' },
-            { colId: 'timeToFirstAnswerToken', label: 'First Answer Token (s)', minWidth: '125px' },
-            { colId: 'timeToFirstToken', label: 'First Token (s)', minWidth: '115px' },
-            { colId: 'price1mInputTokens', label: 'Input Price ($/1M)', minWidth: '120px' },
-            { colId: 'price1mOutputTokens', label: 'Output Price ($/1M)', minWidth: '120px' },
-            { colId: 'cacheHitPrice', label: 'Cache Hit Price', minWidth: '115px' },
-            { colId: 'cacheWritePrice', label: 'Cache Write Price', minWidth: '115px' },
-            { colId: 'contextWindowTokens', label: 'Context Window', minWidth: '115px' },
-            { colId: 'isOpenWeights', label: 'License', minWidth: '105px' },
-            { colId: 'actions', label: 'Further Analysis', minWidth: '150px' },
+            { colId: 'intelligenceIndex', group: 'Intelligence', label: 'AA Intelligence Index', minWidth: '150px' },
+            { colId: 'frontiercode-2-0', group: 'Intelligence', label: 'FrontierCode-AA 2.0', minWidth: '135px' },
+            { colId: 'terminalbench-4-0', group: 'Intelligence', label: 'Terminal-Bench 4.0', minWidth: '135px' },
+            { colId: 'intelligenceIndexCostPerTask', group: 'Intelligence', label: 'Cost per Task (USD)', minWidth: '125px' },
+            { colId: 'timePerTask', aliasId: 'intelligenceIndexTimePerTask', group: 'Intelligence', label: 'Time per Task (Min)', minWidth: '125px' },
+            { colId: 'price1mInputTokens', group: 'Price', label: 'Input Price ($/1M)', minWidth: '120px' },
+            { colId: 'price1mOutputTokens', group: 'Price', label: 'Output Price ($/1M)', minWidth: '120px' },
+            { colId: 'cacheHitPrice', group: 'Price', label: 'Cache Hit Price', minWidth: '115px' },
+            { colId: 'cacheWritePrice', group: 'Price', label: 'Cache Write Price', minWidth: '115px' },
+            { colId: 'outputSpeed', group: 'Speed', label: 'Average (tok/s)', minWidth: '115px' },
+            { colId: 'timeToFirstAnswerToken', group: 'Latency', label: 'First Answer Token (s)', minWidth: '125px' },
+            { colId: 'timeToFirstToken', group: 'Latency', label: 'First Token (s)', minWidth: '115px' },
+            { colId: 'contextWindowTokens', group: 'Features', label: 'Context Window', minWidth: '115px' },
+            { colId: 'isOpenWeights', group: 'Features', label: 'License', minWidth: '105px' },
+            { colId: 'actions', group: 'Other', label: 'Further Analysis', minWidth: '150px' },
         ];
+
+        function normalizeNativeGroupName(rawGroup, colId = '') {
+            const cleaned = cleanText(rawGroup);
+            if (!cleaned) {
+                if (colId === 'actions') return 'Other';
+                return '';
+            }
+            const lower = cleaned.toLowerCase();
+            if (lower === 'intelligence') return 'Intelligence';
+            if (lower === 'price' || lower === 'pricing') return 'Price';
+            if (lower === 'speed') return 'Speed';
+            if (lower === 'latency') return 'Latency';
+            if (lower === 'features' || lower === 'feature') return 'Features';
+            if (lower === 'other' || lower === 'actions' || lower === 'further analysis') return 'Other';
+            return cleaned;
+        }
+
+        function recordNativeGroupOrder(groupName) {
+            if (!groupName || groupName === 'Other') return;
+            if (!discoveredNativeGroupOrder.includes(groupName)) {
+                const otherIdx = discoveredNativeGroupOrder.indexOf('Other');
+                if (otherIdx >= 0) discoveredNativeGroupOrder.splice(otherIdx, 0, groupName);
+                else discoveredNativeGroupOrder.push(groupName);
+            }
+        }
 
         const DEFAULT_ENABLED_ZAKKI_IDS = [
             'custom:aa-cai',
@@ -178,19 +206,21 @@
         ];
 
         const nativeFieldCatalog = new Map();
-        for (const nf of BASE_NATIVE_FIELDS) {
+        BASE_NATIVE_FIELDS.forEach((nf, idx) => {
             nativeFieldCatalog.set(`native:${nf.colId}`, {
                 id: `native:${nf.colId}`,
                 kind: 'native',
                 colId: nf.colId,
                 aliasId: nf.aliasId || null,
+                group: nf.group || 'Other',
+                nativeOrder: 1000 + idx,
                 label: nf.label,
                 subLabel: '',
                 tooltip: nf.label,
                 minWidth: nf.minWidth || '120px',
                 bold: false,
             });
-        }
+        });
 
         function getFieldMeta(fieldId) {
             const customHit = CUSTOM_FIELDS.find((f) => f.id === fieldId);
@@ -214,7 +244,16 @@
         }
 
         function getAllAvailableNativeFields() {
-            return Array.from(nativeFieldCatalog.values());
+            return Array.from(nativeFieldCatalog.values()).sort((a, b) => {
+                const ga = discoveredNativeGroupOrder.indexOf(a.group || 'Other');
+                const gb = discoveredNativeGroupOrder.indexOf(b.group || 'Other');
+                const ra = ga === -1 ? 999 : ga;
+                const rb = gb === -1 ? 999 : gb;
+                if (ra !== rb) return ra - rb;
+                const oa = typeof a.nativeOrder === 'number' ? a.nativeOrder : 9999;
+                const ob = typeof b.nativeOrder === 'number' ? b.nativeOrder : 9999;
+                return oa - ob;
+            });
         }
 
         function createDefaultZakkiFieldsConfig() {
@@ -262,19 +301,30 @@
             };
         }
 
-        function registerDiscoveredNativeField(colId, label) {
+        function registerDiscoveredNativeField(colId, label, groupName = '', orderIdx = null) {
             if (!colId || colId === 'release') return;
             // Collapse timePerTask / intelligenceIndexTimePerTask alias cleanly
             if (colId === 'intelligenceIndexTimePerTask' && nativeFieldCatalog.has('native:timePerTask')) {
+                const timeMeta = nativeFieldCatalog.get('native:timePerTask');
+                if (timeMeta && typeof orderIdx === 'number') timeMeta.nativeOrder = orderIdx;
                 return;
             }
             const fieldId = `native:${colId}`;
             const cleanLbl = cleanText(label);
+            const normGroup = normalizeNativeGroupName(groupName, colId);
+            if (normGroup) recordNativeGroupOrder(normGroup);
+
             const existing = nativeFieldCatalog.get(fieldId);
             if (existing) {
                 if (cleanLbl && existing.label === existing.colId) {
                     existing.label = cleanLbl;
                     existing.tooltip = cleanLbl;
+                }
+                if (normGroup && (!existing.group || existing.group === 'Other')) {
+                    existing.group = normGroup;
+                }
+                if (typeof orderIdx === 'number') {
+                    existing.nativeOrder = orderIdx;
                 }
                 return;
             }
@@ -283,6 +333,8 @@
                 kind: 'native',
                 colId,
                 aliasId: null,
+                group: normGroup || 'Other',
+                nativeOrder: typeof orderIdx === 'number' ? orderIdx : 5000 + nativeFieldCatalog.size,
                 label: cleanLbl || colId,
                 subLabel: '',
                 tooltip: cleanLbl || colId,
@@ -355,6 +407,8 @@
                             kind: 'native',
                             colId: nf.colId,
                             aliasId: nf.aliasId || null,
+                            group: nf.group || 'Other',
+                            nativeOrder: typeof nf.nativeOrder === 'number' ? nf.nativeOrder : 1000,
                             label: nf.label || nf.colId,
                             subLabel: '',
                             tooltip: nf.label || nf.colId,
@@ -1327,17 +1381,41 @@
                 const visibleCols = typeof reactTable.getVisibleLeafColumns === 'function' ? reactTable.getVisibleLeafColumns() : [];
                 const leafCols = getLeafColumnsFromReact(reactTable);
 
+                const colGroupMap = new Map();
+                const { superRow } = getHeaderRows(table);
+                if (superRow) {
+                    const superThs = Array.from(superRow.querySelectorAll(`th:not([${ATTRS.zakkiSuper}])`));
+                    let colCursor = 0;
+                    for (const sth of superThs) {
+                        const span = Math.max(1, parseInt(sth.getAttribute('colspan') || '1', 10));
+                        const gLabel = normalizeNativeGroupName(cleanText(sth.textContent));
+                        if (gLabel) recordNativeGroupOrder(gLabel);
+                        for (let k = 0; k < span; k++) {
+                            colGroupMap.set(colCursor + k, gLabel);
+                        }
+                        colCursor += span;
+                    }
+                }
+
                 const colMetaForHeaders = nativeHeaders.map((th, idx) => {
                     const colId = findColIdFromThFiber(th) || inferColIdFromHeaderName(nativeColNames[idx], visibleCols[idx]);
-                    if (colId && colId !== 'release') registerDiscoveredNativeField(colId, nativeColNames[idx]);
+                    if (colId && colId !== 'release') {
+                        registerDiscoveredNativeField(colId, nativeColNames[idx], colGroupMap.get(idx) || '');
+                    }
                     return { colName: nativeColNames[idx], colId };
                 });
 
-                for (const col of leafCols) {
-                    if (!col || !col.id || col.id === 'release') continue;
+                leafCols.forEach((col, leafIdx) => {
+                    if (!col || !col.id || col.id === 'release') return;
                     const hdr = col.columnDef && typeof col.columnDef.header === 'string' ? col.columnDef.header : '';
-                    registerDiscoveredNativeField(col.id, hdr || col.id);
-                }
+                    let topParent = col.parent;
+                    while (topParent && topParent.parent) topParent = topParent.parent;
+                    const parentHdr =
+                        (topParent && topParent.columnDef && typeof topParent.columnDef.header === 'string'
+                            ? topParent.columnDef.header
+                            : '') || (topParent && topParent.id) || '';
+                    registerDiscoveredNativeField(col.id, hdr || col.id, parentHdr, leafIdx);
+                });
 
                 // 1. Cache row data for all variants in O(N)
                 for (const row of flatRows) {
@@ -1430,10 +1508,22 @@
             if (!tbody) return false;
 
             const nativeHeaders = getNativeMetricHeaders(table);
+            const domGroupByIdx = new Map();
+            const { superRow } = getHeaderRows(table);
+            if (superRow) {
+                const superThs = Array.from(superRow.querySelectorAll(`th:not([${ATTRS.zakkiSuper}])`));
+                let cursor = 0;
+                for (const sth of superThs) {
+                    const span = Math.max(1, parseInt(sth.getAttribute('colspan') || '1', 10));
+                    const gLabel = normalizeNativeGroupName(cleanText(sth.textContent));
+                    for (let k = 0; k < span; k++) domGroupByIdx.set(cursor + k, gLabel);
+                    cursor += span;
+                }
+            }
             const colIdAtIdx = nativeHeaders.map((th, idx) => {
                 const name = cleanText(th.textContent);
                 const cid = findColIdFromThFiber(th) || inferColIdFromHeaderName(name);
-                if (cid && cid !== 'release') registerDiscoveredNativeField(cid, name);
+                if (cid && cid !== 'release') registerDiscoveredNativeField(cid, name, domGroupByIdx.get(idx) || '');
                 return { idx, colId: cid, name };
             });
 
@@ -1790,7 +1880,7 @@
                         zakkiSuperTh.setAttribute(ATTRS.zakkiSuper, '1');
                         zakkiSuperTh.className = 'text-center align-middle h-9 px-2 text-xs font-bold tracking-wide';
                         zakkiSuperTh.style.cssText = 'position: sticky; top: 0; z-index: 20;';
-                        zakkiSuperTh.textContent = 'zakki';
+                        zakkiSuperTh.textContent = 'Zakki';
                         superRow.insertBefore(zakkiSuperTh, modelSuperTh.nextElementSibling);
                     } else if (modelSuperTh.nextElementSibling !== zakkiSuperTh) {
                         superRow.insertBefore(zakkiSuperTh, modelSuperTh.nextElementSibling);
@@ -3357,6 +3447,8 @@
                     initialNativeCatalog: getAllAvailableNativeFields().map((f) => ({
                         colId: f.colId,
                         aliasId: f.aliasId,
+                        group: f.group || 'Other',
+                        nativeOrder: f.nativeOrder,
                         label: f.label,
                         minWidth: f.minWidth,
                     })),
@@ -3535,10 +3627,22 @@ ${'<'}/script>
             const customEnabledCount = CUSTOM_FIELDS.filter((f) => enabledSet.has(f.id)).length;
             const nativeEnabledCount = allNative.filter((f) => enabledSet.has(f.id)).length;
 
+            const nativeGroups = [];
+            const groupMap = new Map();
+            for (const f of filteredNative) {
+                const gName = f.group || 'Other';
+                if (!groupMap.has(gName)) {
+                    const bucket = { name: gName, fields: [] };
+                    groupMap.set(gName, bucket);
+                    nativeGroups.push(bucket);
+                }
+                groupMap.get(gName).fields.push(f);
+            }
+
             panel.innerHTML = `
                 <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
                     <div style="display:flex;align-items:center;gap:10px;">
-                        <span style="font-weight:700;font-size:13px;">Header "zakki" — Field Manager</span>
+                        <span style="font-weight:700;font-size:13px;">Header "Zakki" — Field Manager</span>
                         <span style="font-size:11px;color:#c7d2fe;background:rgba(79,70,229,0.28);padding:2px 8px;border-radius:999px;">
                             ${activeFields.length} active
                         </span>
@@ -3553,13 +3657,13 @@ ${'<'}/script>
                     <!-- 1. Drag & Drop Active Column Order -->
                     <div style="background:rgba(49,46,129,0.28);border:1px solid rgba(129,140,248,0.35);border-radius:8px;padding:10px;">
                         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                            <span style="font-weight:700;color:#e0e7ff;">Urutan Kolom di Header "zakki" (Drag & Drop)</span>
+                            <span style="font-weight:700;color:#e0e7ff;">Urutan Kolom di Header "Zakki" (Drag & Drop)</span>
                             <span style="font-size:11px;color:#a5b4fc;">Kiri → Kanan</span>
                         </div>
                         <div id="aa-zf-order-list" style="display:flex;flex-direction:column;gap:4px;max-height:175px;overflow-y:auto;">
                             ${
                                 activeFields.length === 0
-                                    ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada field yang dipilih. Centang field di bawah untuk memunculkan kolom di grup "zakki".</div>'
+                                    ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada field yang dipilih. Centang field di bawah untuk memunculkan kolom di grup "Zakki".</div>'
                                     : activeFields
                                           .map(
                                               (f, idx) => `
@@ -3628,15 +3732,32 @@ ${'<'}/script>
                                 <button type="button" id="aa-zf-native-none" style="${MINI_BTN}">Unselect All</button>
                             </div>
                         </div>
-                        <div class="aa-native-field-list" style="max-height:185px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:5px 10px;">
-                            ${filteredNative
-                                .map((f) => {
-                                    return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(f.label)}">
-                                        <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
-                                            enabledSet.has(f.id) ? 'checked' : ''
-                                        } />
-                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.label)}</span>
-                                    </label>`;
+                        <div class="aa-native-field-list" style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+                            ${nativeGroups
+                                .map((grp) => {
+                                    const allGrpFields = allNative.filter((f) => (f.group || 'Other') === grp.name);
+                                    const grpEnabledCount = allGrpFields.filter((f) => enabledSet.has(f.id)).length;
+                                    return `<div>
+                                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;padding-bottom:3px;border-bottom:1px solid rgba(255,255,255,0.08);">
+                                            <span style="font-size:11px;font-weight:700;color:#bfdbfe;">${escapeHtml(grp.name)} (${grpEnabledCount}/${allGrpFields.length})</span>
+                                            <div style="display:flex;gap:4px;">
+                                                <button type="button" class="aa-zf-group-all" data-group="${escapeHtml(grp.name)}" style="${MINI_BTN};padding:1px 6px;font-size:10px;">All</button>
+                                                <button type="button" class="aa-zf-group-none" data-group="${escapeHtml(grp.name)}" style="${MINI_BTN};padding:1px 6px;font-size:10px;">None</button>
+                                            </div>
+                                        </div>
+                                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:5px 10px;">
+                                            ${grp.fields
+                                                .map((f) => {
+                                                    return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(f.label)}">
+                                                        <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
+                                                            enabledSet.has(f.id) ? 'checked' : ''
+                                                        } />
+                                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.label)}</span>
+                                                    </label>`;
+                                                })
+                                                .join('')}
+                                        </div>
+                                    </div>`;
                                 })
                                 .join('')}
                         </div>
@@ -3691,6 +3812,28 @@ ${'<'}/script>
             panel.querySelector('#aa-zf-native-none').addEventListener('click', () =>
                 toggleCategory(getAllAvailableNativeFields().map((f) => f.id), false)
             );
+            panel.querySelectorAll('.aa-zf-group-all').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const gName = btn.dataset.group;
+                    toggleCategory(
+                        getAllAvailableNativeFields()
+                            .filter((f) => (f.group || 'Other') === gName)
+                            .map((f) => f.id),
+                        true
+                    );
+                });
+            });
+            panel.querySelectorAll('.aa-zf-group-none').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const gName = btn.dataset.group;
+                    toggleCategory(
+                        getAllAvailableNativeFields()
+                            .filter((f) => (f.group || 'Other') === gName)
+                            .map((f) => f.id),
+                        false
+                    );
+                });
+            });
 
             const searchEl = panel.querySelector('#aa-zf-native-search');
             searchEl.addEventListener('input', (e) => {
@@ -4325,9 +4468,9 @@ ${'<'}/script>
                     <div style="padding:10px 12px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:8px;">
                         <div style="font-weight:700;color:#e5e7eb;">1. Extract / Export Config</div>
                         <div style="font-size:11px;color:#9ca3af;">
-                            Mencakup: <strong style="color:#f3f4f6;">zakki</strong> (${showZakki ? 'ON' : 'OFF'}),
+                            Mencakup: <strong style="color:#f3f4f6;">Zakki</strong> (${showZakki ? 'ON' : 'OFF'}),
                             <strong style="color:#f3f4f6;">Hide Native</strong> (${hideNative ? 'ON' : 'OFF'}),
-                            <strong style="color:#f3f4f6;">${activeFieldsCount}</strong> zakki fields &amp; urutannya,
+                            <strong style="color:#f3f4f6;">${activeFieldsCount}</strong> Zakki fields &amp; urutannya,
                             <strong style="color:#f3f4f6;">${activeFiltersCount}</strong> filter aktif, dan
                             <strong style="color:#f3f4f6;">${presetCount}</strong> filter presets.
                         </div>
@@ -4501,7 +4644,7 @@ ${'<'}/script>
                 if (!isBusy) toggleExpandAll();
             });
 
-            const zakkiToggleBtn = mkBtn('aa-helper-zakki-toggle-btn', 'Tampilkan/sembunyikan grup header "zakki"', async () => {
+            const zakkiToggleBtn = mkBtn('aa-helper-zakki-toggle-btn', 'Tampilkan/sembunyikan grup header "Zakki"', async () => {
                 if (isBusy) return;
                 showZakki = !showZakki;
                 safeSetStorage(KEYS.showZakki, String(showZakki));
@@ -4514,7 +4657,7 @@ ${'<'}/script>
                 await fullSync();
             });
 
-            const hideNativeBtn = mkBtn('aa-helper-native-toggle-btn', 'Sembunyikan semua header & kolom bawaan website kecuali Model & zakki', () => {
+            const hideNativeBtn = mkBtn('aa-helper-native-toggle-btn', 'Sembunyikan semua header & kolom bawaan website kecuali Model & Zakki', () => {
                 if (isBusy) return;
                 hideNative = !hideNative;
                 safeSetStorage(KEYS.hideNative, String(hideNative));
@@ -4522,7 +4665,7 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Pilih & atur urutan field di dalam header "zakki"', () => {
+            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Pilih & atur urutan field di dalam header "Zakki"', () => {
                 activePanel = activePanel === 'fields' ? null : 'fields';
                 if (activePanel === 'fields') {
                     const table = getTable();
@@ -4596,7 +4739,7 @@ ${'<'}/script>
             else if (state.collapsed.length > 0) expandBtn.textContent = `Expand All (${state.expanded.length}/${state.total})`;
             else expandBtn.textContent = `Collapse All (${state.total}/${state.total})`;
 
-            zakkiBtn.textContent = showZakki ? 'zakki: ON' : 'zakki: OFF';
+            zakkiBtn.textContent = showZakki ? 'Zakki: ON' : 'Zakki: OFF';
             zakkiBtn.style.background = showZakki ? '#4338ca' : '#374151';
             zakkiBtn.style.borderColor = showZakki ? '#818cf8' : 'rgba(255,255,255,0.18)';
 
@@ -4605,7 +4748,7 @@ ${'<'}/script>
             nativeBtn.style.borderColor = hideNative ? '#14b8a6' : 'rgba(255,255,255,0.18)';
 
             const activeFieldCount = getActiveZakkiFields().length;
-            fieldsBtn.textContent = `zakki Fields (${activeFieldCount})`;
+            fieldsBtn.textContent = `Zakki Fields (${activeFieldCount})`;
             fieldsBtn.style.background = activePanel === 'fields' ? '#2563eb' : '#1f2937';
             fieldsBtn.style.borderColor = activePanel === 'fields' ? '#60a5fa' : 'rgba(255,255,255,0.18)';
 
