@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      1.1.0
-// @description  Expand/Collapse all model variants, add sortable Coding Agent Index, SWE-Atlas-QnA-AA & Speed columns, reorderable header groups, and export leaderboard to XLSX/HTML
+// @version      2.0.1
+// @description  Configurable "zakki" column group (Coding Agent Index from /agents/coding-agents, Fron+Ter, SWE-Atlas-QnA-AA, custom + native fields with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -14,997 +14,970 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-    const cfg = RUNTIME_CONFIG || {};
-    const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
-    const SNAP_STORAGE_PREFIX = IS_EXPORTED_SNAPSHOT
-        ? `aa_snap_${cfg.snapshotId || 'default'}_`
-        : 'aa_helper_';
-    const STORAGE_KEY_SHOW_CAI = IS_EXPORTED_SNAPSHOT
-        ? `${SNAP_STORAGE_PREFIX}show_cai`
-        : 'aa_helper_show_coding_agent_index';
-    const STORAGE_KEY_FILTER_STATE = IS_EXPORTED_SNAPSHOT
-        ? `${SNAP_STORAGE_PREFIX}filter_state`
-        : 'aa_helper_filter_state_v1';
-    const STORAGE_KEY_FILTER_PRESETS = IS_EXPORTED_SNAPSHOT
-        ? `${SNAP_STORAGE_PREFIX}presets`
-        : 'aa_helper_filter_presets_v1';
-    const STORAGE_KEY_ACTIVE_PRESET = IS_EXPORTED_SNAPSHOT
-        ? `${SNAP_STORAGE_PREFIX}active_preset`
-        : 'aa_helper_active_preset_v1';
-    const STORAGE_KEY_GROUP_ORDER = IS_EXPORTED_SNAPSHOT
-        ? `${SNAP_STORAGE_PREFIX}group_order`
-        : 'aa_helper_group_order_v1';
-    const STORAGE_KEY_FULL_WIDTH = IS_EXPORTED_SNAPSHOT
-        ? `${SNAP_STORAGE_PREFIX}full_width`
-        : 'aa_helper_full_width_v1';
-    const CUSTOM_COL_ATTR = 'data-aa-custom-col';
-    const CUSTOM_COL_VALUE = 'coding-agent-index';
-    const CUSTOM_COL_CAI_COST = 'cai-cost-per-task';
-    const CUSTOM_COL_COST_TIME = 'cost-per-time';
-    const CUSTOM_COL_FC = 'frontiercode';
-    const CUSTOM_COL_TB = 'terminalbench';
-    const CUSTOM_COL_SWE_ATLAS = 'swe-atlas-qna';
-    const CUSTOM_COL_AVG_TOK_MIN = 'avg-tok-min';
-    const CUSTOM_COL_TOTAL_TOK_OUT = 'total-tok-out';
-    const MOVED_COL_ATTR = 'data-aa-moved-col';
-    const MOVED_GROUP_ATTR = 'data-aa-moved-group';
-    const NATIVE_GROUP_ORDER = ['Intelligence', 'Price', 'Speed', 'Latency', 'Features'];
-    const DEFAULT_GROUP_ORDER = ['Price', 'Speed', 'Intelligence', 'Latency', 'Features'];
-    const ORIG_NATIVE_IDX_ATTR = 'data-aa-orig-native-idx';
-    const INTEL_ANCHOR_ATTR = 'data-aa-intel-anchor';
-    const ORIG_INDEX_ATTR = 'data-aa-orig-idx';
-    const SUB_ROW_ATTR = 'data-aa-sub-row';
-    const SNAP_COLLAPSED_ATTR = 'data-aa-snap-collapsed';
-    const ORIG_COL_IDX_ATTR = 'data-aa-orig-col-idx';
+        const cfg = RUNTIME_CONFIG || {};
+        const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
+        const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
 
-    function safeGetStorage(key) {
-        try {
-            return localStorage.getItem(key);
-        } catch {
-            return null;
-        }
-    }
+        const KEYS = {
+            showZakki: `${SNAP_PREFIX}show_zakki`,
+            hideNative: `${SNAP_PREFIX}hide_native`,
+            zakkiFields: `${SNAP_PREFIX}zakki_fields`,
+            filterState: `${SNAP_PREFIX}filter_state`,
+            filterPresets: `${SNAP_PREFIX}filter_presets`,
+            activePreset: `${SNAP_PREFIX}active_preset`,
+        };
 
-    function safeSetStorage(key, val) {
-        try {
-            localStorage.setItem(key, val);
-        } catch {
-            // ignore quota or file:// restrictions
-        }
-    }
+        const ATTRS = {
+            zakkiSuper: 'data-aa-zakki-super',
+            zakkiCol: 'data-aa-zakki-col',
+            sortVal: 'data-aa-sort-val',
+            origIdx: 'data-aa-orig-idx',
+            subRow: 'data-aa-sub-row',
+            subVariant: 'data-aa-sub-variant',
+            snapCollapsed: 'data-aa-snap-collapsed',
+            origColIdx: 'data-aa-orig-col-idx',
+        };
 
-    function safeRemoveStorage(key) {
-        try {
-            localStorage.removeItem(key);
-        } catch {
-            // ignore
-        }
-    }
+        // ---------------------------------------------------------------------
+        // Storage Helpers
+        // ---------------------------------------------------------------------
 
-    const BASE_VARIANT_ORDER = [
-        'Minimal',
-        'Low',
-        'Medium',
-        'High',
-        'Xhigh',
-        'Max',
-        'Reasoning',
-        'Non-reasoning',
-        'No Variant (Standalone)',
-    ];
-
-    const CANONICAL_VARIANT_MAP = new Map([
-        ['minimal', 'Minimal'],
-        ['low', 'Low'],
-        ['medium', 'Medium'],
-        ['high', 'High'],
-        ['xhigh', 'Xhigh'],
-        ['max', 'Max'],
-        ['reasoning', 'Reasoning'],
-        ['non-reasoning', 'Non-reasoning'],
-    ]);
-
-    // Cache: `${modelName}|||${variantName}` -> { fc: number|null, tb: number|null, cost: number|null, time: number|null }
-    const scoreCache = new Map();
-    // Cache: modelKey (exact & lower) -> { score: number, bestAgents: string[], entries: Array<{ agent: string, score: number }> }
-    const sweAtlasScoreMap = new Map();
-    const sweAtlasLowerMap = new Map();
-    let sweAtlasLoaded = false;
-    let sweAtlasPromise = null;
-    if (IS_EXPORTED_SNAPSHOT && cfg.initialSweAtlasScores && typeof cfg.initialSweAtlasScores === 'object') {
-        for (const [k, v] of Object.entries(cfg.initialSweAtlasScores)) {
-            if (v && typeof v.score === 'number' && Number.isFinite(v.score)) {
-                sweAtlasScoreMap.set(k, v);
-                sweAtlasLowerMap.set(k.toLowerCase(), v);
+        function safeGetStorage(key) {
+            try {
+                return localStorage.getItem(key);
+            } catch {
+                return null;
             }
         }
-        sweAtlasLoaded = true;
-    }
-    // Cache: modelName -> { colSig: number, variants: Array<{ variantName: string, cats: string[], byColName: Map<string, string> }> }
-    const variantSnapshotCache = new Map();
-    const discoveredCreators = new Set();
-    const discoveredVariants = new Set(BASE_VARIANT_ORDER);
-    const discoveredModels = new Set();
 
-    let showCodingAgentIndex = (() => {
-        const stored = safeGetStorage(STORAGE_KEY_SHOW_CAI);
-        if (stored !== null) return stored !== 'false';
-        if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialShowCai === 'boolean') return cfg.initialShowCai;
-        return true;
-    })();
-    function normalizeGroupOrder(raw) {
-        if (!Array.isArray(raw)) return [...DEFAULT_GROUP_ORDER];
-        const valid = raw.filter((g) => NATIVE_GROUP_ORDER.includes(g));
-        const unique = Array.from(new Set(valid));
-        for (const g of DEFAULT_GROUP_ORDER) {
-            if (!unique.includes(g)) unique.push(g);
-        }
-        return unique;
-    }
-    let groupOrder = (() => {
-        const stored = safeGetStorage(STORAGE_KEY_GROUP_ORDER);
-        if (stored) {
+        function safeSetStorage(key, val) {
             try {
-                return normalizeGroupOrder(JSON.parse(stored));
+                localStorage.setItem(key, val);
+            } catch {
+                // ignore quota or file:// restrictions
+            }
+        }
+
+        function safeRemoveStorage(key) {
+            try {
+                localStorage.removeItem(key);
             } catch {
                 // ignore
             }
         }
-        if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialGroupOrder)) {
-            return normalizeGroupOrder(cfg.initialGroupOrder);
+
+        function cleanText(str) {
+            return (str || '').replace(/\s+/g, ' ').trim();
         }
-        return [...DEFAULT_GROUP_ORDER];
-    })();
-    let fullWidthMode = (() => {
-        const stored = safeGetStorage(STORAGE_KEY_FULL_WIDTH);
-        if (stored !== null) return stored === 'true';
-        if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialFullWidth === 'boolean') return cfg.initialFullWidth;
-        return false;
-    })();
-    let customSortCol = null; // null | CUSTOM_COL_VALUE | CUSTOM_COL_FC | CUSTOM_COL_TB | CUSTOM_COL_SWE_ATLAS | CUSTOM_COL_AVG_TOK_MIN | CUSTOM_COL_TOTAL_TOK_OUT
-    let customSortDir = null; // null | 'desc' | 'asc'
-    let nativeSortOrigColIdx = null; // snapshot-only native sort column index
-    let nativeSortDir = null; // null | 'desc' | 'asc'
-    let isBusy = false;
-    let isSyncing = false;
-    let syncTimer = null;
-    let tableObserver = null;
-    let filterPanelOpen = false;
-    let creatorSearchTerm = '';
-    let filterCounts = { visible: 0, total: 0 };
 
-    // Snapshot-only runtime structures (used when IS_EXPORTED_SNAPSHOT === true)
-    let snapshotInitialized = false;
-    const snapshotRowChildrenMap = new Map(); // parentTr -> childTr[]
-    const snapshotColGroups = []; // { gIdx, superTh, hasToggle, expanded, startCol, endCol, keepIndices, collapsedButtonHtml, expandedButtonHtml }
-    const snapshotDetachedThs = new Map(); // origColIdx -> th
-    const snapshotDetachedTds = new WeakMap(); // tr -> Map<origColIdx, td>
+        function escapeHtml(str) {
+            return String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
-    function createDefaultFilterState() {
-        return {
-            creators: { mode: 'all', selected: [] },
-            variants: { mode: 'all', selected: [] },
-            manual: {
-                includeMode: 'include', // 'include' | 'exclude'
-                combinator: 'or', // 'or' | 'and'
-                items: [], // Array<{ name: string, enabled: boolean }>
+        // ---------------------------------------------------------------------
+        // Field Catalog (Custom Fields + Native Website Fields)
+        // ---------------------------------------------------------------------
+
+        const CUSTOM_FIELDS = [
+            {
+                id: 'custom:aa-cai',
+                kind: 'custom',
+                label: 'Coding Agent Index',
+                subLabel: '',
+                tooltip: 'Coding Agent Index from /agents/coding-agents (highest score across tested agents; equal weight: FrontierCode-AA 2.0, Terminal-Bench 4.1, SWE-Atlas-QnA-AA)',
+                minWidth: '145px',
+                bold: true,
             },
-            specialCases: [], // Array<{ model: string, variant: string, enabled: boolean }>
-        };
-    }
-
-    function normalizeFilterState(raw) {
-        const def = createDefaultFilterState();
-        if (!raw || typeof raw !== 'object') return def;
-        return {
-            creators: {
-                mode: raw.creators?.mode === 'custom' ? 'custom' : 'all',
-                selected: Array.isArray(raw.creators?.selected) ? [...raw.creators.selected] : [],
+            {
+                id: 'custom:cai',
+                kind: 'custom',
+                label: 'Fron+Ter',
+                subLabel: '',
+                tooltip: 'Fron+Ter custom index: 60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0',
+                minWidth: '130px',
+                bold: true,
             },
-            variants: {
-                mode: raw.variants?.mode === 'custom' ? 'custom' : 'all',
-                selected: Array.isArray(raw.variants?.selected) ? [...raw.variants.selected] : [],
+            {
+                id: 'custom:swe-atlas',
+                kind: 'custom',
+                label: 'SWE-Atlas-QnA-AA',
+                subLabel: '',
+                tooltip: 'SWE-Atlas-QnA-AA from Coding Agents leaderboard (highest score across tested agents)',
+                minWidth: '145px',
+                bold: false,
             },
-            manual: {
-                includeMode: raw.manual?.includeMode === 'exclude' ? 'exclude' : 'include',
-                combinator: raw.manual?.combinator === 'and' ? 'and' : 'or',
-                items: Array.isArray(raw.manual?.items)
-                    ? raw.manual.items
-                          .filter((it) => it && typeof it.name === 'string' && it.name.trim())
-                          .map((it) => ({ name: it.name.trim(), enabled: it.enabled !== false }))
-                    : [],
+            {
+                id: 'custom:cai-per-cost',
+                kind: 'custom',
+                label: 'Fron+Ter / Cost per Task',
+                subLabel: '',
+                tooltip: 'Fron+Ter divided by Cost per Task (USD)',
+                minWidth: '155px',
+                bold: false,
             },
-            specialCases: Array.isArray(raw.specialCases)
-                ? raw.specialCases
-                      .filter((it) => it && typeof it.model === 'string' && it.model.trim())
-                      .map((it) => ({
-                          model: it.model.trim(),
-                          variant: typeof it.variant === 'string' && it.variant.trim() ? it.variant.trim() : '__any__',
-                          enabled: it.enabled !== false,
-                      }))
-                : [],
-        };
-    }
-
-    function loadFilterState() {
-        try {
-            const raw = safeGetStorage(STORAGE_KEY_FILTER_STATE);
-            if (raw) return normalizeFilterState(JSON.parse(raw));
-        } catch {
-            // ignore
-        }
-        if (IS_EXPORTED_SNAPSHOT && cfg.initialFilterState) {
-            return normalizeFilterState(cfg.initialFilterState);
-        }
-        return createDefaultFilterState();
-    }
-
-    function saveFilterState() {
-        safeSetStorage(STORAGE_KEY_FILTER_STATE, JSON.stringify(filterState));
-    }
-
-    function loadPresets() {
-        try {
-            const raw = safeGetStorage(STORAGE_KEY_FILTER_PRESETS);
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed === 'object') return parsed;
-            }
-        } catch {
-            // ignore
-        }
-        if (IS_EXPORTED_SNAPSHOT && cfg.initialPresets && typeof cfg.initialPresets === 'object') {
-            return JSON.parse(JSON.stringify(cfg.initialPresets));
-        }
-        return {};
-    }
-
-    function savePresets(presets) {
-        safeSetStorage(STORAGE_KEY_FILTER_PRESETS, JSON.stringify(presets));
-    }
-
-    let filterState = loadFilterState();
-    let activePresetName = (() => {
-        const stored = safeGetStorage(STORAGE_KEY_ACTIVE_PRESET);
-        if (stored !== null) return stored;
-        return IS_EXPORTED_SNAPSHOT && cfg.initialActivePreset ? cfg.initialActivePreset : '';
-    })();
-
-    function saveActivePresetName(name) {
-        activePresetName = name || '';
-        if (activePresetName) safeSetStorage(STORAGE_KEY_ACTIVE_PRESET, activePresetName);
-        else safeRemoveStorage(STORAGE_KEY_ACTIVE_PRESET);
-    }
-
-    function runWithoutObserving(fn) {
-        isSyncing = true;
-        try {
-            return fn();
-        } finally {
-            if (tableObserver) tableObserver.takeRecords();
-            isSyncing = false;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // DOM Query Helpers
-    // -------------------------------------------------------------------------
-
-    function getTable() {
-        return document.querySelector('.overflow-auto table') || document.querySelector('table');
-    }
-
-    function isReactHydrated(table) {
-        if (!table) return false;
-        if (IS_EXPORTED_SNAPSHOT) return true;
-        return Object.keys(table).some((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
-    }
-
-    function getRealBodyRows(tbody) {
-        if (!tbody) return [];
-        return Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}]):not([${SNAP_COLLAPSED_ATTR}="1"])`));
-    }
-
-    function getHeaderRows(table) {
-        if (!table) return { superRow: null, metricRow: null };
-        const thead = table.querySelector('thead');
-        if (!thead) return { superRow: null, metricRow: null };
-        const trs = thead.querySelectorAll('tr');
-        return {
-            superRow: trs[0] || null,
-            metricRow: trs[1] || null,
-        };
-    }
-
-    function findSuperThByPrefix(superRow, prefix) {
-        if (!superRow) return null;
-        const nativeSuperThs = Array.from(superRow.querySelectorAll(`th:not([${CUSTOM_COL_ATTR}])`));
-        return nativeSuperThs.find((th) => cleanText(th.textContent).startsWith(prefix)) || null;
-    }
-
-    function getIntelSuperTh(superRow) {
-        if (!superRow) return null;
-        const intelTh = findSuperThByPrefix(superRow, 'Intelligence');
-        if (intelTh) return intelTh;
-        const nativeSuperThs = Array.from(superRow.querySelectorAll(`th:not([${CUSTOM_COL_ATTR}])`));
-        return nativeSuperThs[1] || null;
-    }
-
-    function getSuperGroupSpans(superRow) {
-        const modelSuperTh = superRow.querySelector(`th:not([${CUSTOM_COL_ATTR}])`);
-        if (!modelSuperTh) return null;
-        const modelSpan = parseInt(modelSuperTh.getAttribute('colspan') || '1', 10);
-        const spansMap = new Map();
-        for (const gName of NATIVE_GROUP_ORDER) {
-            const sth = findSuperThByPrefix(superRow, gName);
-            if (!sth) continue;
-            const origSpan = sth.dataset.aaOrigColspan
-                ? parseInt(sth.dataset.aaOrigColspan, 10)
-                : parseInt(sth.getAttribute('colspan') || '1', 10);
-            spansMap.set(gName, { superTh: sth, origSpan });
-        }
-        return { modelSuperTh, modelSpan, spansMap };
-    }
-
-    function alignRowByGroupOrder(rowEl, cellSelector, modelSpan, spansMap, targetOrder, tagCells) {
-        const nativeCells = Array.from(rowEl.querySelectorAll(`${cellSelector}:not([${CUSTOM_COL_ATTR}])`));
-        if (nativeCells.length <= modelSpan) return;
-        const anchorHead = nativeCells[modelSpan - 1];
-        if (!anchorHead) return;
-
-        const hasAnyMoved = nativeCells.some((el) => el.hasAttribute(MOVED_GROUP_ATTR));
-        const grouped = new Map();
-        for (const gName of NATIVE_GROUP_ORDER) grouped.set(gName, []);
-
-        if (!hasAnyMoved) {
-            let cursor = modelSpan;
-            for (const gName of NATIVE_GROUP_ORDER) {
-                const info = spansMap.get(gName);
-                if (!info) continue;
-                const slice = nativeCells.slice(cursor, cursor + info.origSpan);
-                grouped.set(gName, slice);
-                cursor += info.origSpan;
-            }
-        } else {
-            for (const cell of nativeCells) {
-                const gName = cell.getAttribute(MOVED_GROUP_ATTR);
-                if (gName && grouped.has(gName)) {
-                    grouped.get(gName).push(cell);
-                }
-            }
-        }
-
-        let refAfter = anchorHead;
-        for (const gName of targetOrder) {
-            const cells = grouped.get(gName) || [];
-            for (const cell of cells) {
-                if (tagCells) {
-                    if (cell.getAttribute(MOVED_GROUP_ATTR) !== gName) {
-                        cell.setAttribute(MOVED_GROUP_ATTR, gName);
-                    }
-                } else if (cell.hasAttribute(MOVED_GROUP_ATTR)) {
-                    cell.removeAttribute(MOVED_GROUP_ATTR);
-                }
-                if (refAfter.nextElementSibling !== cell) {
-                    rowEl.insertBefore(cell, refAfter.nextElementSibling);
-                }
-                refAfter = cell;
-            }
-        }
-    }
-
-    function moveFrontGroupsAfterModel(table) {
-        if (!table) return;
-        runWithoutObserving(() => {
-            const { superRow, metricRow } = getHeaderRows(table);
-            if (!superRow || !metricRow) return;
-            const layout = getSuperGroupSpans(superRow);
-            if (!layout) return;
-
-            const { modelSuperTh, modelSpan, spansMap } = layout;
-            let superAnchor = modelSuperTh;
-            for (const gName of groupOrder) {
-                const info = spansMap.get(gName);
-                if (!info) continue;
-                const sth = info.superTh;
-                if (sth.getAttribute(MOVED_GROUP_ATTR) !== gName) {
-                    sth.setAttribute(MOVED_GROUP_ATTR, gName);
-                }
-                if (superAnchor.nextElementSibling !== sth) {
-                    superRow.insertBefore(sth, superAnchor.nextElementSibling);
-                }
-                superAnchor = sth;
-            }
-
-            alignRowByGroupOrder(metricRow, 'th', modelSpan, spansMap, groupOrder, true);
-            const tbody = table.querySelector('tbody');
-            if (tbody) {
-                Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}])`)).forEach((tr) => {
-                    alignRowByGroupOrder(tr, 'td', modelSpan, spansMap, groupOrder, true);
-                });
-            }
-            attachSuperHeaderDragAndDrop(table);
-        });
-    }
-
-    function restoreMovedFrontGroups(table) {
-        if (!table) return;
-        runWithoutObserving(() => {
-            const { superRow, metricRow } = getHeaderRows(table);
-            if (!superRow || !metricRow) return;
-            const layout = getSuperGroupSpans(superRow);
-            if (!layout) return;
-
-            const { modelSuperTh, modelSpan, spansMap } = layout;
-            let superAnchor = modelSuperTh;
-            for (const gName of NATIVE_GROUP_ORDER) {
-                const info = spansMap.get(gName);
-                if (!info) continue;
-                const sth = info.superTh;
-                if (sth.hasAttribute(MOVED_GROUP_ATTR)) {
-                    sth.removeAttribute(MOVED_GROUP_ATTR);
-                }
-                if (superAnchor.nextElementSibling !== sth) {
-                    superRow.insertBefore(sth, superAnchor.nextElementSibling);
-                }
-                superAnchor = sth;
-            }
-
-            alignRowByGroupOrder(metricRow, 'th', modelSpan, spansMap, NATIVE_GROUP_ORDER, false);
-            const tbody = table.querySelector('tbody');
-            if (tbody) {
-                Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}])`)).forEach((tr) => {
-                    alignRowByGroupOrder(tr, 'td', modelSpan, spansMap, NATIVE_GROUP_ORDER, false);
-                });
-            }
-        });
-    }
-
-    let draggedGroupName = null;
-    function attachSuperHeaderDragAndDrop(table) {
-        const { superRow } = getHeaderRows(table);
-        if (!superRow) return;
-        for (const gName of NATIVE_GROUP_ORDER) {
-            const sth = findSuperThByPrefix(superRow, gName);
-            if (!sth) continue;
-            sth.setAttribute('draggable', 'true');
-            sth.dataset.aaDndGroup = gName;
-            if (!sth.title) sth.title = 'Drag kiri/kanan untuk mengubah urutan grup header';
-            if (sth.dataset.aaDndAttached) continue;
-            sth.dataset.aaDndAttached = '1';
-
-            sth.addEventListener('dragstart', (e) => {
-                draggedGroupName = sth.dataset.aaDndGroup || null;
-                sth.classList.add('aa-dnd-dragging');
-                if (e.dataTransfer) {
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', draggedGroupName || '');
-                }
-            });
-            sth.addEventListener('dragover', (e) => {
-                if (!draggedGroupName || draggedGroupName === sth.dataset.aaDndGroup) return;
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-                const rect = sth.getBoundingClientRect();
-                const isLeft = e.clientX < rect.left + rect.width / 2;
-                sth.classList.toggle('aa-dnd-over-left', isLeft);
-                sth.classList.toggle('aa-dnd-over-right', !isLeft);
-            });
-            sth.addEventListener('dragleave', () => {
-                sth.classList.remove('aa-dnd-over-left', 'aa-dnd-over-right');
-            });
-            sth.addEventListener('drop', (e) => {
-                e.preventDefault();
-                const targetGroup = sth.dataset.aaDndGroup;
-                const rect = sth.getBoundingClientRect();
-                const insertBefore = e.clientX < rect.left + rect.width / 2;
-                sth.classList.remove('aa-dnd-over-left', 'aa-dnd-over-right');
-                if (!draggedGroupName || !targetGroup || draggedGroupName === targetGroup) return;
-
-                const nextOrder = groupOrder.filter((g) => g !== draggedGroupName);
-                let targetIdx = nextOrder.indexOf(targetGroup);
-                if (targetIdx === -1) return;
-                if (!insertBefore) targetIdx += 1;
-                nextOrder.splice(targetIdx, 0, draggedGroupName);
-                groupOrder = normalizeGroupOrder(nextOrder);
-                safeSetStorage(STORAGE_KEY_GROUP_ORDER, JSON.stringify(groupOrder));
-                draggedGroupName = null;
-                fullSync();
-            });
-            sth.addEventListener('dragend', () => {
-                draggedGroupName = null;
-                superRow.querySelectorAll('th').forEach((el) => {
-                    el.classList.remove('aa-dnd-dragging', 'aa-dnd-over-left', 'aa-dnd-over-right');
-                });
-            });
-        }
-    }
-
-    function applyFullWidthState(table) {
-        if (document.body) {
-            document.body.classList.toggle('aa-helper-fullwidth', fullWidthMode);
-        }
-        if (!table) return;
-        const wrap = table.parentElement;
-        if (wrap) wrap.classList.add('aa-helper-scroll-wrap');
-        const container = table.closest('.container');
-        if (container) container.classList.add('aa-helper-wide-container');
-    }
-
-    function attachTableHorizontalScroll(table) {
-        if (!table) return;
-        applyFullWidthState(table);
-        const wrap = table.parentElement;
-        if (!wrap || wrap.dataset.aaHscrollAttached) return;
-        wrap.dataset.aaHscrollAttached = '1';
-
-        let isDown = false;
-        let dragging = false;
-        let startX = 0;
-        let startScrollLeft = 0;
-
-        wrap.addEventListener('mousedown', (e) => {
-            if (e.button !== 0) return;
-            if (e.target.closest('button, a, input, select, textarea, [draggable="true"]')) return;
-            const sel = window.getSelection();
-            if (sel && sel.toString().length > 0) return;
-            isDown = true;
-            dragging = false;
-            startX = e.clientX;
-            startScrollLeft = wrap.scrollLeft;
-        });
-
-        window.addEventListener('mousemove', (e) => {
-            if (!isDown) return;
-            const dx = e.clientX - startX;
-            if (!dragging && Math.abs(dx) > 5) {
-                dragging = true;
-                wrap.classList.add('aa-helper-dragging');
-            }
-            if (dragging) {
-                wrap.scrollLeft = startScrollLeft - dx;
-            }
-        });
-
-        window.addEventListener('mouseup', () => {
-            if (!isDown) return;
-            isDown = false;
-            dragging = false;
-            wrap.classList.remove('aa-helper-dragging');
-        });
-
-        wrap.addEventListener(
-            'wheel',
-            (e) => {
-                if (e.shiftKey && Math.abs(e.deltaY) > 0) {
-                    e.preventDefault();
-                    wrap.scrollLeft += e.deltaY;
-                }
+            {
+                id: 'custom:cost-per-time',
+                kind: 'custom',
+                label: 'Cost per Task / Time per Task',
+                subLabel: '',
+                tooltip: 'Cost per Task (USD) divided by Time per Task (Minutes)',
+                minWidth: '145px',
+                bold: false,
             },
-            { passive: false }
-        );
-    }
+            {
+                id: 'custom:avg-tok-min',
+                kind: 'custom',
+                label: 'Average',
+                subLabel: 'tok/min',
+                tooltip: 'Average output speed (tokens/minute = tok/s × 60)',
+                minWidth: '115px',
+                bold: false,
+            },
+            {
+                id: 'custom:total-tok-out',
+                kind: 'custom',
+                label: 'Total Token Output',
+                subLabel: 'tokens',
+                tooltip: 'Total output tokens (Time per Task × Average tok/s × 60)',
+                minWidth: '135px',
+                bold: false,
+            },
+        ];
 
-    function ensureHelperStyles() {
-        if (document.getElementById('aa-helper-dynamic-styles')) return;
-        const style = document.createElement('style');
-        style.id = 'aa-helper-dynamic-styles';
-        style.textContent = `
-            body.aa-helper-cai-on table thead tr:nth-child(1) th:first-child,
-            body.aa-helper-cai-on table thead tr:nth-child(2) th:first-child,
-            body.aa-helper-cai-on table tbody tr td:first-child {
-                min-width: 235px !important;
-            }
-            body.aa-helper-cai-on table tbody tr td:first-child div.border-l-4:not(.border-transparent) {
-                text-wrap: normal !important;
-                white-space: nowrap;
-            }
-            body.aa-helper-cai-on table tbody tr td:first-child button[aria-expanded] {
-                white-space: nowrap;
-            }
-            body.aa-helper-cai-on table tbody tr td:first-child span.text-neutral-500::before {
-                content: "\\A";
-                white-space: pre;
-            }
-            body.aa-helper-cai-on table tbody tr td:first-child span.text-neutral-500 {
-                font-size: 11px;
-                line-height: 1.25;
-            }
-            table thead tr:nth-child(1) th:first-child,
-            table thead tr:nth-child(2) th:first-child,
-            table tbody tr td:first-child {
-                position: sticky;
-                left: 0;
-            }
-            table tbody tr td:first-child {
-                z-index: 10;
-                background-color: hsl(var(--background, 0 0% 100%));
-            }
-            .aa-helper-scroll-wrap {
-                overflow-x: auto !important;
-                scrollbar-width: thin;
-                cursor: grab;
-            }
-            .aa-helper-scroll-wrap.aa-helper-dragging {
-                cursor: grabbing !important;
-                user-select: none !important;
-            }
-            body.aa-helper-fullwidth .aa-helper-wide-container {
-                max-width: 100% !important;
-                width: 100% !important;
-                padding-left: 16px !important;
-                padding-right: 16px !important;
-            }
-            table thead tr:nth-child(1) th[draggable="true"] {
-                cursor: grab;
-            }
-            table thead tr:nth-child(1) th.aa-dnd-dragging {
-                opacity: 0.45;
-            }
-            table thead tr:nth-child(1) th.aa-dnd-over-left {
-                box-shadow: inset 3px 0 0 0 #2563eb;
-            }
-            table thead tr:nth-child(1) th.aa-dnd-over-right {
-                box-shadow: inset -3px 0 0 0 #2563eb;
-            }
-        `;
-        document.head.appendChild(style);
-    }
+        const BASE_NATIVE_FIELDS = [
+            { colId: 'intelligenceIndex', label: 'AA Intelligence Index', minWidth: '150px' },
+            { colId: 'frontiercode-2-0', label: 'FrontierCode-AA 2.0', minWidth: '135px' },
+            { colId: 'terminalbench-4-0', label: 'Terminal-Bench 4.0', minWidth: '135px' },
+            { colId: 'intelligenceIndexCostPerTask', label: 'Cost per Task (USD)', minWidth: '125px' },
+            { colId: 'timePerTask', aliasId: 'intelligenceIndexTimePerTask', label: 'Time per Task (Min)', minWidth: '125px' },
+            { colId: 'outputSpeed', label: 'Average (tok/s)', minWidth: '115px' },
+            { colId: 'timeToFirstAnswerToken', label: 'First Answer Token (s)', minWidth: '125px' },
+            { colId: 'timeToFirstToken', label: 'First Token (s)', minWidth: '115px' },
+            { colId: 'price1mInputTokens', label: 'Input Price ($/1M)', minWidth: '120px' },
+            { colId: 'price1mOutputTokens', label: 'Output Price ($/1M)', minWidth: '120px' },
+            { colId: 'cacheHitPrice', label: 'Cache Hit Price', minWidth: '115px' },
+            { colId: 'cacheWritePrice', label: 'Cache Write Price', minWidth: '115px' },
+            { colId: 'contextWindowTokens', label: 'Context Window', minWidth: '115px' },
+            { colId: 'isOpenWeights', label: 'License', minWidth: '105px' },
+            { colId: 'actions', label: 'Further Analysis', minWidth: '150px' },
+        ];
 
-    function getNativeMetricHeaders(table) {
-        const { metricRow } = getHeaderRows(table);
-        if (!metricRow) return [];
-        return Array.from(metricRow.querySelectorAll(`th:not([${CUSTOM_COL_ATTR}])`));
-    }
+        const DEFAULT_ENABLED_ZAKKI_IDS = [
+            'custom:aa-cai',
+            'custom:cai',
+            'native:frontiercode-2-0',
+            'native:terminalbench-4-0',
+            'custom:swe-atlas',
+            'custom:cai-per-cost',
+            'custom:cost-per-time',
+        ];
 
-    function isChildRow(tr) {
-        const firstTd = tr.querySelector('td:first-child');
-        if (!firstTd) return false;
-        return Boolean(firstTd.querySelector('div.border-transparent'));
-    }
-
-    function getExpandButton(tr) {
-        return tr.querySelector('td:first-child button[aria-expanded]');
-    }
-
-    function isExpandedParentRow(tr) {
-        const btn = getExpandButton(tr);
-        return btn ? btn.getAttribute('aria-expanded') === 'true' : false;
-    }
-
-    function getRowCreator(tr) {
-        const img = tr.querySelector('td:first-child img[alt]');
-        const alt = img ? cleanText(img.getAttribute('alt')) : '';
-        return alt || 'Unknown';
-    }
-
-    function getVariantCategories(variantLabel, isStandalone = false) {
-        if (isStandalone || !variantLabel || variantLabel === '__standalone__') {
-            return ['No Variant (Standalone)'];
-        }
-        if (variantLabel === '__default__') {
-            return ['Other'];
-        }
-
-        const tokens = variantLabel
-            .split(',')
-            .map((t) => cleanText(t))
-            .filter(Boolean);
-
-        const matched = [];
-        for (const token of tokens) {
-            const lower = token.toLowerCase();
-            if (CANONICAL_VARIANT_MAP.has(lower)) {
-                const cat = CANONICAL_VARIANT_MAP.get(lower);
-                if (!matched.includes(cat)) matched.push(cat);
-            }
-        }
-
-        if (matched.length > 0) return matched;
-
-        // Dynamic fallback for any future or custom variant names (excluding "Default Fallback" boilerplate)
-        const nonFallback = tokens.find((t) => !/fallback$/i.test(t));
-        const label = nonFallback || tokens[0] || 'Other';
-        return [label];
-    }
-
-    function getRowModelAndVariant(tr, currentParentName = '') {
-        const firstTd = tr.querySelector('td:first-child');
-        if (!firstTd) return { modelName: '', variantName: '', isChild: false };
-
-        if (isChildRow(tr)) {
-            const div = firstTd.querySelector('div');
-            const variantName = cleanText(div ? div.textContent : firstTd.textContent);
-            return { modelName: currentParentName, variantName, isChild: true };
-        }
-
-        const btn = getExpandButton(tr);
-        if (btn) {
-            const variantSpan = btn.querySelector('span.text-neutral-500');
-            const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__default__';
-            const clone = btn.cloneNode(true);
-            clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
-            const modelName = cleanText(clone.textContent);
-            return { modelName, variantName, isChild: false };
-        }
-
-        const div = firstTd.querySelector('div.border-l-4') || firstTd;
-        const variantSpan = div.querySelector('span.text-neutral-500');
-        const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__standalone__';
-        const clone = div.cloneNode(true);
-        clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
-        const modelName = cleanText(clone.textContent);
-        return { modelName, variantName, isChild: false };
-    }
-
-    function cleanText(str) {
-        return (str || '').replace(/\s+/g, ' ').trim();
-    }
-
-    function parsePercentValue(text) {
-        const cleaned = cleanText(text).replace(/\u2212/g, '-');
-        if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
-        const num = parseFloat(cleaned.replace(/,/g, '').replace(/%/g, ''));
-        return Number.isFinite(num) ? num : null;
-    }
-
-    function parseCurrencyValue(text) {
-        const cleaned = cleanText(text).replace(/\u2212/g, '-');
-        if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
-        const num = parseFloat(cleaned.replace(/[\$,]/g, ''));
-        return Number.isFinite(num) ? num : null;
-    }
-
-    function computeCodingAgentIndex(fc, tb) {
-        if (fc === null || tb === null) return null;
-        return 0.6 * fc + 0.4 * tb;
-    }
-
-    function computeCaiPerCost(fc, tb, cost) {
-        const cai = computeCodingAgentIndex(fc, tb);
-        if (cai === null || cost === null || !Number.isFinite(cost) || cost <= 0) return null;
-        return cai / cost;
-    }
-
-    function parseMinutesValue(text) {
-        if (!text) return null;
-        const cleaned = cleanText(text).replace(/\u2212/g, '-').replace(/,/g, '').replace(/\s*min(?:utes?)?$/i, '');
-        if (!cleaned || cleaned === '--' || cleaned === 'N/A' || cleaned === '-') return null;
-        const val = parseFloat(cleaned);
-        return Number.isFinite(val) ? val : null;
-    }
-
-    function computeCostPerTime(cost, time) {
-        if (cost === null || time === null || !Number.isFinite(cost) || !Number.isFinite(time) || time <= 0) return null;
-        return cost / time;
-    }
-
-    function formatIndexScore(score) {
-        if (score === null || !Number.isFinite(score)) return '--';
-        return score.toFixed(1);
-    }
-
-    function formatRatioScore(score) {
-        if (score === null || !Number.isFinite(score)) return '--';
-        return `${score.toFixed(1)} / $`;
-    }
-
-    function formatCostPerTimeScore(score) {
-        if (score === null || !Number.isFinite(score)) return '--';
-        return `$${score.toFixed(1)} / min`;
-    }
-
-    function formatPercentScore(val) {
-        if (val === null || !Number.isFinite(val)) return '--';
-        return `${val.toFixed(1)}%`;
-    }
-
-    function parseNumberValue(text) {
-        if (!text) return null;
-        const cleaned = cleanText(text).replace(/\u2212/g, '-').replace(/,/g, '');
-        if (!cleaned || cleaned === '--' || cleaned === 'N/A' || cleaned === '-') return null;
-        const val = parseFloat(cleaned);
-        return Number.isFinite(val) ? val : null;
-    }
-
-    function computeAvgTokMin(avgTokS) {
-        if (avgTokS === null || !Number.isFinite(avgTokS)) return null;
-        return avgTokS * 60;
-    }
-
-    function computeTotalTokOut(timeMin, avgTokS) {
-        if (timeMin === null || avgTokS === null || !Number.isFinite(timeMin) || !Number.isFinite(avgTokS)) return null;
-        return timeMin * avgTokS * 60;
-    }
-
-    function formatTokPerSec(val) {
-        if (val === null || !Number.isFinite(val)) return '--';
-        return Number.isInteger(val) ? String(val) : val.toFixed(1);
-    }
-
-    function formatWholeNumber(val) {
-        if (val === null || !Number.isFinite(val)) return '--';
-        return Math.round(val).toLocaleString('en-US');
-    }
-
-    // -------------------------------------------------------------------------
-    // Score Extraction & Caching (Works in both Collapsed & Expanded Columns)
-    // -------------------------------------------------------------------------
-
-    function findMetricIndicesInDom(table) {
-        const headers = getNativeMetricHeaders(table);
-        let fcIdx = -1;
-        let tbIdx = -1;
-        let costCurIdx = -1;
-        let timeCurIdx = -1;
-        let avgTokSIdx = -1;
-        headers.forEach((th, idx) => {
-            const txt = cleanText(th.textContent);
-            const origAttr = th.getAttribute(ORIG_NATIVE_IDX_ATTR);
-            const nativeIdx = origAttr !== null ? parseInt(origAttr, 10) : idx;
-            if (txt.startsWith('FrontierCode-AA 2.0')) fcIdx = nativeIdx;
-            else if (txt.startsWith('Terminal-Bench 4.0')) tbIdx = nativeIdx;
-            else if (txt.startsWith('Cost per Task')) costCurIdx = idx;
-            else if (txt.startsWith('Time per Task')) timeCurIdx = idx;
-            else if (txt.startsWith('Average') && txt.toLowerCase().includes('tok/s')) avgTokSIdx = idx;
-        });
-        return { fcIdx, tbIdx, costCurIdx, timeCurIdx, avgTokSIdx };
-    }
-
-    function harvestScoresFromVisibleDom(table) {
-        const { fcIdx, tbIdx, costCurIdx, timeCurIdx, avgTokSIdx } = findMetricIndicesInDom(table);
-        const tbody = table.querySelector('tbody');
-        if (!tbody) return false;
-
-        if (fcIdx === -1 || tbIdx === -1) {
-            // Even when Intelligence is collapsed, keep Cost/Time/Average tok/s fresh
-            if (costCurIdx !== -1 || timeCurIdx !== -1 || avgTokSIdx !== -1) {
-                let currentParentName = '';
-                for (const tr of getRealBodyRows(tbody)) {
-                    const info = getRowModelAndVariant(tr, currentParentName);
-                    if (!info.isChild) {
-                        currentParentName = info.modelName;
-                        if (isExpandedParentRow(tr)) continue;
-                    }
-                    const key = `${info.modelName}|||${info.variantName}`;
-                    const prev = scoreCache.get(key);
-                    const allNativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-                    const costVal =
-                        costCurIdx !== -1 && allNativeTds[costCurIdx]
-                            ? parseCurrencyValue(allNativeTds[costCurIdx].textContent)
-                            : prev
-                              ? prev.cost
-                              : null;
-                    const timeVal =
-                        timeCurIdx !== -1 && allNativeTds[timeCurIdx]
-                            ? parseMinutesValue(allNativeTds[timeCurIdx].textContent)
-                            : prev
-                              ? prev.time
-                              : null;
-                    const avgVal =
-                        avgTokSIdx !== -1 && allNativeTds[avgTokSIdx]
-                            ? parseNumberValue(allNativeTds[avgTokSIdx].textContent)
-                            : prev
-                              ? prev.avgTokS
-                              : undefined;
-                    scoreCache.set(key, {
-                        fc: prev ? prev.fc : null,
-                        tb: prev ? prev.tb : null,
-                        hasIntel: prev ? Boolean(prev.hasIntel) : false,
-                        cost: costVal,
-                        time: timeVal,
-                        avgTokS: avgVal,
-                    });
-                }
-            }
-            return false;
-        }
-
-        let currentParentName = '';
-        const rows = getRealBodyRows(tbody);
-        for (const tr of rows) {
-            const info = getRowModelAndVariant(tr, currentParentName);
-            if (!info.isChild) {
-                currentParentName = info.modelName;
-                if (isExpandedParentRow(tr)) continue; // expanded parent row has empty metric cells
-            }
-
-            const movedFcTd = tr.querySelector(`td[${MOVED_COL_ATTR}="${CUSTOM_COL_FC}"]`);
-            const movedTbTd = tr.querySelector(`td[${MOVED_COL_ATTR}="${CUSTOM_COL_TB}"]`);
-            const allNativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-
-            let fcText = '';
-            let tbText = '';
-            if (movedFcTd && movedTbTd) {
-                fcText = movedFcTd.textContent;
-                tbText = movedTbTd.textContent;
-            } else {
-                const unmovedNativeTds = Array.from(
-                    tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}]):not([${MOVED_COL_ATTR}])`)
-                );
-                // If this row hasn't had FC/TB moved yet, unmovedNativeTds matches original React indices
-                const sourceTds = movedFcTd || movedTbTd ? unmovedNativeTds : allNativeTds;
-                fcText = sourceTds[fcIdx] ? sourceTds[fcIdx].textContent : '';
-                tbText = sourceTds[tbIdx] ? sourceTds[tbIdx].textContent : '';
-            }
-
-            const costText = costCurIdx !== -1 && allNativeTds[costCurIdx] ? allNativeTds[costCurIdx].textContent : '';
-            const timeText = timeCurIdx !== -1 && allNativeTds[timeCurIdx] ? allNativeTds[timeCurIdx].textContent : '';
-            const avgText = avgTokSIdx !== -1 && allNativeTds[avgTokSIdx] ? allNativeTds[avgTokSIdx].textContent : '';
-            const key = `${info.modelName}|||${info.variantName}`;
-            const prev = scoreCache.get(key);
-            const costVal = costCurIdx !== -1 ? parseCurrencyValue(costText) : prev ? prev.cost : null;
-            const timeVal = timeCurIdx !== -1 ? parseMinutesValue(timeText) : prev ? prev.time : null;
-            const avgVal = avgTokSIdx !== -1 ? parseNumberValue(avgText) : prev ? prev.avgTokS : undefined;
-            scoreCache.set(key, {
-                fc: parsePercentValue(fcText),
-                tb: parsePercentValue(tbText),
-                hasIntel: true,
-                cost: costVal,
-                time: timeVal,
-                avgTokS: avgVal,
+        const nativeFieldCatalog = new Map();
+        for (const nf of BASE_NATIVE_FIELDS) {
+            nativeFieldCatalog.set(`native:${nf.colId}`, {
+                id: `native:${nf.colId}`,
+                kind: 'native',
+                colId: nf.colId,
+                aliasId: nf.aliasId || null,
+                label: nf.label,
+                subLabel: '',
+                tooltip: nf.label,
+                minWidth: nf.minWidth || '120px',
+                bold: false,
             });
         }
-        return true;
-    }
 
-    function hasMissingCacheForVisibleRows(table) {
-        const tbody = table.querySelector('tbody');
-        if (!tbody) return false;
-        let currentParentName = '';
-        for (const tr of getRealBodyRows(tbody)) {
-            const info = getRowModelAndVariant(tr, currentParentName);
-            if (!info.isChild) {
-                currentParentName = info.modelName;
-                if (isExpandedParentRow(tr)) continue;
+        function getFieldMeta(fieldId) {
+            const customHit = CUSTOM_FIELDS.find((f) => f.id === fieldId);
+            if (customHit) return customHit;
+            if (nativeFieldCatalog.has(fieldId)) return nativeFieldCatalog.get(fieldId);
+            if (fieldId.startsWith('native:')) {
+                const colId = fieldId.slice(7);
+                return {
+                    id: fieldId,
+                    kind: 'native',
+                    colId,
+                    aliasId: null,
+                    label: colId,
+                    subLabel: '',
+                    tooltip: colId,
+                    minWidth: '120px',
+                    bold: false,
+                };
             }
-            const key = `${info.modelName}|||${info.variantName}`;
-            const entry = scoreCache.get(key);
-            if (!entry || !entry.hasIntel) return true;
+            return null;
         }
-        return false;
-    }
 
-    function waitForCondition(predicate, timeoutMs = 3000, intervalMs = 25) {
-        return new Promise((resolve) => {
-            const start = performance.now();
-            const check = () => {
-                if (predicate()) return resolve(true);
-                if (performance.now() - start >= timeoutMs) return resolve(false);
-                setTimeout(check, intervalMs);
+        function getAllAvailableNativeFields() {
+            return Array.from(nativeFieldCatalog.values());
+        }
+
+        function createDefaultZakkiFieldsConfig() {
+            const allIds = [...CUSTOM_FIELDS.map((f) => f.id), ...getAllAvailableNativeFields().map((f) => f.id)];
+            const enabledSet = new Set(DEFAULT_ENABLED_ZAKKI_IDS);
+            const ordered = [
+                ...DEFAULT_ENABLED_ZAKKI_IDS,
+                ...allIds.filter((id) => !enabledSet.has(id)),
+            ];
+            return {
+                order: ordered,
+                enabled: [...DEFAULT_ENABLED_ZAKKI_IDS],
             };
-            check();
-        });
-    }
+        }
 
-    // -------------------------------------------------------------------------
-    // SWE-Atlas-QnA-AA Fetcher (from /agents/coding-agents, max score per model)
-    // -------------------------------------------------------------------------
+        function normalizeZakkiFieldsConfig(raw) {
+            const def = createDefaultZakkiFieldsConfig();
+            if (!raw || typeof raw !== 'object') return def;
+            const rawOrder = Array.isArray(raw.order) ? raw.order.filter((x) => typeof x === 'string' && x) : def.order;
+            const rawEnabled = Array.isArray(raw.enabled) ? raw.enabled.filter((x) => typeof x === 'string' && x) : def.enabled;
+            const orderSet = new Set(rawOrder);
+            // Auto-insert Coding Agent Index (live fetch) when upgrading saved v2.0.0 configs
+            if (!IS_EXPORTED_SNAPSHOT && !orderSet.has('custom:aa-cai')) {
+                const caiIdx = rawOrder.indexOf('custom:cai');
+                if (caiIdx >= 0) rawOrder.splice(caiIdx, 0, 'custom:aa-cai');
+                else rawOrder.unshift('custom:aa-cai');
+                orderSet.add('custom:aa-cai');
+                if (!rawEnabled.includes('custom:aa-cai')) rawEnabled.unshift('custom:aa-cai');
+            }
+            for (const id of def.order) {
+                if (!orderSet.has(id)) {
+                    rawOrder.push(id);
+                    orderSet.add(id);
+                }
+            }
+            for (const id of rawEnabled) {
+                if (!orderSet.has(id)) {
+                    rawOrder.push(id);
+                    orderSet.add(id);
+                }
+            }
+            return {
+                order: rawOrder,
+                enabled: Array.from(new Set(rawEnabled)),
+            };
+        }
 
-    function extractNextRscText(htmlText) {
-        const marker = 'self.__next_f.push(';
-        const chunks = [];
-        let pos = 0;
-        while (pos < htmlText.length) {
-            const start = htmlText.indexOf(marker, pos);
-            if (start === -1) break;
-            const arrStart = start + marker.length;
-            let inStr = false;
-            let escaped = false;
-            let depth = 0;
-            let end = -1;
-            for (let i = arrStart; i < htmlText.length; i++) {
-                const ch = htmlText[i];
-                if (inStr) {
-                    if (escaped) {
-                        escaped = false;
-                    } else if (ch === '\\') {
-                        escaped = true;
-                    } else if (ch === '"') {
-                        inStr = false;
+        function registerDiscoveredNativeField(colId, label) {
+            if (!colId || colId === 'release') return;
+            // Collapse timePerTask / intelligenceIndexTimePerTask alias cleanly
+            if (colId === 'intelligenceIndexTimePerTask' && nativeFieldCatalog.has('native:timePerTask')) {
+                return;
+            }
+            const fieldId = `native:${colId}`;
+            const cleanLbl = cleanText(label);
+            const existing = nativeFieldCatalog.get(fieldId);
+            if (existing) {
+                if (cleanLbl && existing.label === existing.colId) {
+                    existing.label = cleanLbl;
+                    existing.tooltip = cleanLbl;
+                }
+                return;
+            }
+            nativeFieldCatalog.set(fieldId, {
+                id: fieldId,
+                kind: 'native',
+                colId,
+                aliasId: null,
+                label: cleanLbl || colId,
+                subLabel: '',
+                tooltip: cleanLbl || colId,
+                minWidth: '120px',
+                bold: false,
+            });
+            if (!zakkiFieldsConfig.order.includes(fieldId)) {
+                zakkiFieldsConfig.order.push(fieldId);
+            }
+        }
+
+        function getActiveZakkiFields() {
+            const enabledSet = new Set(zakkiFieldsConfig.enabled);
+            const out = [];
+            for (const id of zakkiFieldsConfig.order) {
+                if (!enabledSet.has(id)) continue;
+                const meta = getFieldMeta(id);
+                if (meta) out.push(meta);
+            }
+            return out;
+        }
+
+        // ---------------------------------------------------------------------
+        // Runtime State
+        // ---------------------------------------------------------------------
+
+        const BASE_VARIANT_ORDER = [
+            'Minimal',
+            'Low',
+            'Medium',
+            'High',
+            'Xhigh',
+            'Max',
+            'Reasoning',
+            'Non-reasoning',
+            'No Variant (Standalone)',
+        ];
+
+        const CANONICAL_VARIANT_MAP = new Map([
+            ['minimal', 'Minimal'],
+            ['low', 'Low'],
+            ['medium', 'Medium'],
+            ['high', 'High'],
+            ['xhigh', 'Xhigh'],
+            ['max', 'Max'],
+            ['reasoning', 'Reasoning'],
+            ['non-reasoning', 'Non-reasoning'],
+        ]);
+
+        let showZakki = (() => {
+            const stored = safeGetStorage(KEYS.showZakki);
+            if (stored !== null) return stored !== 'false';
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialShowZakki === 'boolean') return cfg.initialShowZakki;
+            return true;
+        })();
+
+        let hideNative = (() => {
+            const stored = safeGetStorage(KEYS.hideNative);
+            if (stored !== null) return stored === 'true';
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialHideNative === 'boolean') return cfg.initialHideNative;
+            return false;
+        })();
+
+        let zakkiFieldsConfig = (() => {
+            if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialNativeCatalog)) {
+                for (const nf of cfg.initialNativeCatalog) {
+                    if (nf && nf.colId) {
+                        nativeFieldCatalog.set(`native:${nf.colId}`, {
+                            id: `native:${nf.colId}`,
+                            kind: 'native',
+                            colId: nf.colId,
+                            aliasId: nf.aliasId || null,
+                            label: nf.label || nf.colId,
+                            subLabel: '',
+                            tooltip: nf.label || nf.colId,
+                            minWidth: nf.minWidth || '120px',
+                            bold: false,
+                        });
                     }
+                }
+            }
+            const stored = safeGetStorage(KEYS.zakkiFields);
+            if (stored) {
+                try {
+                    return normalizeZakkiFieldsConfig(JSON.parse(stored));
+                } catch {
+                    // ignore
+                }
+            }
+            if (IS_EXPORTED_SNAPSHOT && cfg.initialZakkiFields) {
+                return normalizeZakkiFieldsConfig(cfg.initialZakkiFields);
+            }
+            return createDefaultZakkiFieldsConfig();
+        })();
+
+        function saveZakkiFieldsConfig() {
+            safeSetStorage(KEYS.zakkiFields, JSON.stringify(zakkiFieldsConfig));
+        }
+
+        function createDefaultFilterState() {
+            return {
+                creators: { mode: 'all', selected: [] },
+                variants: { mode: 'all', selected: [] },
+                manual: {
+                    includeMode: 'include', // 'include' | 'exclude'
+                    combinator: 'or', // 'or' | 'and' (links manual include with Creator+Variant)
+                    items: [], // Array<{ name: string, enabled: boolean }>
+                },
+                specialCases: [], // Array<{ model: string, variant: string, enabled: boolean }>
+            };
+        }
+
+        function normalizeFilterState(raw) {
+            const def = createDefaultFilterState();
+            if (!raw || typeof raw !== 'object') return def;
+            return {
+                creators: {
+                    mode: raw.creators?.mode === 'custom' ? 'custom' : 'all',
+                    selected: Array.isArray(raw.creators?.selected) ? [...raw.creators.selected] : [],
+                },
+                variants: {
+                    mode: raw.variants?.mode === 'custom' ? 'custom' : 'all',
+                    selected: Array.isArray(raw.variants?.selected) ? [...raw.variants.selected] : [],
+                },
+                manual: {
+                    includeMode: raw.manual?.includeMode === 'exclude' ? 'exclude' : 'include',
+                    combinator: raw.manual?.combinator === 'and' ? 'and' : 'or',
+                    items: Array.isArray(raw.manual?.items)
+                        ? raw.manual.items
+                              .filter((it) => it && typeof it.name === 'string' && it.name.trim())
+                              .map((it) => ({ name: it.name.trim(), enabled: it.enabled !== false }))
+                        : [],
+                },
+                specialCases: Array.isArray(raw.specialCases)
+                    ? raw.specialCases
+                          .filter((it) => it && typeof it.model === 'string' && it.model.trim())
+                          .map((it) => ({
+                              model: it.model.trim(),
+                              variant: typeof it.variant === 'string' && it.variant.trim() ? it.variant.trim() : '__any__',
+                              enabled: it.enabled !== false,
+                          }))
+                    : [],
+            };
+        }
+
+        let filterState = (() => {
+            try {
+                const raw = safeGetStorage(KEYS.filterState);
+                if (raw) return normalizeFilterState(JSON.parse(raw));
+            } catch {
+                // ignore
+            }
+            if (IS_EXPORTED_SNAPSHOT && cfg.initialFilterState) {
+                return normalizeFilterState(cfg.initialFilterState);
+            }
+            return createDefaultFilterState();
+        })();
+
+        function saveFilterState() {
+            safeSetStorage(KEYS.filterState, JSON.stringify(filterState));
+        }
+
+        function loadPresets() {
+            try {
+                const raw = safeGetStorage(KEYS.filterPresets);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') return parsed;
+                }
+            } catch {
+                // ignore
+            }
+            if (IS_EXPORTED_SNAPSHOT && cfg.initialPresets && typeof cfg.initialPresets === 'object') {
+                return cfg.initialPresets;
+            }
+            return {};
+        }
+
+        function savePresets(presets) {
+            safeSetStorage(KEYS.filterPresets, JSON.stringify(presets));
+        }
+
+        let activePresetName = (() => {
+            const stored = safeGetStorage(KEYS.activePreset);
+            if (stored !== null) return stored;
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialActivePreset === 'string') return cfg.initialActivePreset;
+            return '';
+        })();
+
+        function saveActivePresetName(name) {
+            activePresetName = name || '';
+            if (activePresetName) safeSetStorage(KEYS.activePreset, activePresetName);
+            else safeRemoveStorage(KEYS.activePreset);
+        }
+
+        // Caches
+        // rowDataCache: `${modelName}|||${variantName}` -> { fc, tb, cost, time, avgTokS, hasIntel, nativeCells: Map<colId, { text, html, num, isActions? }> }
+        const rowDataCache = new Map();
+        const groupStaticNativeCache = new Map(); // modelName -> Map<colId, cell>
+        const reactCreatorByModel = new Map();
+        const variantSnapshotCache = new Map(); // modelName -> { colSig, variants: [{ variantName, cats, byColName }], fromDom }
+        const discoveredCreators = new Set();
+        const discoveredVariants = new Set(BASE_VARIANT_ORDER);
+        const discoveredModels = new Set();
+
+        function createAgentScoreStore() {
+            return { exact: new Map(), lower: new Map() };
+        }
+
+        function hydrateAgentScoreStore(store, rawObj) {
+            if (!rawObj || typeof rawObj !== 'object') return;
+            for (const [k, v] of Object.entries(rawObj)) {
+                if (v && typeof v.score === 'number' && Number.isFinite(v.score)) {
+                    store.exact.set(k, v);
+                    store.lower.set(k.toLowerCase(), v);
+                }
+            }
+        }
+
+        const codingAgentIndexStore = createAgentScoreStore();
+        const sweAtlasScoreStore = createAgentScoreStore();
+        let codingAgentsLoaded = false;
+        let codingAgentsPromise = null;
+
+        if (IS_EXPORTED_SNAPSHOT) {
+            hydrateAgentScoreStore(codingAgentIndexStore, cfg.initialCodingAgentIndexScores);
+            hydrateAgentScoreStore(sweAtlasScoreStore, cfg.initialSweAtlasScores);
+            if (cfg.initialCodingAgentIndexScores || cfg.initialSweAtlasScores) {
+                codingAgentsLoaded = true;
+            }
+        }
+
+        if (IS_EXPORTED_SNAPSHOT && cfg.initialRowData && typeof cfg.initialRowData === 'object') {
+            for (const [key, entry] of Object.entries(cfg.initialRowData)) {
+                if (!entry || typeof entry !== 'object') continue;
+                const nativeCells = new Map();
+                if (entry.nativeCells && typeof entry.nativeCells === 'object') {
+                    for (const [cid, cell] of Object.entries(entry.nativeCells)) {
+                        nativeCells.set(cid, cell);
+                    }
+                }
+                rowDataCache.set(key, {
+                    fc: entry.fc ?? null,
+                    tb: entry.tb ?? null,
+                    cost: entry.cost ?? null,
+                    time: entry.time ?? null,
+                    avgTokS: entry.avgTokS ?? undefined,
+                    hasIntel: Boolean(entry.hasIntel),
+                    nativeCells,
+                });
+            }
+        }
+
+        // UI & Sync Control State
+        let customSortCol = null; // fieldId | null
+        let customSortDir = null; // 'desc' | 'asc' | null
+        let nativeSortOrigColIdx = null;
+        let nativeSortDir = null;
+        let isBusy = false;
+        let isSyncing = false;
+        let syncTimer = null;
+        let tableObserver = null;
+        let activePanel = null; // null | 'fields' | 'filters'
+        let creatorSearchTerm = '';
+        let nativeFieldSearchTerm = '';
+        let filterCounts = { visible: 0, total: 0 };
+
+        // Snapshot-only runtime structures
+        let snapshotInitialized = false;
+        const snapshotRowChildrenMap = new Map();
+        const snapshotColGroups = [];
+        const snapshotDetachedThs = new Map();
+        const snapshotDetachedTds = new WeakMap();
+
+        // ---------------------------------------------------------------------
+        // Styles
+        // ---------------------------------------------------------------------
+
+        function ensureHelperStyles() {
+            if (document.getElementById('aa-helper-v2-styles')) return;
+            const style = document.createElement('style');
+            style.id = 'aa-helper-v2-styles';
+            style.textContent = `
+                table thead tr:nth-child(1) th:first-child,
+                table thead tr:nth-child(2) th:first-child,
+                table tbody tr td:first-child {
+                    position: sticky !important;
+                    left: 0;
+                }
+                body.aa-helper-zakki-on table thead tr:nth-child(1) th:first-child,
+                body.aa-helper-zakki-on table thead tr:nth-child(2) th:first-child,
+                body.aa-helper-zakki-on table tbody tr td:first-child {
+                    min-width: 235px !important;
+                }
+                table tbody tr td:first-child {
+                    z-index: 10;
+                    background-color: hsl(var(--background, 0 0% 100%));
+                }
+                body.aa-helper-zakki-on table tbody tr td:first-child div.border-l-4:not(.border-transparent) {
+                    text-wrap: normal !important;
+                    white-space: nowrap;
+                }
+                body.aa-helper-zakki-on table tbody tr td:first-child button[aria-expanded] {
+                    white-space: nowrap;
+                }
+                body.aa-helper-zakki-on table tbody tr td:first-child span.text-neutral-500::before {
+                    content: "\\A";
+                    white-space: pre;
+                }
+                body.aa-helper-zakki-on table tbody tr td:first-child span.text-neutral-500 {
+                    font-size: 11px;
+                    line-height: 1.25;
+                }
+                body.aa-helper-hide-native table thead tr:nth-child(1) th:not(:first-child):not([${ATTRS.zakkiSuper}]),
+                body.aa-helper-hide-native table thead tr:nth-child(2) th:not(:first-child):not([${ATTRS.zakkiCol}]),
+                body.aa-helper-hide-native table tbody tr td:not(:first-child):not([${ATTRS.zakkiCol}]) {
+                    display: none !important;
+                }
+                th[${ATTRS.zakkiSuper}] {
+                    background: linear-gradient(180deg, #e0e7ff 0%, #eef2ff 100%) !important;
+                    color: #312e81 !important;
+                    font-weight: 700 !important;
+                    border-right: 1px solid #c7d2fe !important;
+                }
+                th[${ATTRS.zakkiCol}] {
+                    background-color: #f5f7ff !important;
+                    border-right: 1px solid #e0e7ff !important;
+                }
+                .aa-zakki-dnd-item.aa-dnd-over-top {
+                    box-shadow: inset 0 2px 0 0 #3b82f6;
+                }
+                .aa-zakki-dnd-item.aa-dnd-over-bottom {
+                    box-shadow: inset 0 -2px 0 0 #3b82f6;
+                }
+            `;
+            document.head.appendChild(style);
+        }
+
+        function applyBodyStateClasses() {
+            if (!document.body) return;
+            const activeCount = getActiveZakkiFields().length;
+            document.body.classList.toggle('aa-helper-zakki-on', showZakki && activeCount > 0);
+            document.body.classList.toggle('aa-helper-hide-native', hideNative);
+        }
+
+        // ---------------------------------------------------------------------
+        // DOM Query & Row Parsing Helpers
+        // ---------------------------------------------------------------------
+
+        function runWithoutObserving(fn) {
+            isSyncing = true;
+            try {
+                return fn();
+            } finally {
+                if (tableObserver) tableObserver.takeRecords();
+                isSyncing = false;
+            }
+        }
+
+        function getTable() {
+            return document.querySelector('.overflow-auto table') || document.querySelector('table');
+        }
+
+        function isReactHydrated(table) {
+            if (!table) return false;
+            if (IS_EXPORTED_SNAPSHOT) return true;
+            return Object.keys(table).some((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
+        }
+
+        function getHeaderRows(table) {
+            const thead = table && table.querySelector('thead');
+            if (!thead) return { superRow: null, metricRow: null };
+            const trs = thead.querySelectorAll('tr');
+            return { superRow: trs[0] || null, metricRow: trs[1] || null };
+        }
+
+        function getNativeMetricHeaders(table) {
+            const { metricRow } = getHeaderRows(table);
+            if (!metricRow) return [];
+            return Array.from(metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`));
+        }
+
+        function getNativeColNames(table) {
+            return getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
+        }
+
+        function getRealBodyRows(tbody) {
+            if (!tbody) return [];
+            return Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}]):not([${ATTRS.snapCollapsed}="1"])`));
+        }
+
+        function isChildRow(tr) {
+            const firstTd = tr.querySelector('td:first-child');
+            return Boolean(firstTd && firstTd.querySelector('div.border-transparent'));
+        }
+
+        function getExpandButton(tr) {
+            return tr.querySelector('td:first-child button[aria-expanded]');
+        }
+
+        function isExpandedParentRow(tr) {
+            const btn = getExpandButton(tr);
+            return btn ? btn.getAttribute('aria-expanded') === 'true' : false;
+        }
+
+        function getRowCreator(tr, modelNameHint = '') {
+            const img = tr.querySelector('td:first-child img[alt]');
+            const alt = img ? cleanText(img.getAttribute('alt')) : '';
+            if (alt) return alt;
+            if (modelNameHint && reactCreatorByModel.has(modelNameHint)) {
+                return reactCreatorByModel.get(modelNameHint);
+            }
+            return 'Unknown';
+        }
+
+        function getVariantCategories(variantLabel, isStandalone = false) {
+            if (isStandalone || !variantLabel || variantLabel === '__standalone__') {
+                return ['No Variant (Standalone)'];
+            }
+            if (variantLabel === '__default__') {
+                return ['Other'];
+            }
+            const tokens = variantLabel.split(',').map((t) => cleanText(t)).filter(Boolean);
+            const matched = [];
+            for (const token of tokens) {
+                const lower = token.toLowerCase();
+                if (CANONICAL_VARIANT_MAP.has(lower)) {
+                    const cat = CANONICAL_VARIANT_MAP.get(lower);
+                    if (!matched.includes(cat)) matched.push(cat);
+                }
+            }
+            if (matched.length > 0) return matched;
+            const nonFallback = tokens.find((t) => !/fallback$/i.test(t));
+            return [nonFallback || tokens[0] || 'Other'];
+        }
+
+        function getRowModelAndVariant(tr, currentParentName = '') {
+            const firstTd = tr.querySelector('td:first-child');
+            if (!firstTd) return { modelName: '', variantName: '', isChild: false };
+
+            if (isChildRow(tr)) {
+                const div = firstTd.querySelector('div');
+                return {
+                    modelName: currentParentName,
+                    variantName: cleanText(div ? div.textContent : firstTd.textContent),
+                    isChild: true,
+                };
+            }
+
+            const btn = getExpandButton(tr);
+            if (btn) {
+                const variantSpan = btn.querySelector('span.text-neutral-500');
+                const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__default__';
+                const clone = btn.cloneNode(true);
+                clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
+                return { modelName: cleanText(clone.textContent), variantName, isChild: false };
+            }
+
+            const div = firstTd.querySelector('div.border-l-4') || firstTd;
+            const variantSpan = div.querySelector('span.text-neutral-500');
+            const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__standalone__';
+            const clone = div.cloneNode(true);
+            clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
+            return { modelName: cleanText(clone.textContent), variantName, isChild: false };
+        }
+
+        function waitFrames(count = 1) {
+            return new Promise((resolve) => {
+                const step = (n) => (n <= 0 ? resolve() : requestAnimationFrame(() => step(n - 1)));
+                step(count);
+            });
+        }
+
+        function waitForCondition(predicate, timeoutMs = 3000, intervalMs = 25) {
+            return new Promise((resolve) => {
+                const start = performance.now();
+                const check = () => {
+                    if (predicate()) return resolve(true);
+                    if (performance.now() - start >= timeoutMs) return resolve(false);
+                    setTimeout(check, intervalMs);
+                };
+                check();
+            });
+        }
+
+        // ---------------------------------------------------------------------
+        // Value Parsers & Formatters
+        // ---------------------------------------------------------------------
+
+        function parsePercentValue(text) {
+            const cleaned = cleanText(text).replace(/\u2212/g, '-');
+            if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
+            const num = parseFloat(cleaned.replace(/,/g, '').replace(/%/g, ''));
+            return Number.isFinite(num) ? num : null;
+        }
+
+        function parseCurrencyValue(text) {
+            const cleaned = cleanText(text).replace(/\u2212/g, '-');
+            if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
+            const num = parseFloat(cleaned.replace(/[\$,]/g, ''));
+            return Number.isFinite(num) ? num : null;
+        }
+
+        function parseMinutesValue(text) {
+            const cleaned = cleanText(text).replace(/\u2212/g, '-');
+            if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
+            const num = parseFloat(cleaned.replace(/,/g, '').replace(/m$/i, ''));
+            return Number.isFinite(num) ? num : null;
+        }
+
+        function parseNumberValue(text) {
+            const cleaned = cleanText(text).replace(/\u2212/g, '-');
+            if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
+            const num = parseFloat(cleaned.replace(/,/g, ''));
+            return Number.isFinite(num) ? num : null;
+        }
+
+        function parseGenericSortNum(text) {
+            const cleaned = cleanText(text).replace(/\u2212/g, '-');
+            if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
+            const m = cleaned.match(/^\$?\s*(-?[\d,]+(?:\.\d+)?)\s*([kKmMbB])?(?:%|s|m|x|\/s)?$/);
+            if (!m) return null;
+            const base = parseFloat(m[1].replace(/,/g, ''));
+            if (!Number.isFinite(base)) return null;
+            const suf = (m[2] || '').toLowerCase();
+            if (suf === 'k') return base * 1e3;
+            if (suf === 'm') return base * 1e6;
+            if (suf === 'b') return base * 1e9;
+            return base;
+        }
+
+        function formatUsdValue(val) {
+            if (val === null || val === undefined || !Number.isFinite(val)) return '--';
+            if (Math.abs(val) >= 0.1) {
+                return '$' + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            }
+            return '$' + val.toFixed(4).replace(/\.?0+$/, '');
+        }
+
+        function formatContextTokens(val) {
+            if (val === null || val === undefined || !Number.isFinite(val)) return '--';
+            if (val >= 1e6) {
+                const m = val / 1e6;
+                return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+            }
+            if (val >= 1e3) {
+                return `${Math.round(val / 1e3)}k`;
+            }
+            return String(Math.round(val));
+        }
+
+        function computeFronTerIndex(fc, tb) {
+            if (fc === null || tb === null || !Number.isFinite(fc) || !Number.isFinite(tb)) return null;
+            return 0.6 * fc + 0.4 * tb;
+        }
+
+        function computeFronTerPerCost(fc, tb, cost) {
+            const ft = computeFronTerIndex(fc, tb);
+            if (ft === null || cost === null || !Number.isFinite(cost) || cost <= 0) return null;
+            return ft / cost;
+        }
+
+        function computeCostPerTime(cost, time) {
+            if (cost === null || time === null || !Number.isFinite(cost) || !Number.isFinite(time) || time <= 0) return null;
+            return cost / time;
+        }
+
+        function computeAvgTokMin(avgTokS) {
+            if (avgTokS === null || avgTokS === undefined || !Number.isFinite(avgTokS)) return null;
+            return avgTokS * 60;
+        }
+
+        function computeTotalTokOut(timeMin, avgTokS) {
+            if (timeMin === null || avgTokS === null || avgTokS === undefined) return null;
+            if (!Number.isFinite(timeMin) || !Number.isFinite(avgTokS)) return null;
+            return timeMin * avgTokS * 60;
+        }
+
+        function formatPercentScore(val) {
+            return val === null || !Number.isFinite(val) ? '--' : `${val.toFixed(1)}%`;
+        }
+
+        function formatIndexScore(val) {
+            return val === null || !Number.isFinite(val) ? '--' : val.toFixed(1);
+        }
+
+        function formatRatioScore(val) {
+            return val === null || !Number.isFinite(val) ? '--' : `${val.toFixed(1)} / $`;
+        }
+
+        function formatCostPerTimeScore(val) {
+            return val === null || !Number.isFinite(val) ? '--' : `$${val.toFixed(1)} / min`;
+        }
+
+        function formatWholeNumber(val) {
+            return val === null || !Number.isFinite(val) ? '--' : Math.round(val).toLocaleString('en-US');
+        }
+
+        const INT_INDEX_COLS = new Set([
+            'intelligenceIndex',
+            'omniscience',
+            'aa-briefcase',
+            'gdpval-aa-normalized',
+            'aa-3d',
+            'code2video-aa',
+        ]);
+
+        const USD_COLS = new Set([
+            'intelligenceIndexCostPerTask',
+            'price1mInputTokens',
+            'price1mOutputTokens',
+            'cacheHitPrice',
+            'cacheWritePrice',
+        ]);
+
+        function formatReactValue(colId, val, orig) {
+            if (colId === 'actions') {
+                const slug = orig && ((orig.release && orig.release.slug) || orig.slug);
+                if (!slug) return { text: '--', html: '<div class="text-center">--</div>', num: null, isActions: true };
+                const modelHref = `/models/${slug}`;
+                const provHref = `/models/${slug}/providers`;
+                const linkSvg =
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block ml-0.5"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></svg>';
+                const html = `<div class="flex items-center justify-center gap-1"><a target="_blank" class="px-1.5 py-0.5 hover:bg-neutral-200 rounded inline-flex items-center" href="${escapeHtml(modelHref)}">Model${linkSvg}</a><span class="text-neutral-300">|</span><a target="_blank" class="px-1.5 py-0.5 hover:bg-neutral-200 rounded inline-flex items-center" href="${escapeHtml(provHref)}">Providers${linkSvg}</a></div>`;
+                return { text: 'Model Providers', html, num: null, isActions: true };
+            }
+
+            if (val === null || val === undefined || (typeof val === 'number' && !Number.isFinite(val))) {
+                return { text: '--', html: '<div class="text-center">--</div>', num: null };
+            }
+
+            let text = '--';
+            let num = typeof val === 'number' ? val : null;
+
+            if (INT_INDEX_COLS.has(colId)) {
+                text = typeof val === 'number' ? String(Math.round(val)) : String(val);
+            } else if (USD_COLS.has(colId)) {
+                text = typeof val === 'number' ? formatUsdValue(val) : String(val);
+            } else if (colId === 'timePerTask' || colId === 'intelligenceIndexTimePerTask') {
+                text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : String(val);
+            } else if (colId === 'timeToFirstAnswerToken' || colId === 'timeToFirstToken') {
+                text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(val);
+            } else if (colId === 'outputSpeed') {
+                text = typeof val === 'number' ? Math.round(val).toLocaleString('en-US') : String(val);
+            } else if (colId === 'contextWindowTokens') {
+                text = typeof val === 'number' ? formatContextTokens(val) : String(val);
+            } else if (colId === 'isOpenWeights') {
+                text = val ? 'Open' : 'Proprietary';
+                num = val ? 1 : 0;
+            } else if (colId === 'omniscience-accuracy' || colId === 'omniscience-non-hallucination') {
+                if (typeof val === 'number') {
+                    num = val * 100;
+                    text = `${num.toFixed(2)}%`;
                 } else {
-                    if (ch === '"') {
+                    text = String(val);
+                }
+            } else if (typeof val === 'number') {
+                num = val * 100;
+                text = `${num.toFixed(1)}%`;
+            } else {
+                text = String(val);
+                num = parseGenericSortNum(text);
+            }
+
+            return {
+                text,
+                html: `<div class="text-center">${escapeHtml(text)}</div>`,
+                num,
+            };
+        }
+
+        // ---------------------------------------------------------------------
+        // Coding Agents Leaderboard Fetcher (/agents/coding-agents Next.js RSC)
+        // Extracts Coding Agent Index (v2.1 composite) & SWE-Atlas-QnA-AA
+        // ---------------------------------------------------------------------
+
+        function extractNextRscText(htmlText) {
+            const marker = 'self.__next_f.push(';
+            const chunks = [];
+            let pos = 0;
+            while (pos < htmlText.length) {
+                const start = htmlText.indexOf(marker, pos);
+                if (start === -1) break;
+                const arrStart = start + marker.length;
+                let inStr = false;
+                let escaped = false;
+                let depth = 0;
+                let end = -1;
+                for (let i = arrStart; i < htmlText.length; i++) {
+                    const ch = htmlText[i];
+                    if (inStr) {
+                        if (escaped) escaped = false;
+                        else if (ch === '\\') escaped = true;
+                        else if (ch === '"') inStr = false;
+                    } else if (ch === '"') {
                         inStr = true;
                     } else if (ch === '[') {
                         depth++;
@@ -1016,2414 +989,919 @@
                         }
                     }
                 }
-            }
-            if (end === -1) break;
-            try {
-                const parsed = JSON.parse(htmlText.slice(arrStart, end));
-                if (Array.isArray(parsed) && parsed[0] === 1 && typeof parsed[1] === 'string') {
-                    chunks.push(parsed[1]);
-                }
-            } catch {
-                // ignore malformed chunk
-            }
-            pos = end;
-        }
-        return chunks.join('');
-    }
-
-    function extractJsonArraysByKey(text, keyName) {
-        const token = `"${keyName}":[`;
-        const results = [];
-        let searchPos = 0;
-        while (searchPos < text.length) {
-            const idx = text.indexOf(token, searchPos);
-            if (idx === -1) break;
-            const arrStart = idx + token.length - 1;
-            let inStr = false;
-            let escaped = false;
-            let depth = 0;
-            let endIdx = -1;
-            for (let i = arrStart; i < text.length; i++) {
-                const ch = text[i];
-                if (inStr) {
-                    if (escaped) {
-                        escaped = false;
-                    } else if (ch === '\\') {
-                        escaped = true;
-                    } else if (ch === '"') {
-                        inStr = false;
+                if (end === -1) break;
+                try {
+                    const parsed = JSON.parse(htmlText.slice(arrStart, end));
+                    if (Array.isArray(parsed) && typeof parsed[1] === 'string') {
+                        chunks.push(parsed[1]);
                     }
-                } else {
-                    if (ch === '"') {
+                } catch {
+                    // skip non-JSON push chunk
+                }
+                pos = end;
+            }
+            return chunks.join('');
+        }
+
+        function extractJsonArraysByKey(text, keyName) {
+            const needle = `"${keyName}":[`;
+            const arrays = [];
+            let pos = 0;
+            while (pos < text.length) {
+                const idx = text.indexOf(needle, pos);
+                if (idx === -1) break;
+                const arrStart = idx + needle.length - 1;
+                let inStr = false;
+                let escaped = false;
+                let depth = 0;
+                let end = -1;
+                for (let i = arrStart; i < text.length; i++) {
+                    const ch = text[i];
+                    if (inStr) {
+                        if (escaped) escaped = false;
+                        else if (ch === '\\') escaped = true;
+                        else if (ch === '"') inStr = false;
+                    } else if (ch === '"') {
                         inStr = true;
                     } else if (ch === '[') {
                         depth++;
                     } else if (ch === ']') {
                         depth--;
                         if (depth === 0) {
-                            endIdx = i + 1;
+                            end = i + 1;
                             break;
                         }
                     }
                 }
-            }
-            if (endIdx === -1) break;
-            try {
-                const arr = JSON.parse(text.slice(arrStart, endIdx));
-                if (Array.isArray(arr)) results.push(arr);
-            } catch {
-                // ignore
-            }
-            searchPos = endIdx;
-        }
-        return results;
-    }
-
-    function addSweAtlasEntry(key, agent, score) {
-        if (!key) return;
-        const lower = key.toLowerCase();
-        let rec = sweAtlasScoreMap.get(key);
-        if (!rec) {
-            rec = { score, bestAgents: [agent], entries: [{ agent, score }] };
-            sweAtlasScoreMap.set(key, rec);
-            sweAtlasLowerMap.set(lower, rec);
-        } else {
-            rec.entries.push({ agent, score });
-            if (score > rec.score + 1e-9) {
-                rec.score = score;
-                rec.bestAgents = [agent];
-            } else if (Math.abs(score - rec.score) <= 1e-9 && !rec.bestAgents.includes(agent)) {
-                rec.bestAgents.push(agent);
-            }
-        }
-    }
-
-    async function ensureSweAtlasScores() {
-        if (sweAtlasLoaded || IS_EXPORTED_SNAPSHOT) return;
-        if (sweAtlasPromise) return sweAtlasPromise;
-
-        sweAtlasPromise = (async () => {
-            try {
-                const resp = await fetch('/agents/coding-agents', { credentials: 'same-origin' });
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                const htmlText = await resp.text();
-                const rscText = extractNextRscText(htmlText);
-
-                const rowArrays = extractJsonArraysByKey(rscText, 'rows');
-                const rows =
-                    rowArrays.find((arr) => arr.some((x) => x && typeof x === 'object' && Array.isArray(x.evals))) ||
-                    [];
-                const benchArrays = extractJsonArraysByKey(rscText, 'benchmarkRows');
-                const benchmarkRows =
-                    benchArrays.find((arr) =>
-                        arr.some(
-                            (x) =>
-                                (typeof x === 'string' && x.includes(':rows:')) ||
-                                (x && typeof x === 'object' && Array.isArray(x.evals))
-                        )
-                    ) || [];
-
-                const sourceRows = benchmarkRows.length > 0 ? benchmarkRows : rows;
-                const resolved = sourceRows
-                    .map((item) => {
-                        if (typeof item === 'string') {
-                            const m = item.match(/:rows:(\d+)$/);
-                            if (m) return rows[parseInt(m[1], 10)] || null;
-                            return null;
-                        }
-                        return item && typeof item === 'object' ? item : null;
-                    })
-                    .filter(Boolean);
-
-                for (const r of resolved) {
-                    const evalItem = Array.isArray(r.evals)
-                        ? r.evals.find((e) => e && e.datasetIndexName === 'swe-atlas-qna')
-                        : null;
-                    const reward = evalItem && evalItem.mean ? evalItem.mean.reward : null;
-                    if (typeof reward !== 'number' || !Number.isFinite(reward)) continue;
-
-                    const score = reward * 100;
-                    const agent = cleanText(r.agentName || (r.display && r.display.agent) || 'Unknown');
-                    const candidates = new Set();
-                    const dispModel = cleanText(r.display && r.display.model);
-                    const modelName = cleanText(r.model && r.model.name);
-                    if (dispModel) candidates.add(dispModel);
-                    if (modelName) candidates.add(modelName);
-                    for (const c of candidates) {
-                        addSweAtlasEntry(c, agent, score);
-                    }
+                if (end === -1) break;
+                try {
+                    const parsed = JSON.parse(text.slice(arrStart, end));
+                    if (Array.isArray(parsed)) arrays.push(parsed);
+                } catch {
+                    // ignore unparseable array
                 }
+                pos = end;
+            }
+            return arrays;
+        }
 
-                for (const rec of sweAtlasScoreMap.values()) {
-                    rec.entries.sort((a, b) => b.score - a.score);
+        function addAgentScoreEntry(store, key, agent, score) {
+            if (!key || typeof score !== 'number' || !Number.isFinite(score)) return;
+            const lower = key.toLowerCase();
+            let rec = store.exact.get(key);
+            if (!rec) {
+                rec = { score, bestAgents: [agent], entries: [{ agent, score }] };
+                store.exact.set(key, rec);
+                store.lower.set(lower, rec);
+            } else {
+                const alreadyRecorded = rec.entries.some((e) => e.agent === agent && Math.abs(e.score - score) <= 1e-9);
+                if (!alreadyRecorded) rec.entries.push({ agent, score });
+                if (score > rec.score + 1e-9) {
+                    rec.score = score;
+                    rec.bestAgents = [agent];
+                } else if (Math.abs(score - rec.score) <= 1e-9 && !rec.bestAgents.includes(agent)) {
+                    rec.bestAgents.push(agent);
                 }
-                sweAtlasLoaded = true;
-            } catch (err) {
-                console.warn('[AA Helper] Failed to fetch SWE-Atlas-QnA-AA from /agents/coding-agents:', err);
-            } finally {
-                sweAtlasPromise = null;
-            }
-        })();
-
-        return sweAtlasPromise;
-    }
-
-    function lookupSweAtlasEntry(modelName, variantName) {
-        if (!modelName) return null;
-        const cleanModel = cleanText(modelName);
-        const cleanVar = cleanText(variantName);
-        const candidates = [];
-        if (cleanVar && cleanVar !== '__standalone__' && cleanVar !== '__default__') {
-            candidates.push(`${cleanModel} (${cleanVar})`);
-            const stripped = cleanText(cleanVar.replace(/,\s*Default Fallback$/i, ''));
-            if (stripped && stripped !== cleanVar) {
-                candidates.push(`${cleanModel} (${stripped})`);
             }
         }
-        candidates.push(cleanModel);
 
-        for (const c of candidates) {
-            if (sweAtlasScoreMap.has(c)) return sweAtlasScoreMap.get(c);
-        }
-        for (const c of candidates) {
-            const hit = sweAtlasLowerMap.get(c.toLowerCase());
-            if (hit) return hit;
-        }
-        return null;
-    }
-
-    function formatSweAtlasTooltip(entry) {
-        if (!entry || typeof entry.score !== 'number' || !Number.isFinite(entry.score)) return '';
-        const bestStr = (entry.bestAgents || []).join(', ');
-        const entries = Array.isArray(entry.entries) ? entry.entries : [];
-        if (entries.length <= 1) {
-            return `Agent: ${bestStr} (${formatPercentScore(entry.score)})`;
-        }
-        const topList = entries
-            .slice(0, 5)
-            .map((e) => `${e.agent}: ${formatPercentScore(e.score)}`)
-            .join(' | ');
-        const extra = entries.length > 5 ? ` (+${entries.length - 5} more)` : '';
-        return `Max: ${formatPercentScore(entry.score)} (${bestStr}) — ${entries.length} agents: ${topList}${extra}`;
-    }
-
-    function serializeSweAtlasScores() {
-        const out = {};
-        for (const [k, v] of sweAtlasScoreMap.entries()) {
-            out[k] = {
-                score: v.score,
-                bestAgents: Array.isArray(v.bestAgents) ? v.bestAgents : [],
-                entries: Array.isArray(v.entries) ? v.entries : [],
+        function collectCodingAgentCandidateKeys(row) {
+            const candidates = new Set();
+            const addRaw = (rawName) => {
+                const clean = cleanText(rawName);
+                if (!clean) return;
+                candidates.add(clean);
+                const stripped = clean.match(/^(.+?)\s*\(([^()]+),\s*Default Fallback\)$/i);
+                if (stripped) {
+                    candidates.add(`${cleanText(stripped[1])} (${cleanText(stripped[2])})`);
+                }
             };
+            addRaw(row.display && row.display.model);
+            addRaw(row.model && row.model.name);
+            return candidates;
         }
-        return out;
-    }
 
-    // -------------------------------------------------------------------------
-    // Direct React Fiber Extraction (Instant, Zero-Freeze on ?status=all)
-    // -------------------------------------------------------------------------
+        async function ensureCodingAgentsData() {
+            if (codingAgentsLoaded || IS_EXPORTED_SNAPSHOT) return;
+            if (codingAgentsPromise) return codingAgentsPromise;
 
-    function getReactTableInstance(table) {
-        if (!table || IS_EXPORTED_SNAPSHOT) return null;
-        const fiberKey = Object.keys(table).find((k) => k.startsWith('__reactFiber$'));
-        if (!fiberKey) return null;
-        let fiber = table[fiberKey];
-        for (let depth = 0; depth < 14 && fiber; depth++) {
-            const tbl = fiber.memoizedProps && fiber.memoizedProps.table;
-            if (tbl && typeof tbl.getGroupedRowModel === 'function' && typeof tbl.getCoreRowModel === 'function') {
-                return tbl;
-            }
-            fiber = fiber.return;
-        }
-        return null;
-    }
+            codingAgentsPromise = (async () => {
+                try {
+                    const resp = await fetch('/agents/coding-agents', { credentials: 'same-origin' });
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    const htmlText = await resp.text();
+                    const rscText = extractNextRscText(htmlText);
 
-    function findColIdFromThFiber(th) {
-        if (!th) return null;
-        const fiberKey = Object.keys(th).find((k) => k.startsWith('__reactFiber$'));
-        if (!fiberKey) return null;
-        const startFiber = th[fiberKey];
-        const queue = [startFiber];
-        let visited = 0;
-        while (queue.length > 0 && visited < 16) {
-            const node = queue.shift();
-            visited++;
-            if (!node) continue;
-            const colId = node.memoizedProps && node.memoizedProps.header && node.memoizedProps.header.column && node.memoizedProps.header.column.id;
-            if (colId) return colId;
-            if (node.child) queue.push(node.child);
-        }
-        let parent = startFiber && startFiber.return;
-        for (let up = 0; up < 4 && parent; up++) {
-            const colId = parent.memoizedProps && parent.memoizedProps.header && parent.memoizedProps.header.column && parent.memoizedProps.header.column.id;
-            if (colId) return colId;
-            parent = parent.return;
-        }
-        return null;
-    }
+                    const rowArrays = extractJsonArraysByKey(rscText, 'rows');
+                    const rows = rowArrays.find((arr) => arr.some((x) => x && typeof x === 'object' && Array.isArray(x.evals))) || [];
+                    const benchArrays = extractJsonArraysByKey(rscText, 'benchmarkRows');
+                    const benchmarkRows =
+                        benchArrays.find((arr) =>
+                            arr.some((x) => (typeof x === 'string' && x.includes(':rows:')) || (x && typeof x === 'object' && Array.isArray(x.evals)))
+                        ) || [];
 
-    const HEADER_PREFIX_TO_COL_ID = [
-        ['Model', 'release'],
-        ['Artificial Analysis Intelligence Index', 'intelligenceIndex'],
-        ['Cost per Task', 'intelligenceIndexCostPerTask'],
-        ['Time per Task', 'timePerTask'],
-        ['First Answer', 'timeToFirstAnswerToken'],
-        ['First Token', 'timeToFirstToken'],
-        ['First', 'timeToFirstToken'],
-        ['Average', 'outputSpeed'],
-        ['Input Price', 'price1mInputTokens'],
-        ['Output Price', 'price1mOutputTokens'],
-        ['Cache Hit', 'cacheHitPrice'],
-        ['Cache Write', 'cacheWritePrice'],
-        ['FrontierCode-AA 2.0', 'frontiercode-2-0'],
-        ['Terminal-Bench 4.0', 'terminalbench-4-0'],
-        ['Context Window', 'contextWindowTokens'],
-        ['License', 'isOpenWeights'],
-        ['Further Analysis', 'actions'],
-    ];
+                    const resolved = (benchmarkRows.length > 0 ? benchmarkRows : rows)
+                        .map((item) => {
+                            if (typeof item === 'string') {
+                                const m = item.match(/:rows:(\d+)$/);
+                                return m ? rows[parseInt(m[1], 10)] || null : null;
+                            }
+                            return item && typeof item === 'object' ? item : null;
+                        })
+                        .filter(Boolean);
 
-    function inferColIdFromHeaderName(headerName, fallbackCol) {
-        if (headerName) {
-            for (const [prefix, colId] of HEADER_PREFIX_TO_COL_ID) {
-                if (headerName.startsWith(prefix)) return colId;
-            }
-        }
-        return fallbackCol ? fallbackCol.id : null;
-    }
+                    for (const r of resolved) {
+                        const agent = cleanText(r.agentName || (r.display && r.display.agent) || 'Unknown');
+                        const candidates = collectCodingAgentCandidateKeys(r);
+                        if (candidates.size === 0) continue;
 
-    function formatUsdValue(val) {
-        if (val === null || val === undefined || !Number.isFinite(val)) return '--';
-        if (Math.abs(val) >= 0.1) {
-            return '$' + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        }
-        return '$' + val.toFixed(4).replace(/\.?0+$/, '');
-    }
+                        if (typeof r.indexScore === 'number' && Number.isFinite(r.indexScore)) {
+                            const caiScore = r.indexScore * 100;
+                            for (const c of candidates) addAgentScoreEntry(codingAgentIndexStore, c, agent, caiScore);
+                        }
 
-    function formatReactCellHtml(colId, val) {
-        if (val === null || val === undefined || (typeof val === 'number' && !Number.isFinite(val))) {
-            return '<div class="text-center">--</div>';
-        }
-        let text = '--';
-        if (colId === 'intelligenceIndex' || colId === 'omniscience' || colId === 'aa-briefcase' || colId === 'gdpval-aa-normalized' || colId === 'aa-3d' || colId === 'code2video-aa') {
-            text = typeof val === 'number' ? String(Math.round(val)) : String(val);
-        } else if (
-            colId === 'intelligenceIndexCostPerTask' ||
-            colId === 'price1mInputTokens' ||
-            colId === 'price1mOutputTokens' ||
-            colId === 'cacheHitPrice' ||
-            colId === 'cacheWritePrice'
-        ) {
-            text = typeof val === 'number' ? formatUsdValue(val) : String(val);
-        } else if (colId === 'timePerTask') {
-            text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : String(val);
-        } else if (colId === 'timeToFirstAnswerToken' || colId === 'timeToFirstToken') {
-            text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(val);
-        } else if (colId === 'outputSpeed') {
-            text = typeof val === 'number' ? Math.round(val).toLocaleString('en-US') : String(val);
-        } else if (colId === 'omniscience-accuracy' || colId === 'omniscience-non-hallucination') {
-            text = typeof val === 'number' ? `${(val * 100).toFixed(2)}%` : String(val);
-        } else if (colId === 'isOpenWeights') {
-            text = val ? 'Open' : 'Proprietary';
-        } else if (typeof val === 'number') {
-            text = `${(val * 100).toFixed(1)}%`;
-        } else {
-            text = String(val);
-        }
-        return `<div class="text-center">${escapeHtml(text)}</div>`;
-    }
+                        const evalItem = Array.isArray(r.evals) ? r.evals.find((e) => e && e.datasetIndexName === 'swe-atlas-qna') : null;
+                        const reward = evalItem && evalItem.mean ? evalItem.mean.reward : null;
+                        if (typeof reward === 'number' && Number.isFinite(reward)) {
+                            const sweScore = reward * 100;
+                            for (const c of candidates) addAgentScoreEntry(sweAtlasScoreStore, c, agent, sweScore);
+                        }
+                    }
 
-    const SAME_FOR_GROUP_COLS = new Set(['release', 'contextWindowTokens', 'isOpenWeights', 'actions']);
-
-    function harvestFromReactTable(table, { populateSnapshots = true } = {}) {
-        const reactTable = getReactTableInstance(table);
-        if (!reactTable) return false;
-
-        try {
-            const coreModel = reactTable.getCoreRowModel();
-            const flatRows = coreModel && Array.isArray(coreModel.flatRows) ? coreModel.flatRows : [];
-            if (flatRows.length === 0) return false;
-
-            const groupedModel = reactTable.getGroupedRowModel();
-            const groupedRows = groupedModel && Array.isArray(groupedModel.rows) ? groupedModel.rows : [];
-
-            const nativeHeaders = getNativeMetricHeaders(table);
-            const nativeColNames = nativeHeaders.map((th) => cleanText(th.textContent));
-            const colSig = nativeColNames.length;
-            const visibleCols = typeof reactTable.getVisibleLeafColumns === 'function' ? reactTable.getVisibleLeafColumns() : [];
-
-            // Map each DOM native header (even if moved by moveFrontGroupsAfterModel) to its React column ID
-            const colMetaForHeaders = nativeHeaders.map((th, idx) => {
-                const colId = findColIdFromThFiber(th) || inferColIdFromHeaderName(nativeColNames[idx], visibleCols[idx]);
-                return { colName: nativeColNames[idx], colId };
-            });
-
-            // 1. Populate scoreCache for every single model + variant in O(N) without expanding UI columns
-            for (const row of flatRows) {
-                const orig = row.original;
-                if (!orig) continue;
-                const modelName = cleanText((orig.release && orig.release.name) || orig.shortName || orig.name || '');
-                if (!modelName) continue;
-
-                const scores = orig.scores || {};
-                const fcRaw = scores['frontiercode-2-0'];
-                const tbRaw = scores['terminalbench-4-0'];
-                const fc = typeof fcRaw === 'number' && Number.isFinite(fcRaw) ? fcRaw * 100 : null;
-                const tb = typeof tbRaw === 'number' && Number.isFinite(tbRaw) ? tbRaw * 100 : null;
-                const cost = typeof orig.intelligenceIndexCostPerTask === 'number' && Number.isFinite(orig.intelligenceIndexCostPerTask)
-                    ? orig.intelligenceIndexCostPerTask
-                    : null;
-                const time = typeof orig.intelligenceIndexTimePerTask === 'number' && Number.isFinite(orig.intelligenceIndexTimePerTask)
-                    ? orig.intelligenceIndexTimePerTask
-                    : null;
-
-                const suffix = orig.suffix ? cleanText(orig.suffix) : '';
-                if (suffix) {
-                    const key = `${modelName}|||${suffix}`;
-                    const prev = scoreCache.get(key);
-                    scoreCache.set(key, {
-                        fc,
-                        tb,
-                        hasIntel: true,
-                        cost,
-                        time,
-                        avgTokS: prev ? prev.avgTokS : undefined,
-                    });
-                } else {
-                    const standaloneKey = `${modelName}|||__standalone__`;
-                    const prevStandalone = scoreCache.get(standaloneKey);
-                    const standaloneEntry = {
-                        fc,
-                        tb,
-                        hasIntel: true,
-                        cost,
-                        time,
-                        avgTokS: prevStandalone ? prevStandalone.avgTokS : undefined,
-                    };
-                    scoreCache.set(standaloneKey, standaloneEntry);
-                    scoreCache.set(`${modelName}|||${modelName}`, standaloneEntry);
+                    for (const store of [codingAgentIndexStore, sweAtlasScoreStore]) {
+                        for (const rec of store.exact.values()) {
+                            rec.entries.sort((a, b) => b.score - a.score);
+                        }
+                    }
+                    codingAgentsLoaded = true;
+                } catch (err) {
+                    console.warn('[AA Helper v2] Failed to fetch /agents/coding-agents data:', err);
+                } finally {
+                    codingAgentsPromise = null;
                 }
-                if (orig.modelCreatorName) discoveredCreators.add(cleanText(orig.modelCreatorName));
-                discoveredModels.add(modelName);
+            })();
+
+            return codingAgentsPromise;
+        }
+
+        function lookupAgentScoreEntry(store, modelName, variantName) {
+            if (!modelName || !store) return null;
+            const cleanModel = cleanText(modelName);
+            const cleanVar = cleanText(variantName);
+            const candidates = [];
+            if (cleanVar && cleanVar !== '__standalone__' && cleanVar !== '__default__') {
+                candidates.push(`${cleanModel} (${cleanVar})`);
+                const stripped = cleanText(cleanVar.replace(/,\s*Default Fallback$/i, ''));
+                if (stripped && stripped !== cleanVar) candidates.push(`${cleanModel} (${stripped})`);
+            }
+            candidates.push(cleanModel);
+            for (const c of candidates) if (store.exact.has(c)) return store.exact.get(c);
+            for (const c of candidates) {
+                const hit = store.lower.get(c.toLowerCase());
+                if (hit) return hit;
+            }
+            return null;
+        }
+
+        function formatAgentScoreTooltip(entry, formatFn) {
+            if (!entry || !Number.isFinite(entry.score)) return '';
+            const entries = Array.isArray(entry.entries) ? entry.entries : [];
+            const bestStr = (entry.bestAgents || []).join(', ');
+            if (entries.length <= 1) return `Agent: ${bestStr} (${formatFn(entry.score)})`;
+            const topStr = entries.slice(0, 5).map((e) => `${e.agent}: ${formatFn(e.score)}`).join('\n');
+            const more = entries.length > 5 ? `\n+${entries.length - 5} other agents` : '';
+            return `Best: ${bestStr} (${formatFn(entry.score)})\n\nAll agents:\n${topStr}${more}`;
+        }
+
+        function serializeAgentScoreStore(store) {
+            const out = {};
+            for (const [k, v] of store.exact.entries()) {
+                out[k] = { score: v.score, bestAgents: [...v.bestAgents], entries: v.entries.map((e) => ({ ...e })) };
+            }
+            return out;
+        }
+
+        // ---------------------------------------------------------------------
+        // Direct React Fiber & DOM Data Harvesting
+        // ---------------------------------------------------------------------
+
+        function getReactTableInstance(table) {
+            if (!table) return null;
+            const fiberKey = Object.keys(table).find((k) => k.startsWith('__reactFiber$'));
+            if (!fiberKey) return null;
+            let fiber = table[fiberKey];
+            for (let depth = 0; depth < 30 && fiber; depth++) {
+                const tbl = fiber.memoizedProps && fiber.memoizedProps.table;
+                if (tbl && typeof tbl.getGroupedRowModel === 'function' && typeof tbl.getCoreRowModel === 'function') {
+                    return tbl;
+                }
+                fiber = fiber.return;
+            }
+            return null;
+        }
+
+        function findColIdFromThFiber(th) {
+            if (!th) return null;
+            const fiberKey = Object.keys(th).find((k) => k.startsWith('__reactFiber$'));
+            if (!fiberKey) return null;
+            const startFiber = th[fiberKey];
+            const queue = [startFiber];
+            let visited = 0;
+            while (queue.length > 0 && visited < 16) {
+                const node = queue.shift();
+                visited++;
+                if (!node) continue;
+                const colId = node.memoizedProps && node.memoizedProps.header && node.memoizedProps.header.column && node.memoizedProps.header.column.id;
+                if (colId) return colId;
+                if (node.child) queue.push(node.child);
+            }
+            let parent = startFiber && startFiber.return;
+            for (let up = 0; up < 4 && parent; up++) {
+                const colId = parent.memoizedProps && parent.memoizedProps.header && parent.memoizedProps.header.column && parent.memoizedProps.header.column.id;
+                if (colId) return colId;
+                parent = parent.return;
+            }
+            return null;
+        }
+
+        const HEADER_PREFIX_TO_COL_ID = [
+            ['Model', 'release'],
+            ['Artificial Analysis Intelligence Index', 'intelligenceIndex'],
+            ['Cost per Task', 'intelligenceIndexCostPerTask'],
+            ['Time per Task', 'timePerTask'],
+            ['First Answer', 'timeToFirstAnswerToken'],
+            ['First Token', 'timeToFirstToken'],
+            ['First', 'timeToFirstToken'],
+            ['Average', 'outputSpeed'],
+            ['Input Price', 'price1mInputTokens'],
+            ['Output Price', 'price1mOutputTokens'],
+            ['Cache Hit', 'cacheHitPrice'],
+            ['Cache Write', 'cacheWritePrice'],
+            ['FrontierCode-AA 2.0', 'frontiercode-2-0'],
+            ['Terminal-Bench 4.0', 'terminalbench-4-0'],
+            ['Context Window', 'contextWindowTokens'],
+            ['License', 'isOpenWeights'],
+            ['Further Analysis', 'actions'],
+        ];
+
+        function inferColIdFromHeaderName(headerName, fallbackCol = null) {
+            if (headerName) {
+                for (const [prefix, colId] of HEADER_PREFIX_TO_COL_ID) {
+                    if (headerName.startsWith(prefix)) return colId;
+                }
+            }
+            return fallbackCol && fallbackCol.id ? fallbackCol.id : null;
+        }
+
+        function getLeafColumnsFromReact(reactTable) {
+            const leaves = [];
+            if (typeof reactTable.getAllLeafColumns === 'function') {
+                leaves.push(...reactTable.getAllLeafColumns());
+            } else if (typeof reactTable.getVisibleLeafColumns === 'function') {
+                leaves.push(...reactTable.getVisibleLeafColumns());
+            }
+            return leaves;
+        }
+
+        function readColumnValueFromReactRow(row, orig, colId) {
+            let val = typeof row.getValue === 'function' ? row.getValue(colId) : undefined;
+            if (val === undefined && colId === 'timePerTask' && typeof row.getValue === 'function') {
+                val = row.getValue('intelligenceIndexTimePerTask');
+            }
+            if (val === undefined && orig) {
+                if (orig.scores && orig.scores[colId] !== undefined) val = orig.scores[colId];
+                else if (orig[colId] !== undefined) val = orig[colId];
+                else if (colId === 'timePerTask' && orig.intelligenceIndexTimePerTask !== undefined) val = orig.intelligenceIndexTimePerTask;
+            }
+            return val;
+        }
+
+        function buildRowCacheEntryFromReact(row, leafCols, prev) {
+            const orig = row.original || {};
+            const scores = orig.scores || {};
+            const fcRaw = scores['frontiercode-2-0'] ?? readColumnValueFromReactRow(row, orig, 'frontiercode-2-0');
+            const tbRaw = scores['terminalbench-4-0'] ?? readColumnValueFromReactRow(row, orig, 'terminalbench-4-0');
+            const fc = typeof fcRaw === 'number' && Number.isFinite(fcRaw) ? fcRaw * 100 : null;
+            const tb = typeof tbRaw === 'number' && Number.isFinite(tbRaw) ? tbRaw * 100 : null;
+            const costRaw = readColumnValueFromReactRow(row, orig, 'intelligenceIndexCostPerTask');
+            const cost = typeof costRaw === 'number' && Number.isFinite(costRaw) ? costRaw : null;
+            const timeRaw = readColumnValueFromReactRow(row, orig, 'timePerTask');
+            const time = typeof timeRaw === 'number' && Number.isFinite(timeRaw) ? timeRaw : null;
+            const speedRaw = readColumnValueFromReactRow(row, orig, 'outputSpeed');
+            const avgTokS = typeof speedRaw === 'number' && Number.isFinite(speedRaw) ? speedRaw : prev ? prev.avgTokS : undefined;
+
+            const nativeCells = new Map(prev && prev.nativeCells ? prev.nativeCells : []);
+            for (const nf of getAllAvailableNativeFields()) {
+                const rawVal = readColumnValueFromReactRow(row, orig, nf.colId);
+                if (rawVal !== undefined || nf.colId === 'actions') {
+                    nativeCells.set(nf.colId, formatReactValue(nf.colId, rawVal, orig));
+                }
+            }
+            for (const col of leafCols) {
+                const cid = col && col.id;
+                if (!cid || cid === 'release' || nativeCells.has(cid)) continue;
+                const rawVal = readColumnValueFromReactRow(row, orig, cid);
+                if (rawVal !== undefined) {
+                    nativeCells.set(cid, formatReactValue(cid, rawVal, orig));
+                }
             }
 
-            // 2. Populate variantSnapshotCache & discoveredVariants for all grouped rows
-            for (const gRow of groupedRows) {
-                const subRows = Array.isArray(gRow.subRows) ? gRow.subRows : [];
-                const repOrig = gRow.original || (subRows[0] && subRows[0].original);
-                if (!repOrig) continue;
-                const modelName = cleanText((repOrig.release && repOrig.release.name) || repOrig.shortName || repOrig.name || '');
-                if (!modelName) continue;
+            return { fc, tb, cost, time, avgTokS, hasIntel: true, nativeCells };
+        }
 
-                if (subRows.length <= 1) {
-                    const orig = (subRows[0] && subRows[0].original) || repOrig;
+        function harvestFromReactTable(table, { populateSnapshots = true } = {}) {
+            const reactTable = getReactTableInstance(table);
+            if (!reactTable) return false;
+
+            try {
+                const coreModel = reactTable.getCoreRowModel();
+                const flatRows = coreModel && Array.isArray(coreModel.flatRows) ? coreModel.flatRows : [];
+                if (flatRows.length === 0) return false;
+
+                const groupedModel = reactTable.getGroupedRowModel();
+                const groupedRows = groupedModel && Array.isArray(groupedModel.rows) ? groupedModel.rows : [];
+
+                const nativeHeaders = getNativeMetricHeaders(table);
+                const nativeColNames = nativeHeaders.map((th) => cleanText(th.textContent));
+                const colSig = nativeColNames.length;
+                const visibleCols = typeof reactTable.getVisibleLeafColumns === 'function' ? reactTable.getVisibleLeafColumns() : [];
+                const leafCols = getLeafColumnsFromReact(reactTable);
+
+                const colMetaForHeaders = nativeHeaders.map((th, idx) => {
+                    const colId = findColIdFromThFiber(th) || inferColIdFromHeaderName(nativeColNames[idx], visibleCols[idx]);
+                    if (colId && colId !== 'release') registerDiscoveredNativeField(colId, nativeColNames[idx]);
+                    return { colName: nativeColNames[idx], colId };
+                });
+
+                for (const col of leafCols) {
+                    if (!col || !col.id || col.id === 'release') continue;
+                    const hdr = col.columnDef && typeof col.columnDef.header === 'string' ? col.columnDef.header : '';
+                    registerDiscoveredNativeField(col.id, hdr || col.id);
+                }
+
+                // 1. Cache row data for all variants in O(N)
+                for (const row of flatRows) {
+                    const orig = row.original;
+                    if (!orig) continue;
+                    const modelName = cleanText((orig.release && orig.release.name) || orig.shortName || orig.name || '');
+                    if (!modelName) continue;
+
                     const suffix = orig.suffix ? cleanText(orig.suffix) : '';
                     if (suffix) {
-                        getVariantCategories(suffix, false).forEach((c) => discoveredVariants.add(c));
+                        const key = `${modelName}|||${suffix}`;
+                        rowDataCache.set(key, buildRowCacheEntryFromReact(row, leafCols, rowDataCache.get(key)));
                     } else {
-                        discoveredVariants.add('No Variant (Standalone)');
+                        const sKey = `${modelName}|||__standalone__`;
+                        const entry = buildRowCacheEntryFromReact(row, leafCols, rowDataCache.get(sKey));
+                        rowDataCache.set(sKey, entry);
+                        rowDataCache.set(`${modelName}|||${modelName}`, entry);
                     }
-                    continue;
+                    if (orig.modelCreatorName) reactCreatorByModel.set(modelName, cleanText(orig.modelCreatorName));
+                    discoveredModels.add(modelName);
                 }
 
-                // Multi-variant parent release: pick representative default score fallback too
-                const leafScores = subRows.map((sr) => {
-                    const o = sr.original || {};
-                    const vName = cleanText(o.suffix || modelName);
-                    return { vName, idx: typeof o.intelligenceIndex === 'number' ? o.intelligenceIndex : -Infinity };
-                });
-                leafScores.sort((a, b) => b.idx - a.idx);
-                if (leafScores[0]) {
-                    const defEntry = scoreCache.get(`${modelName}|||${leafScores[0].vName}`);
-                    if (defEntry && !scoreCache.has(`${modelName}|||__default__`)) {
-                        scoreCache.set(`${modelName}|||__default__`, defEntry);
-                    }
-                }
-
-                if (!populateSnapshots) continue;
-                const existingSnap = variantSnapshotCache.get(modelName);
-                if (existingSnap && existingSnap.colSig === colSig && existingSnap.fromDom) continue;
-
-                const variants = [];
-                for (const sr of subRows) {
-                    const orig = sr.original || {};
-                    const variantName = cleanText(orig.suffix || (orig.release && orig.release.name) || modelName);
-                    const cats = getVariantCategories(variantName, false);
-                    cats.forEach((c) => discoveredVariants.add(c));
-
-                    const byColName = new Map();
-                    for (let i = 1; i < colMetaForHeaders.length; i++) {
-                        const meta = colMetaForHeaders[i];
-                        if (!meta || !meta.colId || SAME_FOR_GROUP_COLS.has(meta.colId)) continue;
-                        const val = typeof sr.getValue === 'function' ? sr.getValue(meta.colId) : undefined;
-                        byColName.set(meta.colName, formatReactCellHtml(meta.colId, val));
-                    }
-
-                    variants.push({ variantName, cats, byColName });
-                }
-
-                variantSnapshotCache.set(modelName, { colSig, variants, fromDom: false });
-            }
-            return true;
-        } catch (err) {
-            console.warn('[AA Helper] harvestFromReactTable failed, falling back to DOM:', err);
-            return false;
-        }
-    }
-
-    async function ensureScoresCached(table) {
-        if (IS_EXPORTED_SNAPSHOT && snapshotInitialized) return;
-        if (harvestFromReactTable(table, { populateSnapshots: false }) && !hasMissingCacheForVisibleRows(table)) return;
-        if (harvestScoresFromVisibleDom(table)) return;
-        if (!hasMissingCacheForVisibleRows(table)) return;
-
-        // Fallback if React Fiber wasn't available: briefly toggle Intelligence super-header
-        const { superRow } = getHeaderRows(table);
-        if (!superRow) return;
-        const intelSuperTh = getIntelSuperTh(superRow);
-        const intelBtn = intelSuperTh && intelSuperTh.querySelector('button');
-        if (!intelBtn) return;
-
-        isSyncing = true;
-        try {
-            restoreMovedFrontGroups(table);
-            intelBtn.click();
-            const expandedOk = await waitForCondition(() => {
-                const { fcIdx, tbIdx } = findMetricIndicesInDom(table);
-                return fcIdx !== -1 && tbIdx !== -1;
-            }, 15000, 50);
-
-            if (expandedOk) {
-                await waitFrames(1);
-                harvestScoresFromVisibleDom(table);
-                intelBtn.click();
-                await waitForCondition(() => {
-                    const { fcIdx } = findMetricIndicesInDom(table);
-                    return fcIdx === -1;
-                }, 15000, 50);
-                await waitFrames(1);
-            }
-        } finally {
-            if (tableObserver) tableObserver.takeRecords();
-            isSyncing = false;
-        }
-    }
-
-    function waitFrames(count = 1) {
-        return new Promise((resolve) => {
-            const step = (n) => {
-                if (n <= 0) return resolve();
-                requestAnimationFrame(() => step(n - 1));
-            };
-            step(count);
-        });
-    }
-
-    // -------------------------------------------------------------------------
-    // Coding Agent Index Column Injection & Sorting
-    // -------------------------------------------------------------------------
-
-    function restoreMovedCellsInRow(tr, cellSelector) {
-        const movedEls = Array.from(tr.querySelectorAll(`[${MOVED_COL_ATTR}]`));
-        if (movedEls.length === 0) return;
-
-        // Sort descending or ascending by original native index and re-insert
-        movedEls.sort((a, b) => {
-            const ai = parseInt(a.getAttribute(ORIG_NATIVE_IDX_ATTR) || '0', 10);
-            const bi = parseInt(b.getAttribute(ORIG_NATIVE_IDX_ATTR) || '0', 10);
-            return ai - bi;
-        });
-
-        for (const el of movedEls) {
-            const origIdx = parseInt(el.getAttribute(ORIG_NATIVE_IDX_ATTR) || '-1', 10);
-            el.removeAttribute(MOVED_COL_ATTR);
-            el.removeAttribute(ORIG_NATIVE_IDX_ATTR);
-            if (origIdx < 0) continue;
-
-            const unmoved = Array.from(tr.querySelectorAll(`${cellSelector}:not([${CUSTOM_COL_ATTR}]):not([${MOVED_COL_ATTR}])`));
-            const ref = unmoved[origIdx] || null;
-            tr.insertBefore(el, ref);
-        }
-    }
-
-    function removeCustomColsByTypes(table, colTypes) {
-        if (!table) return;
-        const selector = colTypes.map((t) => `[${CUSTOM_COL_ATTR}="${t}"]`).join(', ');
-        if (selector) table.querySelectorAll(selector).forEach((el) => el.remove());
-    }
-
-    function removeCodingAgentColumn(table) {
-        if (document.body) document.body.classList.remove('aa-helper-cai-on');
-        if (!table) return;
-        runWithoutObserving(() => {
-            const { superRow, metricRow } = getHeaderRows(table);
-            if (superRow) {
-                const intelTh = getIntelSuperTh(superRow);
-                if (intelTh && intelTh.dataset.aaOrigColspan) {
-                    intelTh.setAttribute('colspan', intelTh.dataset.aaOrigColspan);
-                    delete intelTh.dataset.aaOrigColspan;
-                    delete intelTh.dataset.aaAddedCols;
-                }
-            }
-            removeCustomColsByTypes(table, [
-                CUSTOM_COL_VALUE,
-                CUSTOM_COL_CAI_COST,
-                CUSTOM_COL_COST_TIME,
-                CUSTOM_COL_FC,
-                CUSTOM_COL_TB,
-                CUSTOM_COL_SWE_ATLAS,
-            ]);
-
-            if (metricRow) {
-                restoreMovedCellsInRow(metricRow, 'th');
-                delete metricRow.dataset.aaFcDelta;
-                delete metricRow.dataset.aaTbDelta;
-            }
-            const tbody = table.querySelector('tbody');
-            if (tbody) {
-                Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}])`)).forEach((tr) => {
-                    restoreMovedCellsInRow(tr, 'td');
-                    tr.querySelectorAll(`[${INTEL_ANCHOR_ATTR}]`).forEach((td) => td.removeAttribute(INTEL_ANCHOR_ATTR));
-                });
-            }
-        });
-    }
-
-    function removeAllCustomColumns(table) {
-        removeCodingAgentColumn(table);
-        if (!table) return;
-        runWithoutObserving(() => {
-            const { superRow } = getHeaderRows(table);
-            if (superRow) {
-                const speedTh = findSuperThByPrefix(superRow, 'Speed');
-                if (speedTh && speedTh.dataset.aaOrigColspan) {
-                    speedTh.setAttribute('colspan', speedTh.dataset.aaOrigColspan);
-                    delete speedTh.dataset.aaOrigColspan;
-                    delete speedTh.dataset.aaAddedCols;
-                }
-            }
-            table.querySelectorAll(`[${CUSTOM_COL_ATTR}]`).forEach((el) => el.remove());
-        });
-    }
-
-    function createSortIconSvg(dir) {
-        if (dir === 'desc') {
-            return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down flex-none h-4 w-4 text-black opacity-100" aria-hidden="true"><path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path></svg>';
-        }
-        if (dir === 'asc') {
-            return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up flex-none h-4 w-4 text-black opacity-100" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>';
-        }
-        return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up-down flex-none h-4 w-4 text-muted-foreground opacity-50" aria-hidden="true"><path d="m21 16-4 4-4-4"></path><path d="M17 20V4"></path><path d="m3 8 4-4 4 4"></path><path d="M7 4v16"></path></svg>';
-    }
-
-    function updateHeaderSortButton(th) {
-        const colKey = th.getAttribute(CUSTOM_COL_ATTR);
-        const dirForThisCol = customSortCol === colKey ? customSortDir : null;
-        const sortKey = String(dirForThisCol);
-        if (th.dataset.aaSortDir === sortKey) return;
-        th.dataset.aaSortDir = sortKey;
-
-        const btn = th.querySelector('button');
-        if (!btn) return;
-        const oldSvg = btn.querySelector('svg');
-        if (oldSvg) {
-            const tpl = document.createElement('template');
-            tpl.innerHTML = createSortIconSvg(dirForThisCol);
-            oldSvg.replaceWith(tpl.content.firstElementChild);
-        }
-    }
-
-    function updateAllCustomSortButtons(table) {
-        const { metricRow } = getHeaderRows(table);
-        if (!metricRow) return;
-        metricRow.querySelectorAll(`th[${CUSTOM_COL_ATTR}]`).forEach((th) => updateHeaderSortButton(th));
-    }
-
-    function createSortableCustomTh(table, colAttrVal, label, title, minWidth = '135px', subLabel = '') {
-        const th = document.createElement('th');
-        th.setAttribute(CUSTOM_COL_ATTR, colAttrVal);
-        const dirForThisCol = customSortCol === colAttrVal ? customSortDir : null;
-        th.dataset.aaSortDir = String(dirForThisCol);
-        th.className = 'text-left align-middle font-medium [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] text-black h-9 p-0 bg-brand-blue-light';
-        th.setAttribute('colspan', '1');
-        th.style.cssText = `position: sticky; top: 36px; z-index: 20; min-width: ${minWidth}; max-width: 9.0072e+15px;`;
-        const subHtml = subLabel ? `<span class="text-[10px] text-muted-foreground font-normal">${subLabel}</span>` : '';
-        th.innerHTML = `
-            <button type="button" title="${title}" class="inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full">
-                <span class="flex flex-col gap-0.5 min-w-0 text-[11px] leading-tight">
-                    <span style="text-wrap:balance">${label}</span>${subHtml}
-                </span>
-                ${createSortIconSvg(dirForThisCol)}
-            </button>
-        `;
-        th.querySelector('button').addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            cycleCustomSort(table, colAttrVal);
-        });
-        return th;
-    }
-
-    function upsertSyntheticCell(tr, colAttrVal, insertBeforeEl, isChild, isExpParent, textValue, numericValue, minWidth = '135px') {
-        let td = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${colAttrVal}"]`);
-        if (!td) {
-            td = document.createElement('td');
-            td.setAttribute(CUSTOM_COL_ATTR, colAttrVal);
-            td.style.cssText = `position: relative; z-index: 0; min-width: ${minWidth}; max-width: 9.0072e+15px;`;
-            tr.insertBefore(td, insertBeforeEl);
-        } else if (td !== insertBeforeEl && td.nextElementSibling !== insertBeforeEl) {
-            tr.insertBefore(td, insertBeforeEl);
-        }
-
-        const baseClass = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
-        const desiredClass = isChild ? baseClass : `${baseClass} border-t`;
-        if (td.className !== desiredClass) td.className = desiredClass;
-
-        if (!isChild && isExpParent) {
-            if (td.innerHTML !== '') td.innerHTML = '';
-            td.removeAttribute('data-aa-score');
-        } else {
-            if (td.textContent !== textValue) {
-                td.innerHTML = `<div class="text-center">${textValue}</div>`;
-            }
-            if (numericValue !== null && Number.isFinite(numericValue)) {
-                td.setAttribute('data-aa-score', String(numericValue));
-            } else {
-                td.removeAttribute('data-aa-score');
-            }
-        }
-        return td;
-    }
-
-    function upsertMetricThBefore(table, metricRow, attrVal, beforeEl, labelText, tooltipText, minWidth = '135px', subLabel = '') {
-        let th = metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${attrVal}"]`);
-        if (!th) {
-            th = createSortableCustomTh(table, attrVal, labelText, tooltipText, minWidth, subLabel);
-            metricRow.insertBefore(th, beforeEl);
-        } else {
-            updateHeaderSortButton(th);
-            if (th !== beforeEl && th.nextElementSibling !== beforeEl) {
-                metricRow.insertBefore(th, beforeEl);
-            }
-        }
-        return th;
-    }
-
-    function upsertMetricThAfter(table, metricRow, attrVal, afterEl, labelText, tooltipText, minWidth = '115px', subLabel = '') {
-        let th = metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${attrVal}"]`);
-        const nextRef = afterEl ? afterEl.nextElementSibling : null;
-        if (!th) {
-            th = createSortableCustomTh(table, attrVal, labelText, tooltipText, minWidth, subLabel);
-            metricRow.insertBefore(th, nextRef);
-        } else {
-            updateHeaderSortButton(th);
-            if (afterEl && afterEl.nextElementSibling !== th) {
-                metricRow.insertBefore(th, nextRef);
-            }
-        }
-        return th;
-    }
-
-    function upsertSyntheticCellAfter(tr, colAttrVal, afterEl, isChild, isExpParent, textValue, numericValue, minWidth = '115px') {
-        const td = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${colAttrVal}"]`);
-        const insertBeforeEl =
-            td && afterEl && afterEl.nextElementSibling === td
-                ? td.nextElementSibling
-                : afterEl
-                  ? afterEl.nextElementSibling
-                  : null;
-        return upsertSyntheticCell(tr, colAttrVal, insertBeforeEl, isChild, isExpParent, textValue, numericValue, minWidth);
-    }
-
-    function updateSuperThColspan(superTh, alreadyInjected, addedColCount) {
-        if (!superTh) return;
-        const currentColspan = parseInt(superTh.getAttribute('colspan') || '1', 10);
-        if (!alreadyInjected) {
-            superTh.dataset.aaOrigColspan = String(currentColspan);
-            superTh.setAttribute('colspan', String(currentColspan + addedColCount));
-        } else if (superTh.dataset.aaOrigColspan) {
-            const prevAdded = parseInt(superTh.dataset.aaAddedCols || String(addedColCount), 10);
-            const expected = parseInt(superTh.dataset.aaOrigColspan, 10) + prevAdded;
-            if (currentColspan !== expected) {
-                superTh.dataset.aaOrigColspan = String(currentColspan);
-                superTh.setAttribute('colspan', String(currentColspan + addedColCount));
-            } else if (prevAdded !== addedColCount) {
-                const orig = parseInt(superTh.dataset.aaOrigColspan, 10);
-                superTh.setAttribute('colspan', String(orig + addedColCount));
-            }
-        }
-        superTh.dataset.aaAddedCols = String(addedColCount);
-    }
-
-    function injectOrUpdateSpeedColumns(table) {
-        if (!table) return;
-        ensureHelperStyles();
-        runWithoutObserving(() => {
-            const { superRow, metricRow } = getHeaderRows(table);
-            const tbody = table.querySelector('tbody');
-            if (!superRow || !metricRow || !tbody) return;
-
-            const nativeHeaders = getNativeMetricHeaders(table);
-            const nativeAvgTh = nativeHeaders.find((th) => {
-                const t = cleanText(th.textContent);
-                return t.startsWith('Average') && t.toLowerCase().includes('tok/s');
-            });
-            const speedSuperTh = findSuperThByPrefix(superRow, 'Speed');
-
-            // Collapsed Speed: keep default (only Time per Task); reveal Average tok/min & Total Token Output when Speed is expanded
-            if (!nativeAvgTh) {
-                if (speedSuperTh && speedSuperTh.dataset.aaOrigColspan) {
-                    speedSuperTh.setAttribute('colspan', speedSuperTh.dataset.aaOrigColspan);
-                    delete speedSuperTh.dataset.aaOrigColspan;
-                    delete speedSuperTh.dataset.aaAddedCols;
-                }
-                removeCustomColsByTypes(table, [CUSTOM_COL_AVG_TOK_MIN, CUSTOM_COL_TOTAL_TOK_OUT]);
-                return;
-            }
-
-            const alreadyInjected = Boolean(metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`));
-            updateSuperThColspan(speedSuperTh, alreadyInjected, 2);
-
-            const avgTokMinTh = upsertMetricThAfter(
-                table,
-                metricRow,
-                CUSTOM_COL_AVG_TOK_MIN,
-                nativeAvgTh,
-                'Average',
-                'Average output speed (tokens/minute = tok/s × 60)',
-                '115px',
-                'tok/min'
-            );
-            upsertMetricThAfter(
-                table,
-                metricRow,
-                CUSTOM_COL_TOTAL_TOK_OUT,
-                avgTokMinTh,
-                'Total Token Output',
-                'Total output tokens (Time per Task × Average tok/s × 60)',
-                '135px',
-                'tokens'
-            );
-
-            const { timeCurIdx, avgTokSIdx } = findMetricIndicesInDom(table);
-            let currentParentName = '';
-            for (const tr of getRealBodyRows(tbody)) {
-                const info = getRowModelAndVariant(tr, currentParentName);
-                if (!info.isChild) currentParentName = info.modelName;
-                const expParent = !info.isChild && isExpandedParentRow(tr);
-
-                const nativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-                const timeTd = timeCurIdx !== -1 ? nativeTds[timeCurIdx] : null;
-                const avgTd = avgTokSIdx !== -1 ? nativeTds[avgTokSIdx] : null;
-                if (!avgTd) continue;
-
-                const cached = scoreCache.get(`${info.modelName}|||${info.variantName}`);
-                const liveTimeVal = timeTd ? parseMinutesValue(timeTd.textContent) : null;
-                const effectiveTime = liveTimeVal !== null ? liveTimeVal : cached ? cached.time : null;
-                if (cached && liveTimeVal !== null) cached.time = liveTimeVal;
-
-                const liveAvgVal = parseNumberValue(avgTd.textContent);
-                const effectiveAvg =
-                    liveAvgVal !== null
-                        ? liveAvgVal
-                        : cached && cached.avgTokS !== undefined
-                          ? cached.avgTokS
-                          : null;
-                if (cached && liveAvgVal !== null) cached.avgTokS = liveAvgVal;
-
-                const avgTokMinVal = computeAvgTokMin(effectiveAvg);
-                const avgTokMinTd = upsertSyntheticCellAfter(
-                    tr,
-                    CUSTOM_COL_AVG_TOK_MIN,
-                    avgTd,
-                    info.isChild,
-                    expParent,
-                    formatWholeNumber(avgTokMinVal),
-                    avgTokMinVal,
-                    '115px'
-                );
-
-                const totalTokOutVal = computeTotalTokOut(effectiveTime, effectiveAvg);
-                upsertSyntheticCellAfter(
-                    tr,
-                    CUSTOM_COL_TOTAL_TOK_OUT,
-                    avgTokMinTd,
-                    info.isChild,
-                    expParent,
-                    formatWholeNumber(totalTokOutVal),
-                    totalTokOutVal,
-                    '135px'
-                );
-            }
-        });
-    }
-
-    function injectOrUpdateCodingAgentColumn(table) {
-        if (!table) return;
-        if (!showCodingAgentIndex) {
-            removeCodingAgentColumn(table);
-            return;
-        }
-
-        ensureHelperStyles();
-        if (document.body) document.body.classList.add('aa-helper-cai-on');
-
-        runWithoutObserving(() => {
-            const { superRow, metricRow } = getHeaderRows(table);
-            const tbody = table.querySelector('tbody');
-            if (!superRow || !metricRow || !tbody) return;
-
-            const nativeHeaders = getNativeMetricHeaders(table);
-            const modelTh = nativeHeaders[0];
-            const intelColTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('Artificial Analysis Intelligence Index'));
-            if (!modelTh || !intelColTh) return;
-
-            const nativeFcTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('FrontierCode-AA 2.0'));
-            const nativeTbTh = nativeHeaders.find((th) => cleanText(th.textContent).startsWith('Terminal-Bench 4.0'));
-            const hasNativePair = Boolean(nativeFcTh && nativeTbTh);
-            // Expanded adds Coding Agent Index + SWE-Atlas-QnA-AA + 2 ratio cols (4); Collapsed also adds synthetic FC & TB (6)
-            const addedColCount = hasNativePair ? 4 : 6;
-
-            // 1. Update Intelligence super-header colspan to cover custom cols placed to the left of Intelligence Index
-            const superIntelTh = getIntelSuperTh(superRow);
-            if (superIntelTh) {
-                const currentColspan = parseInt(superIntelTh.getAttribute('colspan') || '1', 10);
-                const hasCustomTh = Boolean(metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_VALUE}"]`));
-                if (!hasCustomTh) {
-                    superIntelTh.dataset.aaOrigColspan = String(currentColspan);
-                    superIntelTh.setAttribute('colspan', String(currentColspan + addedColCount));
-                } else if (superIntelTh.dataset.aaOrigColspan) {
-                    const prevAdded = parseInt(superIntelTh.dataset.aaAddedCols || String(addedColCount), 10);
-                    const expected = parseInt(superIntelTh.dataset.aaOrigColspan, 10) + prevAdded;
-                    if (currentColspan !== expected) {
-                        superIntelTh.dataset.aaOrigColspan = String(currentColspan);
-                        superIntelTh.setAttribute('colspan', String(currentColspan + addedColCount));
-                    } else if (prevAdded !== addedColCount) {
-                        const orig = parseInt(superIntelTh.dataset.aaOrigColspan, 10);
-                        superIntelTh.setAttribute('colspan', String(orig + addedColCount));
-                    }
-                }
-                superIntelTh.dataset.aaAddedCols = String(addedColCount);
-            }
-
-            // 2. Ensure ratio columns exist immediately to the left of Artificial Analysis Intelligence Index
-            const costTimeTh = upsertMetricThBefore(
-                table,
-                metricRow,
-                CUSTOM_COL_COST_TIME,
-                intelColTh,
-                'Cost per Task / Time per Task',
-                'Cost per Task (USD) divided by Time per Task (Minutes)',
-                '145px'
-            );
-            const caiCostTh = upsertMetricThBefore(
-                table,
-                metricRow,
-                CUSTOM_COL_CAI_COST,
-                costTimeTh,
-                'Coding Agent Index / Cost per Task',
-                'Coding Agent Index divided by Cost per Task (USD)',
-                '155px'
-            );
-
-            // 3. Ensure Coding Agent Index, FC, TB, and SWE-Atlas-QnA-AA columns sit right before the ratio columns
-            // Final order: Model -> Coding Agent Index -> FC -> TB -> SWE-Atlas-QnA-AA -> CAI/Cost -> Cost/Time -> Intelligence Index
-            const sweAtlasTh = upsertMetricThBefore(
-                table,
-                metricRow,
-                CUSTOM_COL_SWE_ATLAS,
-                caiCostTh,
-                'SWE-Atlas-QnA-AA',
-                'SWE-Atlas-QnA-AA from Coding Agents leaderboard (highest score across tested agents)',
-                '145px'
-            );
-
-            let customTh = metricRow.querySelector(`th[${CUSTOM_COL_ATTR}="${CUSTOM_COL_VALUE}"]`);
-            if (!customTh) {
-                customTh = createSortableCustomTh(
-                    table,
-                    CUSTOM_COL_VALUE,
-                    'Coding Agent Index',
-                    '60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0',
-                    '145px'
-                );
-                metricRow.insertBefore(customTh, sweAtlasTh);
-            } else {
-                updateHeaderSortButton(customTh);
-            }
-
-            const intelHeaderPos = nativeHeaders.indexOf(intelColTh);
-            const intelUnmovedIdx = nativeHeaders
-                .slice(0, intelHeaderPos)
-                .filter((th) => !th.hasAttribute(MOVED_COL_ATTR)).length;
-            let origFcIdx = -1;
-            let origTbIdx = -1;
-
-            if (hasNativePair) {
-                // Remove synthetic FC/TB columns if switching from collapsed -> expanded
-                table.querySelectorAll(`[${CUSTOM_COL_ATTR}="${CUSTOM_COL_FC}"], [${CUSTOM_COL_ATTR}="${CUSTOM_COL_TB}"]`).forEach((el) => el.remove());
-
-                let fcDelta;
-                let tbDelta;
-                if (!nativeFcTh.hasAttribute(MOVED_COL_ATTR)) {
-                    fcDelta = nativeHeaders.indexOf(nativeFcTh) - intelUnmovedIdx;
-                    tbDelta = nativeHeaders.indexOf(nativeTbTh) - intelUnmovedIdx;
-                    metricRow.dataset.aaFcDelta = String(fcDelta);
-                    metricRow.dataset.aaTbDelta = String(tbDelta);
-
-                    nativeFcTh.setAttribute(MOVED_COL_ATTR, CUSTOM_COL_FC);
-                    nativeTbTh.setAttribute(MOVED_COL_ATTR, CUSTOM_COL_TB);
-                } else {
-                    fcDelta = parseInt(metricRow.dataset.aaFcDelta || '0', 10);
-                    tbDelta = parseInt(metricRow.dataset.aaTbDelta || '0', 10);
-                }
-                origFcIdx = intelUnmovedIdx + fcDelta;
-                origTbIdx = intelUnmovedIdx + tbDelta;
-                nativeFcTh.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origFcIdx));
-                nativeTbTh.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origTbIdx));
-
-                if (nativeTbTh.nextElementSibling !== sweAtlasTh) metricRow.insertBefore(nativeTbTh, sweAtlasTh);
-                if (nativeFcTh.nextElementSibling !== nativeTbTh) metricRow.insertBefore(nativeFcTh, nativeTbTh);
-                if (customTh.nextElementSibling !== nativeFcTh) metricRow.insertBefore(customTh, nativeFcTh);
-            } else {
-                // Collapsed mode: inject synthetic FC & TB headers right after customTh (before sweAtlasTh)
-                delete metricRow.dataset.aaFcDelta;
-                delete metricRow.dataset.aaTbDelta;
-
-                const synTbTh = upsertMetricThBefore(
-                    table,
-                    metricRow,
-                    CUSTOM_COL_TB,
-                    sweAtlasTh,
-                    'Terminal-Bench 4.0',
-                    'Agentic coding & terminal use'
-                );
-                const synFcTh = upsertMetricThBefore(
-                    table,
-                    metricRow,
-                    CUSTOM_COL_FC,
-                    synTbTh,
-                    'FrontierCode-AA 2.0',
-                    'Agentic software engineering in open-source repositories'
-                );
-                if (customTh.nextElementSibling !== synFcTh) metricRow.insertBefore(customTh, synFcTh);
-            }
-
-            // 4. Sync body rows
-            const { costCurIdx, timeCurIdx } = findMetricIndicesInDom(table);
-            let currentParentName = '';
-            const rows = getRealBodyRows(tbody);
-            for (const tr of rows) {
-                const info = getRowModelAndVariant(tr, currentParentName);
-                if (!info.isChild) currentParentName = info.modelName;
-                const expParent = !info.isChild && isExpandedParentRow(tr);
-
-                const nativeTds = Array.from(tr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-                const firstTd = nativeTds[0];
-                let intelTd = tr.querySelector(`td[${INTEL_ANCHOR_ATTR}="1"]`);
-                if (!intelTd) {
-                    intelTd = nativeTds[intelUnmovedIdx];
-                    if (intelTd) intelTd.setAttribute(INTEL_ANCHOR_ATTR, '1');
-                }
-                if (!firstTd || !intelTd) continue;
-
-                const cached = scoreCache.get(`${info.modelName}|||${info.variantName}`);
-                const liveCostVal =
-                    costCurIdx !== -1 && nativeTds[costCurIdx]
-                        ? parseCurrencyValue(nativeTds[costCurIdx].textContent)
-                        : null;
-                const effectiveCost = liveCostVal !== null ? liveCostVal : cached ? cached.cost : null;
-                if (cached && liveCostVal !== null) cached.cost = liveCostVal;
-
-                const liveTimeVal =
-                    timeCurIdx !== -1 && nativeTds[timeCurIdx]
-                        ? parseMinutesValue(nativeTds[timeCurIdx].textContent)
-                        : null;
-                const effectiveTime = liveTimeVal !== null ? liveTimeVal : cached ? cached.time : null;
-                if (cached && liveTimeVal !== null) cached.time = liveTimeVal;
-
-                // Upsert ratio cells immediately to the left of intelTd: caiCostTd -> costTimeTd -> intelTd
-                const costPerTimeVal = computeCostPerTime(effectiveCost, effectiveTime);
-                const costTimeTd = upsertSyntheticCell(
-                    tr,
-                    CUSTOM_COL_COST_TIME,
-                    intelTd,
-                    info.isChild,
-                    expParent,
-                    formatCostPerTimeScore(costPerTimeVal),
-                    costPerTimeVal,
-                    '145px'
-                );
-
-                const ratioVal = cached ? computeCaiPerCost(cached.fc, cached.tb, effectiveCost) : null;
-                const caiCostTd = upsertSyntheticCell(
-                    tr,
-                    CUSTOM_COL_CAI_COST,
-                    costTimeTd,
-                    info.isChild,
-                    expParent,
-                    formatRatioScore(ratioVal),
-                    ratioVal,
-                    '155px'
-                );
-
-                // Upsert SWE-Atlas-QnA-AA cell immediately before caiCostTd (to the right of Terminal-Bench)
-                const sweEntry = !expParent ? lookupSweAtlasEntry(info.modelName, info.variantName) : null;
-                const sweVal = sweEntry ? sweEntry.score : null;
-                const sweAtlasTd = upsertSyntheticCell(
-                    tr,
-                    CUSTOM_COL_SWE_ATLAS,
-                    caiCostTd,
-                    info.isChild,
-                    expParent,
-                    formatPercentScore(sweVal),
-                    sweVal,
-                    '145px'
-                );
-                if (sweEntry) sweAtlasTd.title = formatSweAtlasTooltip(sweEntry);
-                else sweAtlasTd.removeAttribute('title');
-
-                // Upsert Coding Agent Index cell before sweAtlasTd
-                let customTd = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_VALUE}"]`);
-                if (!customTd) {
-                    customTd = document.createElement('td');
-                    customTd.setAttribute(CUSTOM_COL_ATTR, CUSTOM_COL_VALUE);
-                    customTd.style.cssText = 'position: relative; z-index: 0; min-width: 145px; max-width: 9.0072e+15px;';
-                    tr.insertBefore(customTd, sweAtlasTd);
-                }
-
-                const baseClass = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
-                const desiredClass = info.isChild ? baseClass : `${baseClass} border-t`;
-                if (customTd.className !== desiredClass) customTd.className = desiredClass;
-
-                if (expParent) {
-                    if (customTd.innerHTML !== '') customTd.innerHTML = '';
-                    customTd.removeAttribute('data-aa-score');
-                } else {
-                    const score = cached ? computeCodingAgentIndex(cached.fc, cached.tb) : null;
-                    const formatted = formatIndexScore(score);
-                    if (customTd.textContent !== formatted) {
-                        customTd.innerHTML = `<div class="text-center font-medium">${formatted}</div>`;
-                    }
-                    if (score !== null) customTd.setAttribute('data-aa-score', String(score));
-                    else customTd.removeAttribute('data-aa-score');
-                }
-
-                // Place FrontierCode-AA 2.0 & Terminal-Bench 4.0 right after customTd (before sweAtlasTd)
-                if (hasNativePair) {
-                    let fcTd = tr.querySelector(`td[${MOVED_COL_ATTR}="${CUSTOM_COL_FC}"]`);
-                    let tbTd = tr.querySelector(`td[${MOVED_COL_ATTR}="${CUSTOM_COL_TB}"]`);
-                    if (!fcTd && origFcIdx >= 0 && nativeTds[origFcIdx]) {
-                        fcTd = nativeTds[origFcIdx];
-                        fcTd.setAttribute(MOVED_COL_ATTR, CUSTOM_COL_FC);
-                    }
-                    if (fcTd) fcTd.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origFcIdx));
-                    if (!tbTd && origTbIdx >= 0 && nativeTds[origTbIdx]) {
-                        tbTd = nativeTds[origTbIdx];
-                        tbTd.setAttribute(MOVED_COL_ATTR, CUSTOM_COL_TB);
-                    }
-                    if (tbTd) tbTd.setAttribute(ORIG_NATIVE_IDX_ATTR, String(origTbIdx));
-                    if (tbTd && tbTd.nextElementSibling !== sweAtlasTd) tr.insertBefore(tbTd, sweAtlasTd);
-                    if (fcTd && fcTd.nextElementSibling !== (tbTd || sweAtlasTd)) tr.insertBefore(fcTd, tbTd || sweAtlasTd);
-                    if (customTd.nextElementSibling !== (fcTd || tbTd || sweAtlasTd)) tr.insertBefore(customTd, fcTd || tbTd || sweAtlasTd);
-                } else {
-                    const fcVal = cached ? cached.fc : null;
-                    const tbVal = cached ? cached.tb : null;
-                    const fcText = formatPercentScore(fcVal);
-                    const tbText = formatPercentScore(tbVal);
-                    const synTbTd = upsertSyntheticCell(tr, CUSTOM_COL_TB, sweAtlasTd, info.isChild, expParent, tbText, tbVal);
-                    const synFcTd = upsertSyntheticCell(tr, CUSTOM_COL_FC, synTbTd, info.isChild, expParent, fcText, fcVal);
-                    if (customTd.nextElementSibling !== synFcTd) tr.insertBefore(customTd, synFcTd);
-                }
-            }
-        });
-    }
-
-    function getRowScore(tr, colKey) {
-        const td = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${colKey}"]`);
-        if (!td) return null;
-        const val = td.getAttribute('data-aa-score');
-        if (val === null || val === '') return null;
-        const num = parseFloat(val);
-        return Number.isFinite(num) ? num : null;
-    }
-
-    function buildRowGroups(tbody) {
-        const rows = getRealBodyRows(tbody);
-        const groups = [];
-        let currentGroup = null;
-
-        for (const tr of rows) {
-            if (!isChildRow(tr)) {
-                const prev = tr.previousElementSibling;
-                const subTr = prev && prev.hasAttribute(SUB_ROW_ATTR) ? prev : null;
-                currentGroup = {
-                    parentTr: tr,
-                    subTr,
-                    childTrs: [],
-                    origIdx: parseInt(tr.getAttribute(ORIG_INDEX_ATTR) || '0', 10),
-                };
-                groups.push(currentGroup);
-            } else if (currentGroup) {
-                currentGroup.childTrs.push(tr);
-            }
-        }
-        return groups;
-    }
-
-    function stampOriginalOrder(table) {
-        const tbody = table && table.querySelector('tbody');
-        if (!tbody) return;
-        getRealBodyRows(tbody).forEach((tr, idx) => {
-            tr.setAttribute(ORIG_INDEX_ATTR, String(idx));
-        });
-    }
-
-    function restoreOriginalDomOrder(table) {
-        const tbody = table && table.querySelector('tbody');
-        if (!tbody) return;
-
-        // Group children under their current parent first, then sort groups by parent's origIdx
-        // and children by their own origIdx so un-stamped child rows never drift to the bottom.
-        const groups = buildRowGroups(tbody);
-        groups.sort((a, b) => a.origIdx - b.origIdx);
-        groups.forEach((g) => {
-            g.childTrs.sort((a, b) => {
-                const ai = parseInt(a.getAttribute(ORIG_INDEX_ATTR) || '0', 10);
-                const bi = parseInt(b.getAttribute(ORIG_INDEX_ATTR) || '0', 10);
-                return ai - bi;
-            });
-        });
-
-        runWithoutObserving(() => {
-            const frag = document.createDocumentFragment();
-            groups.forEach((g) => {
-                if (g.subTr) frag.appendChild(g.subTr);
-                g.parentTr.classList.remove('animate-in', 'fade-in-0');
-                frag.appendChild(g.parentTr);
-                if (g.childTrs.length > 0) {
-                    g.childTrs.forEach((c) => {
-                        c.classList.remove('animate-in', 'fade-in-0');
-                        frag.appendChild(c);
-                    });
-                } else if (IS_EXPORTED_SNAPSHOT && snapshotRowChildrenMap.has(g.parentTr)) {
-                    snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
-                }
-            });
-            tbody.appendChild(frag);
-        });
-    }
-
-    function cycleCustomSort(table, colKey) {
-        if (IS_EXPORTED_SNAPSHOT && (nativeSortOrigColIdx !== null || nativeSortDir !== null)) {
-            nativeSortOrigColIdx = null;
-            nativeSortDir = null;
-            updateAllNativeSortButtons(table);
-        }
-
-        if (customSortCol !== colKey) {
-            if (customSortCol === null) {
-                stampOriginalOrder(table);
-            }
-            customSortCol = colKey;
-            customSortDir = 'desc';
-        } else if (customSortDir === 'desc') {
-            customSortDir = 'asc';
-        } else {
-            customSortCol = null;
-            customSortDir = null;
-        }
-
-        applyCustomSort(table);
-        updateAllCustomSortButtons(table);
-    }
-
-    function applyCustomSort(table) {
-        if (!table) return;
-        if (!customSortCol || !customSortDir) {
-            if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
-                applyNativeSort(table);
-            } else {
-                restoreOriginalDomOrder(table);
-            }
-            return;
-        }
-        const tbody = table.querySelector('tbody');
-        if (!tbody) return;
-
-        const groups = buildRowGroups(tbody);
-        const colKey = customSortCol;
-
-        const cmp = (aVal, bVal) => {
-            if (aVal === null && bVal === null) return 0;
-            if (aVal === null) return 1; // "--" always at bottom
-            if (bVal === null) return -1;
-            return customSortDir === 'desc' ? bVal - aVal : aVal - bVal;
-        };
-
-        groups.forEach((g) => {
-            if (g.childTrs.length > 0) {
-                g.childTrs.sort((a, b) => cmp(getRowScore(a, colKey), getRowScore(b, colKey)));
-                const numericScores = g.childTrs.map((c) => getRowScore(c, colKey)).filter((v) => v !== null);
-                if (numericScores.length > 0) {
-                    g.sortScore = customSortDir === 'desc' ? Math.max(...numericScores) : Math.min(...numericScores);
-                } else {
-                    g.sortScore = null;
-                }
-            } else {
-                g.sortScore = getRowScore(g.subTr || g.parentTr, colKey);
-            }
-        });
-
-        groups.sort((a, b) => {
-            const diff = cmp(a.sortScore, b.sortScore);
-            return diff !== 0 ? diff : a.origIdx - b.origIdx;
-        });
-
-        runWithoutObserving(() => {
-            const frag = document.createDocumentFragment();
-            for (const g of groups) {
-                if (g.subTr) frag.appendChild(g.subTr);
-                g.parentTr.classList.remove('animate-in', 'fade-in-0');
-                frag.appendChild(g.parentTr);
-                if (g.childTrs.length > 0) {
-                    for (const c of g.childTrs) {
-                        c.classList.remove('animate-in', 'fade-in-0');
-                        frag.appendChild(c);
-                    }
-                } else if (IS_EXPORTED_SNAPSHOT && snapshotRowChildrenMap.has(g.parentTr)) {
-                    snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
-                }
-            }
-            tbody.appendChild(frag);
-        });
-    }
-
-    // -------------------------------------------------------------------------
-    // Expand / Collapse All
-    // -------------------------------------------------------------------------
-
-    function getExpandButtons(table) {
-        if (!table) return [];
-        return Array.from(table.querySelectorAll(`tbody tr:not([${SUB_ROW_ATTR}]) td:first-child button[aria-expanded]`));
-    }
-
-    function getExpandState(table) {
-        const btns = getExpandButtons(table);
-        const collapsed = btns.filter((b) => b.getAttribute('aria-expanded') === 'false');
-        const expanded = btns.filter((b) => b.getAttribute('aria-expanded') === 'true');
-        return { total: btns.length, collapsed, expanded };
-    }
-
-    async function toggleExpandAll(forceExpand = null) {
-        const table = getTable();
-        if (!table) return;
-        removeAllSubstituteRows(table);
-        const state = getExpandState(table);
-        const shouldExpand = forceExpand !== null ? forceExpand : state.collapsed.length > 0;
-        const targets = shouldExpand ? state.collapsed : state.expanded;
-        if (targets.length === 0) return;
-
-        if (customSortDir !== null || (IS_EXPORTED_SNAPSHOT && nativeSortDir !== null)) {
-            restoreOriginalDomOrder(table);
-        }
-
-        const prevBusy = isBusy;
-        isBusy = true;
-        isSyncing = true;
-        try {
-            if (IS_EXPORTED_SNAPSHOT) {
-                removeCodingAgentColumn(table);
-                targets.forEach((btn) => {
-                    const tr = btn.closest('tr');
-                    if (tr) setSnapshotRowExpanded(table, tr, shouldExpand, true);
-                });
-                stampOriginalOrder(table);
-            } else {
-                const CHUNK = 30;
-                const targetExpandedAttr = shouldExpand ? 'true' : 'false';
-                for (let i = 0; i < targets.length; i += CHUNK) {
-                    const slice = targets.slice(i, i + CHUNK);
-                    slice.forEach((btn) => btn.click());
-                    updateFloatingUI(`Processing ${Math.min(i + CHUNK, targets.length)}/${targets.length}...`);
-                    await waitForCondition(
-                        () => slice.every((btn) => btn.getAttribute('aria-expanded') === targetExpandedAttr),
-                        3000,
-                        25
-                    );
-                    await waitFrames(1);
-                }
-                // Refresh original order indices while DOM is in exact React order
-                stampOriginalOrder(table);
-            }
-        } finally {
-            if (tableObserver) tableObserver.takeRecords();
-            isSyncing = false;
-            isBusy = prevBusy;
-        }
-
-        if (!prevBusy) {
-            await fullSync();
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Custom Filter Engine (Creator, Variant, Manual Name List)
-    // -------------------------------------------------------------------------
-
-    function scanTableFilterMetadata(table) {
-        const tbody = table && table.querySelector('tbody');
-        if (!tbody) return;
-
-        let currentParentName = '';
-        for (const tr of getRealBodyRows(tbody)) {
-            if (!isChildRow(tr)) {
-                const creator = getRowCreator(tr);
-                if (creator) discoveredCreators.add(creator);
-                const info = getRowModelAndVariant(tr);
-                currentParentName = info.modelName;
-                if (info.modelName) discoveredModels.add(info.modelName);
-
-                const hasButton = Boolean(getExpandButton(tr));
-                const isStandalone = !hasButton && (!info.variantName || info.variantName === '__standalone__');
-                if (isStandalone || info.variantName !== '__default__') {
-                    const cats = getVariantCategories(info.variantName, isStandalone);
-                    cats.forEach((c) => discoveredVariants.add(c));
-                }
-            } else {
-                const info = getRowModelAndVariant(tr, currentParentName);
-                const cats = getVariantCategories(info.variantName, false);
-                cats.forEach((c) => discoveredVariants.add(c));
-            }
-        }
-    }
-
-    function getSortedCreators() {
-        return Array.from(discoveredCreators).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    }
-
-    function getSortedVariants() {
-        const extras = Array.from(discoveredVariants)
-            .filter((v) => !BASE_VARIANT_ORDER.includes(v))
-            .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-        return [...BASE_VARIANT_ORDER.filter((v) => discoveredVariants.has(v)), ...extras];
-    }
-
-    function getSortedModels() {
-        return Array.from(discoveredModels).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    }
-
-    function isCreatorSelected(creator) {
-        if (filterState.creators.mode === 'all') return true;
-        return filterState.creators.selected.includes(creator);
-    }
-
-    function isVariantCategorySelected(cat) {
-        if (filterState.variants.mode === 'all') return true;
-        return filterState.variants.selected.includes(cat);
-    }
-
-    function matchesModelNeedle(modelName, needleRaw, knownLowerSet) {
-        const needle = (needleRaw || '').trim().toLowerCase();
-        if (!needle) return false;
-        const modelLower = (modelName || '').toLowerCase();
-        if (knownLowerSet.has(needle)) {
-            return modelLower === needle;
-        }
-        return modelLower.includes(needle);
-    }
-
-    function matchesManualNameList(modelName, knownLowerSet) {
-        const enabledNames = filterState.manual.items.filter((it) => it.enabled).map((it) => it.name);
-        if (enabledNames.length === 0) return null; // inactive
-
-        for (const needle of enabledNames) {
-            if (matchesModelNeedle(modelName, needle, knownLowerSet)) return true;
-        }
-        return false;
-    }
-
-    function matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet) {
-        const rules = filterState.specialCases.filter((it) => it.enabled);
-        if (rules.length === 0) return false;
-
-        const varLower =
-            variantName && variantName !== '__default__' && variantName !== '__standalone__'
-                ? cleanText(variantName).toLowerCase()
-                : '';
-
-        for (const rule of rules) {
-            if (!matchesModelNeedle(modelName, rule.model, knownLowerSet)) continue;
-            const ruleVar = (rule.variant || '__any__').trim();
-            if (!ruleVar || ruleVar === '__any__') return true;
-            const ruleVarLower = ruleVar.toLowerCase();
-            if (variantCats.some((c) => c.toLowerCase() === ruleVarLower)) return true;
-            if (varLower && varLower.includes(ruleVarLower)) return true;
-        }
-        return false;
-    }
-
-    function evaluateRowFilter(creator, variantCats, modelName, knownLowerSet, variantName = '') {
-        // Special Cases always override Creator, Variant, Manual, and AND/OR rules
-        if (matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet)) {
-            return true;
-        }
-
-        const creatorActive = filterState.creators.mode === 'custom';
-        const variantActive = filterState.variants.mode === 'custom';
-        const manualHit = matchesManualNameList(modelName, knownLowerSet);
-        const manualActive = manualHit !== null;
-
-        if (!creatorActive && !variantActive && !manualActive) return true;
-
-        const creatorPass = isCreatorSelected(creator);
-        const variantPass = variantCats.some((c) => isVariantCategorySelected(c));
-        const manualPass = manualActive ? (filterState.manual.includeMode === 'include' ? manualHit : !manualHit) : true;
-
-        if (filterState.manual.combinator === 'and') {
-            return (!creatorActive || creatorPass) && (!variantActive || variantPass) && (!manualActive || manualPass);
-        }
-
-        // OR mode: match if ANY active filter group matches
-        return (
-            (creatorActive && creatorPass) ||
-            (variantActive && variantPass) ||
-            (manualActive && manualPass)
-        );
-    }
-
-    function hasActiveCustomFilters() {
-        if (filterState.creators.mode === 'custom') return true;
-        if (filterState.variants.mode === 'custom') return true;
-        if (filterState.manual.items.some((it) => it.enabled)) return true;
-        if (filterState.specialCases.some((it) => it.enabled)) return true;
-        return false;
-    }
-
-    function countActiveFilterSections() {
-        let count = 0;
-        if (filterState.creators.mode === 'custom') count++;
-        if (filterState.variants.mode === 'custom') count++;
-        if (filterState.manual.items.some((it) => it.enabled)) count++;
-        if (filterState.specialCases.some((it) => it.enabled)) count++;
-        return count;
-    }
-
-    // -------------------------------------------------------------------------
-    // Variant Snapshots & Collapsed-Parent Fallback Substitution
-    // -------------------------------------------------------------------------
-
-    function getNativeColNames(table) {
-        return getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
-    }
-
-    function harvestVariantSnapshotsFromVisibleDom(table) {
-        const tbody = table && table.querySelector('tbody');
-        if (!tbody) return;
-
-        const nativeColNames = getNativeColNames(table);
-        const colSig = nativeColNames.length;
-        const groups = buildRowGroups(tbody);
-
-        for (const g of groups) {
-            if (g.childTrs.length === 0) continue;
-            const parentInfo = getRowModelAndVariant(g.parentTr);
-            if (!parentInfo.modelName) continue;
-            if (IS_EXPORTED_SNAPSHOT && variantSnapshotCache.has(parentInfo.modelName)) continue;
-
-            const variants = [];
-            for (const c of g.childTrs) {
-                const cInfo = getRowModelAndVariant(c, parentInfo.modelName);
-                const nativeTds = Array.from(c.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-                const byColName = new Map();
-                for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
-                    byColName.set(nativeColNames[i], nativeTds[i].innerHTML);
-                }
-                variants.push({
-                    variantName: cInfo.variantName,
-                    cats: getVariantCategories(cInfo.variantName, false),
-                    byColName,
-                });
-            }
-            variantSnapshotCache.set(parentInfo.modelName, { colSig, variants, fromDom: true });
-        }
-    }
-
-    async function ensureVariantSnapshots(table) {
-        if (IS_EXPORTED_SNAPSHOT) return;
-        harvestFromReactTable(table, { populateSnapshots: true });
-        harvestVariantSnapshotsFromVisibleDom(table);
-        const colSig = getNativeMetricHeaders(table).length;
-        const tbody = table && table.querySelector('tbody');
-        if (!tbody) return;
-
-        // Only expand collapsed parent rows that do not yet have a snapshot for current colSig
-        const missingExpandBtns = [];
-        for (const tr of getRealBodyRows(tbody)) {
-            if (isChildRow(tr)) continue;
-            const btn = getExpandButton(tr);
-            if (!btn || btn.getAttribute('aria-expanded') !== 'false') continue;
-            const info = getRowModelAndVariant(tr);
-            const snap = variantSnapshotCache.get(info.modelName);
-            if (!snap || snap.colSig !== colSig) {
-                missingExpandBtns.push(btn);
-            }
-        }
-
-        if (missingExpandBtns.length === 0) return;
-
-        const prevOrderSorted = customSortCol !== null && customSortDir !== null;
-        if (prevOrderSorted) restoreOriginalDomOrder(table);
-
-        isSyncing = true;
-        try {
-            restoreMovedFrontGroups(table);
-            const CHUNK = 30;
-            for (let i = 0; i < missingExpandBtns.length; i += CHUNK) {
-                const slice = missingExpandBtns.slice(i, i + CHUNK);
-                slice.forEach((b) => b.click());
-                await waitForCondition(
-                    () =>
-                        slice.every((b) => {
-                            if (b.getAttribute('aria-expanded') !== 'true') return false;
-                            const tr = b.closest('tr');
-                            return Boolean(tr && tr.nextElementSibling && isChildRow(tr.nextElementSibling));
-                        }),
-                    4000,
-                    25
-                );
-                await waitFrames(1);
-            }
-
-            // Harvest scores & Speed tok/s while all children are visible!
-            harvestScoresFromVisibleDom(table);
-            if (showCodingAgentIndex && hasMissingCacheForVisibleRows(table) && findMetricIndicesInDom(table).fcIdx === -1) {
-                const { superRow } = getHeaderRows(table);
-                const intelSuperTh = getIntelSuperTh(superRow);
-                const intelBtn = intelSuperTh && intelSuperTh.querySelector('button');
-                if (intelBtn) {
-                    intelBtn.click();
-                    const ok = await waitForCondition(() => {
-                        const { fcIdx, tbIdx } = findMetricIndicesInDom(table);
-                        return fcIdx !== -1 && tbIdx !== -1;
-                    }, 15000, 50);
-                    if (ok) {
-                        await waitFrames(1);
-                        harvestScoresFromVisibleDom(table);
-                        intelBtn.click();
-                        await waitForCondition(() => findMetricIndicesInDom(table).fcIdx === -1, 15000, 50);
-                        await waitFrames(1);
-                    }
-                }
-            }
-
-            harvestVariantSnapshotsFromVisibleDom(table);
-
-            // Collapse those temporary rows back
-            for (let i = 0; i < missingExpandBtns.length; i += CHUNK) {
-                const slice = missingExpandBtns.slice(i, i + CHUNK);
-                slice.forEach((b) => b.click());
-                await waitForCondition(
-                    () => slice.every((b) => b.getAttribute('aria-expanded') === 'false'),
-                    4000,
-                    25
-                );
-                await waitFrames(1);
-            }
-        } finally {
-            if (tableObserver) tableObserver.takeRecords();
-            isSyncing = false;
-        }
-    }
-
-    function updateCustomTdContent(td, formattedText, numericVal, bold = false) {
-        if (!td) return;
-        if (td.textContent !== formattedText) {
-            td.innerHTML = bold
-                ? `<div class="text-center font-medium">${formattedText}</div>`
-                : `<div class="text-center">${formattedText}</div>`;
-        }
-        if (numericVal !== null && Number.isFinite(numericVal)) {
-            td.setAttribute('data-aa-score', String(numericVal));
-        } else {
-            td.removeAttribute('data-aa-score');
-        }
-    }
-
-    function updateRowCustomCellsForVariant(tr, modelName, variantName) {
-        const cached = scoreCache.get(`${modelName}|||${variantName}`);
-        const ratioVal = cached ? computeCaiPerCost(cached.fc, cached.tb, cached.cost) : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_CAI_COST}"]`),
-            formatRatioScore(ratioVal),
-            ratioVal
-        );
-
-        const costPerTimeVal = cached ? computeCostPerTime(cached.cost, cached.time) : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_COST_TIME}"]`),
-            formatCostPerTimeScore(costPerTimeVal),
-            costPerTimeVal
-        );
-
-        const score = cached ? computeCodingAgentIndex(cached.fc, cached.tb) : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_VALUE}"]`),
-            formatIndexScore(score),
-            score,
-            true
-        );
-
-        const fcVal = cached ? cached.fc : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_FC}"]`),
-            formatPercentScore(fcVal),
-            fcVal
-        );
-
-        const tbVal = cached ? cached.tb : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_TB}"]`),
-            formatPercentScore(tbVal),
-            tbVal
-        );
-
-        const avgTokSVal = cached && cached.avgTokS !== undefined ? cached.avgTokS : null;
-        const avgTokMinVal = computeAvgTokMin(avgTokSVal);
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_AVG_TOK_MIN}"]`),
-            formatWholeNumber(avgTokMinVal),
-            avgTokMinVal
-        );
-
-        const totalTokOutVal = cached ? computeTotalTokOut(cached.time, avgTokSVal) : null;
-        updateCustomTdContent(
-            tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_TOTAL_TOK_OUT}"]`),
-            formatWholeNumber(totalTokOutVal),
-            totalTokOutVal
-        );
-
-        const sweEntry = lookupSweAtlasEntry(modelName, variantName);
-        const sweVal = sweEntry ? sweEntry.score : null;
-        const sweTd = tr.querySelector(`td[${CUSTOM_COL_ATTR}="${CUSTOM_COL_SWE_ATLAS}"]`);
-        updateCustomTdContent(sweTd, formatPercentScore(sweVal), sweVal);
-        if (sweTd) {
-            if (sweEntry) sweTd.title = formatSweAtlasTooltip(sweEntry);
-            else sweTd.removeAttribute('title');
-        }
-    }
-
-    function removeSubstituteRow(parentTr) {
-        if (!parentTr) return;
-        runWithoutObserving(() => {
-            let removed = false;
-            let prev = parentTr.previousElementSibling;
-            while (prev && prev.hasAttribute(SUB_ROW_ATTR)) {
-                const toRemove = prev;
-                prev = prev.previousElementSibling;
-                toRemove.remove();
-                removed = true;
-            }
-            if (removed && parentTr.style.display === 'none') {
-                parentTr.style.display = '';
-            }
-        });
-    }
-
-    function removeAllSubstituteRows(table) {
-        if (!table) return;
-        runWithoutObserving(() => {
-            table.querySelectorAll(`tbody tr[${SUB_ROW_ATTR}]`).forEach((subTr) => {
-                const next = subTr.nextElementSibling;
-                subTr.remove();
-                if (next && !next.hasAttribute(SUB_ROW_ATTR) && !isChildRow(next) && next.style.display === 'none') {
-                    next.style.display = '';
-                }
-            });
-        });
-    }
-
-    function upsertSubstituteRow(table, parentTr, modelName, variantEntry) {
-        const nativeColNames = getNativeColNames(table);
-
-        runWithoutObserving(() => {
-            // Remove any existing substitute row before cloning fresh from untouched React parentTr
-            let prev = parentTr.previousElementSibling;
-            while (prev && prev.hasAttribute(SUB_ROW_ATTR)) {
-                const toRemove = prev;
-                prev = prev.previousElementSibling;
-                toRemove.remove();
-            }
-
-            const subTr = parentTr.cloneNode(true);
-            subTr.setAttribute(SUB_ROW_ATTR, '1');
-            subTr.setAttribute('data-aa-sub-variant', variantEntry.variantName);
-            subTr.style.display = '';
-
-            const subBtnRef = subTr.querySelector('td:first-child button[aria-expanded]');
-            const span = subBtnRef && subBtnRef.querySelector('span.text-neutral-500');
-            if (span) {
-                span.textContent = variantEntry.variantName;
-            } else if (subBtnRef && variantEntry.variantName && variantEntry.variantName !== '__default__') {
-                const newSpan = document.createElement('span');
-                newSpan.className = 'font-normal text-neutral-500';
-                newSpan.textContent = variantEntry.variantName;
-                const chevron = subBtnRef.querySelector('svg');
-                subBtnRef.insertBefore(document.createTextNode(' '), chevron || null);
-                subBtnRef.insertBefore(newSpan, chevron || null);
-            }
-
-            const nativeTds = Array.from(subTr.querySelectorAll(`td:not([${CUSTOM_COL_ATTR}])`));
-            for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
-                const colName = nativeColNames[i];
-                if (variantEntry.byColName.has(colName)) {
-                    nativeTds[i].innerHTML = variantEntry.byColName.get(colName);
-                }
-            }
-
-            updateRowCustomCellsForVariant(subTr, modelName, variantEntry.variantName);
-
-            // Delegate expand clicks on the clone row to the untouched React parent row
-            const subBtn = subTr.querySelector('td:first-child button[aria-expanded]');
-            if (subBtn) {
-                subBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    removeAllSubstituteRows(table);
-                    if (customSortCol !== null && customSortDir !== null) {
-                        restoreOriginalDomOrder(table);
-                        queueMicrotask(() => stampOriginalOrder(table));
-                    }
-                    const realBtn = getExpandButton(parentTr);
-                    if (realBtn) realBtn.click();
-                });
-            }
-
-            if (parentTr.style.display !== 'none') {
-                parentTr.style.display = 'none';
-            }
-            if (parentTr.parentNode) {
-                parentTr.parentNode.insertBefore(subTr, parentTr);
-            }
-        });
-    }
-
-    function applyCustomFilters(table) {
-        const tbody = table && table.querySelector('tbody');
-        if (!tbody) return;
-
-        scanTableFilterMetadata(table);
-        const knownLowerSet = new Set(Array.from(discoveredModels).map((m) => m.toLowerCase()));
-        const colSig = getNativeMetricHeaders(table).length;
-        const groups = buildRowGroups(tbody);
-
-        let visibleDataRows = 0;
-        let totalDataRows = 0;
-
-        for (const g of groups) {
-            const creator = getRowCreator(g.parentTr);
-            const parentInfo = getRowModelAndVariant(g.parentTr);
-            const modelName = parentInfo.modelName;
-
-            if (g.childTrs.length > 0) {
-                removeSubstituteRow(g.parentTr);
-                let anyChildVisible = false;
-                for (const c of g.childTrs) {
-                    totalDataRows++;
-                    const cInfo = getRowModelAndVariant(c, modelName);
-                    const cats = getVariantCategories(cInfo.variantName, false);
-                    const pass = evaluateRowFilter(creator, cats, modelName, knownLowerSet, cInfo.variantName);
-                    const desiredDisplay = pass ? '' : 'none';
-                    if (c.style.display !== desiredDisplay) c.style.display = desiredDisplay;
-                    if (pass) {
-                        anyChildVisible = true;
-                        visibleDataRows++;
-                    }
-                }
-                const parentDisplay = anyChildVisible ? '' : 'none';
-                if (g.parentTr.style.display !== parentDisplay) g.parentTr.style.display = parentDisplay;
-            } else {
-                totalDataRows++;
-                const hasExpandBtn = Boolean(getExpandButton(g.parentTr));
-                if (!hasExpandBtn) {
-                    removeSubstituteRow(g.parentTr);
-                    const isStandalone = !parentInfo.variantName || parentInfo.variantName === '__standalone__' || parentInfo.variantName === '__default__';
-                    const cats = getVariantCategories(parentInfo.variantName, isStandalone);
-                    const pass = evaluateRowFilter(creator, cats, modelName, knownLowerSet, parentInfo.variantName);
-                    const desiredDisplay = pass ? '' : 'none';
-                    if (g.parentTr.style.display !== desiredDisplay) g.parentTr.style.display = desiredDisplay;
-                    if (pass) visibleDataRows++;
-                } else {
-                    // Collapsed parent row: check original default variant first;
-                    // if filtered out, substitute a React-safe clone row for a matching Special Case
-                    // or the highest remaining matching variant!
-                    const origCats = getVariantCategories(parentInfo.variantName, false);
-                    const origPass = evaluateRowFilter(creator, origCats, modelName, knownLowerSet, parentInfo.variantName);
-
-                    if (origPass) {
-                        removeSubstituteRow(g.parentTr);
-                        if (g.parentTr.style.display !== '') g.parentTr.style.display = '';
-                        visibleDataRows++;
-                    } else {
-                        const snap = variantSnapshotCache.get(modelName);
-                        let matchVariant = null;
-                        if (snap && (IS_EXPORTED_SNAPSHOT || snap.colSig === colSig)) {
-                            matchVariant =
-                                snap.variants.find((v) =>
-                                    matchesSpecialCase(modelName, v.cats, v.variantName, knownLowerSet)
-                                ) ||
-                                snap.variants.find((v) =>
-                                    evaluateRowFilter(creator, v.cats, modelName, knownLowerSet, v.variantName)
-                                );
-                        }
-                        if (matchVariant) {
-                            upsertSubstituteRow(table, g.parentTr, modelName, matchVariant);
-                            visibleDataRows++;
-                        } else {
-                            removeSubstituteRow(g.parentTr);
-                            if (g.parentTr.style.display !== 'none') g.parentTr.style.display = 'none';
-                        }
-                    }
-                }
-            }
-        }
-
-        filterCounts = { visible: visibleDataRows, total: totalDataRows };
-    }
-
-    // -------------------------------------------------------------------------
-    // XLSX Export
-    // -------------------------------------------------------------------------
-
-    function buildExcelCell(rawText) {
-        const txt = cleanText(rawText);
-        if (!txt || txt === '--') {
-            return { t: 's', v: txt || '--' };
-        }
-
-        // Currency: e.g. $26.54, $0.15, $1,234.50, $0.005
-        if (/^\$-?[\d,]+(\.\d+)?$/.test(txt)) {
-            const numStr = txt.replace(/[$,]/g, '');
-            const num = parseFloat(numStr);
-            if (Number.isFinite(num)) {
-                const decMatch = numStr.split('.')[1];
-                const decimals = decMatch ? decMatch.length : 0;
-                const fmt = decimals > 0 ? `$#,##0.${'0'.repeat(decimals)}` : '$#,##0';
-                return { t: 'n', v: num, z: fmt };
-            }
-        }
-
-        // Percentage: e.g. 48.8%, 65%
-        if (/^-?[\d,]+(\.\d+)?%$/.test(txt)) {
-            const numStr = txt.replace(/[,%]/g, '');
-            const num = parseFloat(numStr);
-            if (Number.isFinite(num)) {
-                const decMatch = numStr.split('.')[1];
-                const decimals = decMatch ? decMatch.length : 0;
-                const fmt = decimals > 0 ? `0.${'0'.repeat(decimals)}%` : '0%';
-                return { t: 'n', v: num / 100, z: fmt };
-            }
-        }
-
-        // Plain integer or decimal number: e.g. 65, 53.1, 45.3, 1,234.56
-        if (/^-?[\d,]+(\.\d+)?$/.test(txt)) {
-            const numStr = txt.replace(/,/g, '');
-            const num = parseFloat(numStr);
-            if (Number.isFinite(num)) {
-                const decMatch = numStr.split('.')[1];
-                const decimals = decMatch ? decMatch.length : 0;
-                const hasComma = txt.includes(',');
-                const intPart = hasComma ? '#,##0' : '0';
-                const fmt = decimals > 0 ? `${intPart}.${'0'.repeat(decimals)}` : intPart;
-                return { t: 'n', v: num, z: fmt };
-            }
-        }
-
-        return { t: 's', v: txt };
-    }
-
-    function extractFurtherAnalysisUrls(td) {
-        if (!td) return { modelUrl: '', providersUrl: '' };
-        const links = Array.from(td.querySelectorAll('a[href]'));
-        let modelUrl = '';
-        let providersUrl = '';
-        for (const a of links) {
-            const href = a.getAttribute('href') || '';
-            const fullUrl = href.startsWith('http') ? href : `${location.origin}${href}`;
-            const label = cleanText(a.textContent).toLowerCase();
-            if (label.includes('provider') || fullUrl.includes('/providers')) {
-                providersUrl = fullUrl;
-            } else {
-                modelUrl = fullUrl;
-            }
-        }
-        return { modelUrl, providersUrl };
-    }
-
-    function buildUrlCell(url) {
-        if (!url) return { t: 's', v: '' };
-        return {
-            t: 's',
-            v: url,
-            l: { Target: url, Tooltip: url },
-        };
-    }
-
-    function formatExportTimestamp(date = new Date()) {
-        const pad = (n) => String(n).padStart(2, '0');
-        const datePart = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-        const hh = pad(date.getHours());
-        const mm = pad(date.getMinutes());
-        const ss = pad(date.getSeconds());
-        return {
-            fileStamp: `${datePart}_${hh}-${mm}-${ss}`,
-            displayStamp: `${datePart} ${hh}:${mm}:${ss}`,
-        };
-    }
-
-    function buildCellForExport(td) {
-        if (!td) return buildExcelCell('');
-        const customCol = td.getAttribute(CUSTOM_COL_ATTR);
-        if (
-            customCol === CUSTOM_COL_CAI_COST ||
-            customCol === CUSTOM_COL_COST_TIME ||
-            customCol === CUSTOM_COL_AVG_TOK_MIN ||
-            customCol === CUSTOM_COL_TOTAL_TOK_OUT
-        ) {
-            const rawScore = td.getAttribute('data-aa-score');
-            if (rawScore !== null && rawScore !== '') {
-                const num = parseFloat(rawScore);
-                if (Number.isFinite(num)) {
-                    let fmt = '#,##0';
-                    if (customCol === CUSTOM_COL_CAI_COST) fmt = '0.0" / $"';
-                    else if (customCol === CUSTOM_COL_COST_TIME) fmt = '$#,##0.0" / min"';
-                    return { t: 'n', v: num, z: fmt };
-                }
-            }
-            return { t: 's', v: cleanText(td.textContent) || '--' };
-        }
-        return buildExcelCell(td.textContent);
-    }
-
-    async function exportToXlsx() {
-        if (typeof XLSX === 'undefined') {
-            alert('SheetJS (XLSX) belum termuat. Silakan refresh halaman.');
-            return;
-        }
-
-        const table = getTable();
-        if (!table) return;
-
-        isBusy = true;
-        try {
-            // Auto-expand collapsed rows so export always includes all variants cleanly
-            const expandState = getExpandState(table);
-            if (expandState.collapsed.length > 0) {
-                updateFloatingUI('Expanding all rows...');
-                await toggleExpandAll(true);
-            }
-
-            if (showCodingAgentIndex) {
-                updateFloatingUI('Calculating scores...');
-                await Promise.all([ensureScoresCached(table), ensureSweAtlasScores()]);
-            }
-            moveFrontGroupsAfterModel(table);
-            injectOrUpdateSpeedColumns(table);
-            if (showCodingAgentIndex) {
-                injectOrUpdateCodingAgentColumn(table);
-            }
-            if (customSortCol && customSortDir) applyCustomSort(table);
-            applyCustomFilters(table);
-
-            updateFloatingUI('Generating .xlsx...');
-
-            const { metricRow } = getHeaderRows(table);
-            const allThs = Array.from(metricRow.querySelectorAll('th'));
-            const headerNames = allThs.map((th) => cleanText(th.textContent));
-            const totalTableCols = headerNames.length;
-            const analysisIdx = headerNames.findIndex((h) => h.toLowerCase() === 'further analysis');
-
-            // Build final Excel headers:
-            // Col 0 ("Model") -> ["Model", "Variant", "Creator"]
-            // "Further Analysis" -> ["Model URL", "Providers URL"]
-            const excelHeaders = [];
-            headerNames.forEach((h, idx) => {
-                if (idx === 0) {
-                    excelHeaders.push('Model', 'Variant', 'Creator');
-                } else if (idx === analysisIdx) {
-                    excelHeaders.push('Model URL', 'Providers URL');
-                } else {
-                    excelHeaders.push(h);
-                }
-            });
-
-            const tbody = table.querySelector('tbody');
-            const trs = getRealBodyRows(tbody);
-            const sheetRows = [];
-
-            let currentParent = null;
-
-            for (const tr of trs) {
-                const isHidden = tr.style.display === 'none';
-                const tds = Array.from(tr.querySelectorAll('td'));
-                const childMode = isChildRow(tr);
-
-                if (!childMode) {
-                    const info = getRowModelAndVariant(tr);
-                    const creator = getRowCreator(tr);
-                    const expandedParent = isExpandedParentRow(tr);
-
-                    if (expandedParent) {
-                        // Store parent info & skip parent row itself
-                        currentParent = {
-                            modelName: info.modelName,
-                            creator,
-                            tds,
-                        };
+                // 2. Cache variant snapshots & default representative scores for grouped rows
+                const sameForGroupCols = new Set(['release', 'contextWindowTokens', 'isOpenWeights', 'actions']);
+                for (const gRow of groupedRows) {
+                    const subRows = Array.isArray(gRow.subRows) ? gRow.subRows : [];
+                    const repOrig = gRow.original || (subRows[0] && subRows[0].original);
+                    if (!repOrig) continue;
+                    const modelName = cleanText((repOrig.release && repOrig.release.name) || repOrig.shortName || repOrig.name || '');
+                    if (!modelName) continue;
+
+                    if (subRows.length <= 1) {
+                        const orig = (subRows[0] && subRows[0].original) || repOrig;
+                        const suffix = orig.suffix ? cleanText(orig.suffix) : '';
+                        if (suffix) getVariantCategories(suffix, false).forEach((c) => discoveredVariants.add(c));
+                        else discoveredVariants.add('No Variant (Standalone)');
                         continue;
                     }
 
-                    currentParent = null;
-                    if (isHidden) continue;
-
-                    // Standalone model (or collapsed parent without children)
-                    const rowCells = [];
-                    const variantText =
-                        info.variantName && info.variantName !== '__standalone__' && info.variantName !== '__default__'
-                            ? info.variantName
-                            : '';
-
-                    for (let c = 0; c < totalTableCols; c++) {
-                        if (c === 0) {
-                            rowCells.push(
-                                { t: 's', v: info.modelName },
-                                { t: 's', v: variantText },
-                                { t: 's', v: creator }
-                            );
-                        } else if (c === analysisIdx) {
-                            const urls = extractFurtherAnalysisUrls(tds[c]);
-                            rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
-                        } else {
-                            rowCells.push(buildCellForExport(tds[c]));
+                    const leafScores = subRows.map((sr) => {
+                        const o = sr.original || {};
+                        const vName = cleanText(o.suffix || modelName);
+                        return { vName, idx: typeof o.intelligenceIndex === 'number' ? o.intelligenceIndex : -Infinity };
+                    });
+                    leafScores.sort((a, b) => b.idx - a.idx);
+                    if (leafScores[0]) {
+                        const defEntry = rowDataCache.get(`${modelName}|||${leafScores[0].vName}`);
+                        if (defEntry && !rowDataCache.has(`${modelName}|||__default__`)) {
+                            rowDataCache.set(`${modelName}|||__default__`, defEntry);
                         }
                     }
-                    sheetRows.push(rowCells);
+
+                    if (!populateSnapshots) continue;
+                    const existingSnap = variantSnapshotCache.get(modelName);
+                    if (existingSnap && existingSnap.colSig === colSig && existingSnap.fromDom) continue;
+
+                    const variants = [];
+                    for (const sr of subRows) {
+                        const orig = sr.original || {};
+                        const variantName = cleanText(orig.suffix || (orig.release && orig.release.name) || modelName);
+                        const cats = getVariantCategories(variantName, false);
+                        cats.forEach((c) => discoveredVariants.add(c));
+
+                        const byColName = new Map();
+                        for (let i = 1; i < colMetaForHeaders.length; i++) {
+                            const meta = colMetaForHeaders[i];
+                            if (!meta || !meta.colId || sameForGroupCols.has(meta.colId)) continue;
+                            const val = readColumnValueFromReactRow(sr, orig, meta.colId);
+                            byColName.set(meta.colName, formatReactValue(meta.colId, val, orig).html);
+                        }
+                        variants.push({ variantName, cats, byColName });
+                    }
+                    variantSnapshotCache.set(modelName, { colSig, variants, fromDom: false });
+                }
+                return true;
+            } catch (err) {
+                console.warn('[AA Helper v2] harvestFromReactTable failed, falling back to DOM:', err);
+                return false;
+            }
+        }
+
+        function harvestFromVisibleDom(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return false;
+
+            const nativeHeaders = getNativeMetricHeaders(table);
+            const colIdAtIdx = nativeHeaders.map((th, idx) => {
+                const name = cleanText(th.textContent);
+                const cid = findColIdFromThFiber(th) || inferColIdFromHeaderName(name);
+                if (cid && cid !== 'release') registerDiscoveredNativeField(cid, name);
+                return { idx, colId: cid, name };
+            });
+
+            const fcEntry = colIdAtIdx.find((c) => c.colId === 'frontiercode-2-0');
+            const tbEntry = colIdAtIdx.find((c) => c.colId === 'terminalbench-4-0');
+            const costEntry = colIdAtIdx.find((c) => c.colId === 'intelligenceIndexCostPerTask');
+            const timeEntry = colIdAtIdx.find((c) => c.colId === 'timePerTask');
+            const speedEntry = colIdAtIdx.find((c) => c.colId === 'outputSpeed');
+
+            let currentParentName = '';
+            let currentParentTds = null;
+            for (const tr of getRealBodyRows(tbody)) {
+                const info = getRowModelAndVariant(tr, currentParentName);
+                const nativeTds = Array.from(tr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+                if (!info.isChild) {
+                    currentParentName = info.modelName;
+                    currentParentTds = nativeTds;
+                    if (isExpandedParentRow(tr)) continue;
+                }
+
+                const key = `${info.modelName}|||${info.variantName}`;
+                const prev = rowDataCache.get(key);
+                const nativeCells = new Map(prev && prev.nativeCells ? prev.nativeCells : []);
+
+                for (const colMeta of colIdAtIdx) {
+                    if (!colMeta.colId || colMeta.colId === 'release') continue;
+                    const td = nativeTds[colMeta.idx] || (info.isChild && currentParentTds ? currentParentTds[colMeta.idx] : null);
+                    if (!td) continue;
+                    const txt = cleanText(td.textContent);
+                    const html = td.innerHTML;
+                    if (colMeta.colId === 'actions') {
+                        const cell = { text: txt, html, num: null, isActions: true };
+                        nativeCells.set('actions', cell);
+                        if (!groupStaticNativeCache.has(info.modelName)) groupStaticNativeCache.set(info.modelName, new Map());
+                        groupStaticNativeCache.get(info.modelName).set('actions', cell);
+                    } else if (!nativeCells.has(colMeta.colId) || txt !== '') {
+                        const cell = {
+                            text: txt || '--',
+                            html: html || `<div class="text-center">${escapeHtml(txt || '--')}</div>`,
+                            num: parseGenericSortNum(txt),
+                        };
+                        nativeCells.set(colMeta.colId, cell);
+                        if (colMeta.colId === 'contextWindowTokens' || colMeta.colId === 'isOpenWeights') {
+                            if (!groupStaticNativeCache.has(info.modelName)) groupStaticNativeCache.set(info.modelName, new Map());
+                            groupStaticNativeCache.get(info.modelName).set(colMeta.colId, cell);
+                        }
+                    }
+                }
+
+                const fcVal = fcEntry && nativeTds[fcEntry.idx] ? parsePercentValue(nativeTds[fcEntry.idx].textContent) : prev ? prev.fc : null;
+                const tbVal = tbEntry && nativeTds[tbEntry.idx] ? parsePercentValue(nativeTds[tbEntry.idx].textContent) : prev ? prev.tb : null;
+                const costVal = costEntry && nativeTds[costEntry.idx] ? parseCurrencyValue(nativeTds[costEntry.idx].textContent) : prev ? prev.cost : null;
+                const timeVal = timeEntry && nativeTds[timeEntry.idx] ? parseMinutesValue(nativeTds[timeEntry.idx].textContent) : prev ? prev.time : null;
+                const avgVal = speedEntry && nativeTds[speedEntry.idx] ? parseNumberValue(nativeTds[speedEntry.idx].textContent) : prev ? prev.avgTokS : undefined;
+                const hasIntel = Boolean((fcEntry && tbEntry) || (prev && prev.hasIntel));
+
+                rowDataCache.set(key, {
+                    fc: fcVal,
+                    tb: tbVal,
+                    cost: costVal,
+                    time: timeVal,
+                    avgTokS: avgVal,
+                    hasIntel,
+                    nativeCells,
+                });
+            }
+            return Boolean(fcEntry && tbEntry);
+        }
+
+        function needsIntelligenceDomFallback(table) {
+            const activeIds = new Set(getActiveZakkiFields().map((f) => f.id));
+            const needsIntel =
+                activeIds.has('custom:cai') ||
+                activeIds.has('custom:cai-per-cost') ||
+                activeIds.has('native:frontiercode-2-0') ||
+                activeIds.has('native:terminalbench-4-0');
+            if (!needsIntel) return false;
+
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return false;
+            let currentParentName = '';
+            for (const tr of getRealBodyRows(tbody)) {
+                const info = getRowModelAndVariant(tr, currentParentName);
+                if (!info.isChild) {
+                    currentParentName = info.modelName;
+                    if (isExpandedParentRow(tr)) continue;
+                }
+                const entry = rowDataCache.get(`${info.modelName}|||${info.variantName}`);
+                if (!entry || !entry.hasIntel) return true;
+            }
+            return false;
+        }
+
+        async function ensureDataHarvested(table) {
+            if (IS_EXPORTED_SNAPSHOT && snapshotInitialized) return;
+            const reactOk = harvestFromReactTable(table, { populateSnapshots: false });
+            harvestFromVisibleDom(table);
+            if (reactOk || !needsIntelligenceDomFallback(table)) return;
+
+            // Fallback: toggle Intelligence group once if React Fiber wasn't found
+            const { superRow } = getHeaderRows(table);
+            if (!superRow) return;
+            const superThs = Array.from(superRow.querySelectorAll(`th:not([${ATTRS.zakkiSuper}])`));
+            const intelTh = superThs.find((th) => cleanText(th.textContent).startsWith('Intelligence'));
+            const intelBtn = intelTh && intelTh.querySelector('button');
+            if (!intelBtn) return;
+
+            isSyncing = true;
+            try {
+                const beforeLen = getNativeMetricHeaders(table).length;
+                intelBtn.click();
+                const expandedOk = await waitForCondition(() => getNativeMetricHeaders(table).length > beforeLen, 10000, 50);
+                if (expandedOk) {
+                    await waitFrames(1);
+                    harvestFromVisibleDom(table);
+                    intelBtn.click();
+                    await waitForCondition(() => getNativeMetricHeaders(table).length === beforeLen, 10000, 50);
+                    await waitFrames(1);
+                }
+            } finally {
+                if (tableObserver) tableObserver.takeRecords();
+                isSyncing = false;
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Resolve Custom / Native Cell Values for (modelName, variantName)
+        // ---------------------------------------------------------------------
+
+        function resolveFieldCell(fieldMeta, modelName, variantName) {
+            const cached = rowDataCache.get(`${modelName}|||${variantName}`);
+
+            if (fieldMeta.kind === 'custom') {
+                switch (fieldMeta.id) {
+                    case 'custom:aa-cai': {
+                        const cai = lookupAgentScoreEntry(codingAgentIndexStore, modelName, variantName);
+                        const score = cai ? cai.score : null;
+                        const text = formatIndexScore(score);
+                        return {
+                            text,
+                            html: `<div class="text-center font-medium">${text}</div>`,
+                            num: score,
+                            title: cai ? formatAgentScoreTooltip(cai, formatIndexScore) : '',
+                        };
+                    }
+                    case 'custom:cai': {
+                        const score = cached ? computeFronTerIndex(cached.fc, cached.tb) : null;
+                        const text = formatIndexScore(score);
+                        return { text, html: `<div class="text-center font-medium">${text}</div>`, num: score, title: '' };
+                    }
+                    case 'custom:swe-atlas': {
+                        const swe = lookupAgentScoreEntry(sweAtlasScoreStore, modelName, variantName);
+                        const val = swe ? swe.score : null;
+                        const text = formatPercentScore(val);
+                        return {
+                            text,
+                            html: `<div class="text-center">${text}</div>`,
+                            num: val,
+                            title: swe ? formatAgentScoreTooltip(swe, formatPercentScore) : '',
+                        };
+                    }
+                    case 'custom:cai-per-cost': {
+                        const val = cached ? computeFronTerPerCost(cached.fc, cached.tb, cached.cost) : null;
+                        const text = formatRatioScore(val);
+                        return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
+                    }
+                    case 'custom:cost-per-time': {
+                        const val = cached ? computeCostPerTime(cached.cost, cached.time) : null;
+                        const text = formatCostPerTimeScore(val);
+                        return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
+                    }
+                    case 'custom:avg-tok-min': {
+                        const val = cached ? computeAvgTokMin(cached.avgTokS) : null;
+                        const text = formatWholeNumber(val);
+                        return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
+                    }
+                    case 'custom:total-tok-out': {
+                        const val = cached ? computeTotalTokOut(cached.time, cached.avgTokS) : null;
+                        const text = formatWholeNumber(val);
+                        return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
+                    }
+                    default:
+                        return { text: '--', html: '<div class="text-center">--</div>', num: null, title: '' };
+                }
+            }
+
+            // Native website field
+            let cell = cached && cached.nativeCells ? cached.nativeCells.get(fieldMeta.colId) : null;
+            if (!cell && fieldMeta.aliasId && cached && cached.nativeCells) {
+                cell = cached.nativeCells.get(fieldMeta.aliasId);
+            }
+            if (!cell && (fieldMeta.colId === 'actions' || fieldMeta.colId === 'contextWindowTokens' || fieldMeta.colId === 'isOpenWeights')) {
+                const staticMap = groupStaticNativeCache.get(modelName);
+                if (staticMap && staticMap.has(fieldMeta.colId)) {
+                    cell = staticMap.get(fieldMeta.colId);
                 } else {
-                    if (isHidden) continue;
-
-                    // Child/variant row: inherit Creator & trailing model-level columns (Context Window, License, Further Analysis)
-                    const info = getRowModelAndVariant(tr, currentParent ? currentParent.modelName : '');
-                    const parentTds = currentParent ? currentParent.tds : [];
-                    const modelName = currentParent ? currentParent.modelName : '';
-                    const creator = currentParent ? currentParent.creator : '';
-
-                    const childLen = tds.length;
-                    const rowCells = [];
-
-                    for (let c = 0; c < totalTableCols; c++) {
-                        const sourceTd =
-                            c < childLen && !tds[c].hasAttribute('data-aa-child-pad') ? tds[c] : parentTds[c];
-                        if (c === 0) {
-                            rowCells.push(
-                                { t: 's', v: modelName },
-                                { t: 's', v: info.variantName },
-                                { t: 's', v: creator }
-                            );
-                        } else if (c === analysisIdx) {
-                            const urls = extractFurtherAnalysisUrls(sourceTd);
-                            rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
-                        } else {
-                            rowCells.push(buildCellForExport(sourceTd));
-                        }
+                    const parentFallback = rowDataCache.get(`${modelName}|||__default__`);
+                    if (parentFallback && parentFallback.nativeCells) {
+                        cell = parentFallback.nativeCells.get(fieldMeta.colId);
                     }
-                    sheetRows.push(rowCells);
                 }
             }
-
-            // Build worksheet using AOA of cell objects
-            const aoa = [
-                excelHeaders.map((h) => ({ t: 's', v: h })),
-                ...sheetRows,
-            ];
-            const ws = XLSX.utils.aoa_to_sheet(aoa);
-
-            // Enable AutoFilter on single header row
-            ws['!autofilter'] = {
-                ref: XLSX.utils.encode_range({
-                    s: { r: 0, c: 0 },
-                    e: { r: sheetRows.length, c: excelHeaders.length - 1 },
-                }),
+            if (!cell) {
+                return { text: '--', html: '<div class="text-center">--</div>', num: null, title: '' };
+            }
+            return {
+                text: cell.text || '--',
+                html: cell.html || `<div class="text-center">${escapeHtml(cell.text || '--')}</div>`,
+                num: cell.num ?? null,
+                title: '',
+                isActions: Boolean(cell.isActions),
             };
-
-            // Auto-fit column widths reasonably
-            ws['!cols'] = excelHeaders.map((h, colIdx) => {
-                if (colIdx === 0) return { wch: 32 };
-                if (h === 'Variant') return { wch: 24 };
-                if (h === 'Creator') return { wch: 18 };
-                if (h === 'Model URL' || h === 'Providers URL') return { wch: 48 };
-                let maxLen = h.length;
-                for (let r = 0; r < Math.min(sheetRows.length, 50); r++) {
-                    const cell = sheetRows[r][colIdx];
-                    if (cell && cell.v !== undefined) {
-                        maxLen = Math.max(maxLen, String(cell.v).length + 2);
-                    }
-                }
-                return { wch: Math.min(Math.max(maxLen, 12), 34) };
-            });
-
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, 'Models Leaderboard');
-
-            const { fileStamp } = formatExportTimestamp();
-            XLSX.writeFile(wb, `artificialanalysis-models-${fileStamp}.xlsx`);
-        } finally {
-            isBusy = false;
-            updateFloatingUI();
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Exported Snapshot Interactive Engine (Row/Col Toggle + Native Sort)
-    // -------------------------------------------------------------------------
-
-    function setSnapshotRowExpanded(table, parentTr, expand, skipSync = false) {
-        if (!table || !parentTr) return;
-        const btn = getExpandButton(parentTr);
-        if (!btn) return;
-        const info = getRowModelAndVariant(parentTr);
-        const collapsedMap = cfg.collapsedParentsMap || {};
-        const meta = collapsedMap[info.modelName] || null;
-        const children = snapshotRowChildrenMap.get(parentTr) || [];
-
-        if (!skipSync) {
-            removeAllSubstituteRows(table);
-            removeCodingAgentColumn(table);
         }
 
-        const applyNativeCellHtml = (origIdx, html) => {
-            const attached = parentTr.querySelector(`td[${ORIG_COL_IDX_ATTR}="${origIdx}"]`);
-            if (attached) {
-                attached.innerHTML = html;
-                return;
-            }
-            const detachedMap = snapshotDetachedTds.get(parentTr);
-            if (detachedMap && detachedMap.has(origIdx)) {
-                detachedMap.get(origIdx).innerHTML = html;
-            }
-        };
+        // ---------------------------------------------------------------------
+        // "zakki" Super-Header Group Injection & Custom Sorting
+        // ---------------------------------------------------------------------
 
-        const totalOrigCols = (cfg.totalOrigCols || 0);
-        if (expand) {
-            btn.setAttribute('aria-expanded', 'true');
-            if (meta && meta.expandedBtnHtml) {
-                btn.innerHTML = meta.expandedBtnHtml;
-            } else {
-                const span = btn.querySelector('span.text-neutral-500');
-                if (span) span.remove();
+        function createSortIconSvg(dir) {
+            if (dir === 'desc') {
+                return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down flex-none h-4 w-4 text-black opacity-100" aria-hidden="true"><path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path></svg>';
             }
-            for (let c = 1; c < totalOrigCols; c++) {
-                applyNativeCellHtml(c, '');
+            if (dir === 'asc') {
+                return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up flex-none h-4 w-4 text-black opacity-100" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>';
             }
-            children.forEach((cTr) => {
-                cTr.removeAttribute(SNAP_COLLAPSED_ATTR);
-                cTr.style.display = '';
-            });
-        } else {
-            btn.setAttribute('aria-expanded', 'false');
-            if (meta && meta.collapsedBtnHtml) {
-                btn.innerHTML = meta.collapsedBtnHtml;
-            }
-            if (meta && Array.isArray(meta.tdHtmls)) {
-                for (let c = 1; c < totalOrigCols; c++) {
-                    const html = meta.tdHtmls[c - 1];
-                    if (html !== undefined) applyNativeCellHtml(c, html);
-                }
-            }
-            children.forEach((cTr) => {
-                cTr.setAttribute(SNAP_COLLAPSED_ATTR, '1');
-                cTr.style.display = 'none';
-            });
+            return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up-down flex-none h-4 w-4 text-muted-foreground opacity-50" aria-hidden="true"><path d="m21 16-4 4-4-4"></path><path d="M17 20V4"></path><path d="m3 8 4-4 4 4"></path><path d="M7 4v16"></path></svg>';
         }
 
-        if (!skipSync) {
-            stampOriginalOrder(table);
-            fullSync();
-        }
-    }
-
-    function insertElByOrigColIdx(parentEl, el, selector, origColIdx) {
-        const siblings = Array.from(parentEl.querySelectorAll(`${selector}[${ORIG_COL_IDX_ATTR}]`));
-        let ref = null;
-        for (const sib of siblings) {
-            const idx = parseInt(sib.getAttribute(ORIG_COL_IDX_ATTR) || '-1', 10);
-            if (idx > origColIdx) {
-                ref = sib;
-                break;
-            }
-        }
-        parentEl.insertBefore(el, ref);
-    }
-
-    function toggleSnapshotColGroup(table, gIdx) {
-        const grp = snapshotColGroups.find((g) => g.gIdx === gIdx);
-        if (!grp || !grp.hasToggle) return;
-        const { metricRow } = getHeaderRows(table);
-        const tbody = table.querySelector('tbody');
-        if (!metricRow || !tbody) return;
-
-        removeAllSubstituteRows(table);
-        removeAllCustomColumns(table);
-        restoreMovedFrontGroups(table);
-
-        grp.expanded = !grp.expanded;
-        const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${SUB_ROW_ATTR}])`));
-
-        for (let origColIdx = grp.startCol; origColIdx < grp.endCol; origColIdx++) {
-            if (grp.keepIndices.has(origColIdx)) continue;
-            if (grp.expanded) {
-                const th = snapshotDetachedThs.get(origColIdx);
-                if (th) {
-                    insertElByOrigColIdx(metricRow, th, 'th', origColIdx);
-                    snapshotDetachedThs.delete(origColIdx);
-                }
-                for (const tr of allBodyRows) {
-                    const detachedMap = snapshotDetachedTds.get(tr);
-                    if (detachedMap && detachedMap.has(origColIdx)) {
-                        insertElByOrigColIdx(tr, detachedMap.get(origColIdx), 'td', origColIdx);
-                        detachedMap.delete(origColIdx);
-                    }
-                }
-            } else {
-                const th = metricRow.querySelector(`th[${ORIG_COL_IDX_ATTR}="${origColIdx}"]`);
-                if (th) {
-                    snapshotDetachedThs.set(origColIdx, th);
-                    th.remove();
-                }
-                for (const tr of allBodyRows) {
-                    const td = tr.querySelector(`td[${ORIG_COL_IDX_ATTR}="${origColIdx}"]`);
-                    if (td) {
-                        if (!snapshotDetachedTds.has(tr)) snapshotDetachedTds.set(tr, new Map());
-                        snapshotDetachedTds.get(tr).set(origColIdx, td);
-                        td.remove();
-                    }
-                }
-            }
-        }
-
-        const visibleInGroup = grp.expanded ? grp.endCol - grp.startCol : grp.keepIndices.size;
-        grp.superTh.setAttribute('colspan', String(Math.max(1, visibleInGroup)));
-        const btn = grp.superTh.querySelector('button');
-        if (btn) {
-            const html = grp.expanded ? grp.expandedButtonHtml : grp.collapsedButtonHtml;
-            if (html) btn.innerHTML = html;
-        }
-
-        // If native sort was on a column we just detached, reset native sort
-        if (!grp.expanded && nativeSortOrigColIdx !== null) {
-            if (!metricRow.querySelector(`th[${ORIG_COL_IDX_ATTR}="${nativeSortOrigColIdx}"]`)) {
-                nativeSortOrigColIdx = null;
-                nativeSortDir = null;
-                restoreOriginalDomOrder(table);
-            }
-        }
-
-        fullSync();
-    }
-
-    function parseNativeCellSortValue(rawText, isTextCol = false) {
-        const txt = cleanText(rawText).replace(/\u2212/g, '-');
-        if (!txt || txt === '--' || txt === '-' || txt === 'N/A') return null;
-        if (isTextCol) return txt.toLowerCase();
-
-        const numMatch = txt.match(/^\$?\s*(-?[\d,]+(?:\.\d+)?)\s*([kKmMbB])?(?:%|s|x|\/s|\s*tokens\/s)?$/);
-        if (numMatch) {
-            const base = parseFloat(numMatch[1].replace(/,/g, ''));
-            if (Number.isFinite(base)) {
-                const suffix = (numMatch[2] || '').toLowerCase();
-                if (suffix === 'k') return base * 1e3;
-                if (suffix === 'm') return base * 1e6;
-                if (suffix === 'b') return base * 1e9;
-                return base;
-            }
-        }
-
-        const leadNum = txt.match(/^\$?\s*(-?[\d,]+(?:\.\d+)?)/);
-        if (leadNum && /^[\$\-\d]/.test(txt)) {
-            const v = parseFloat(leadNum[1].replace(/,/g, ''));
-            if (Number.isFinite(v)) return v;
-        }
-
-        return txt.toLowerCase();
-    }
-
-    function updateAllNativeSortButtons(table) {
-        const { metricRow } = getHeaderRows(table);
-        if (!metricRow) return;
-        metricRow.querySelectorAll(`th:not([${CUSTOM_COL_ATTR}])`).forEach((th) => {
-            const origIdx = parseInt(th.getAttribute(ORIG_COL_IDX_ATTR) || '-1', 10);
+        function updateHeaderSortButton(th) {
+            const colId = th.getAttribute(ATTRS.zakkiCol);
+            const dir = colId === customSortCol ? customSortDir : null;
             const btn = th.querySelector('button');
             if (!btn) return;
-            const dir = origIdx === nativeSortOrigColIdx ? nativeSortDir : null;
-            const svgs = btn.querySelectorAll('svg');
-            const arrowSvg =
-                Array.from(svgs).find((s) => /arrow-(up|down)/i.test(s.getAttribute('class') || '')) ||
-                svgs[svgs.length - 1];
-            if (arrowSvg) {
+            const svg = btn.querySelector('svg');
+            if (svg) {
                 const tpl = document.createElement('template');
                 tpl.innerHTML = createSortIconSvg(dir);
-                arrowSvg.replaceWith(tpl.content.firstElementChild);
+                svg.replaceWith(tpl.content.firstElementChild);
             }
-        });
-    }
-
-    function cycleNativeSort(table, origColIdx) {
-        customSortCol = null;
-        customSortDir = null;
-        updateAllCustomSortButtons(table);
-
-        const defaultFirstDir = origColIdx === 0 ? 'asc' : 'desc';
-        const secondDir = defaultFirstDir === 'desc' ? 'asc' : 'desc';
-
-        if (nativeSortOrigColIdx !== origColIdx) {
-            if (nativeSortOrigColIdx === null) stampOriginalOrder(table);
-            nativeSortOrigColIdx = origColIdx;
-            nativeSortDir = defaultFirstDir;
-        } else if (nativeSortDir === defaultFirstDir) {
-            nativeSortDir = secondDir;
-        } else {
-            nativeSortOrigColIdx = null;
-            nativeSortDir = null;
         }
 
-        applyNativeSort(table);
-        updateAllNativeSortButtons(table);
-    }
-
-    function applyNativeSort(table) {
-        if (!table) return;
-        if (nativeSortOrigColIdx === null || !nativeSortDir) {
-            restoreOriginalDomOrder(table);
-            return;
+        function updateAllZakkiSortButtons(table) {
+            const { metricRow } = getHeaderRows(table);
+            if (!metricRow) return;
+            metricRow.querySelectorAll(`th[${ATTRS.zakkiCol}]`).forEach(updateHeaderSortButton);
         }
-        const tbody = table.querySelector('tbody');
-        if (!tbody) return;
 
-        const colIdx = nativeSortOrigColIdx;
-        const isTextCol = colIdx === 0;
-        const dir = nativeSortDir;
-        const groups = buildRowGroups(tbody);
+        function createZakkiMetricTh(table, fieldMeta) {
+            const th = document.createElement('th');
+            th.className =
+                'text-left align-middle font-medium [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] text-black h-9 p-0 bg-brand-blue-light';
+            th.setAttribute('colspan', '1');
+            th.setAttribute(ATTRS.zakkiCol, fieldMeta.id);
+            th.style.cssText = `position: sticky; top: 36px; z-index: 20; border-right: 1px solid hsl(var(--neutral-200)); min-width: ${fieldMeta.minWidth}; max-width: 9007199254740991px;`;
+            th.title = fieldMeta.tooltip || fieldMeta.label;
 
-        const readCellSortVal = (tr, fallbackParentTr) => {
-            if (isTextCol) {
-                const info = getRowModelAndVariant(tr);
-                return info.modelName ? info.modelName.toLowerCase() : null;
+            const dir = customSortCol === fieldMeta.id ? customSortDir : null;
+            const subHtml = fieldMeta.subLabel
+                ? `<span class="text-[10px] text-muted-foreground font-normal" style="text-wrap:balance">${escapeHtml(fieldMeta.subLabel)}</span>`
+                : '';
+
+            th.innerHTML = `<button type="button" class="inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full" style="cursor:pointer;">
+                <span class="flex flex-col gap-0.5 min-w-0 text-[11px] leading-tight">
+                    <span style="text-wrap:balance">${escapeHtml(fieldMeta.label)}</span>
+                    ${subHtml}
+                </span>
+                ${createSortIconSvg(dir)}
+            </button>`;
+
+            const btn = th.querySelector('button');
+            if (btn) {
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cycleCustomSort(table, fieldMeta.id);
+                });
             }
-            const td =
-                tr.querySelector(`td[${ORIG_COL_IDX_ATTR}="${colIdx}"]`) ||
-                (fallbackParentTr && fallbackParentTr.querySelector(`td[${ORIG_COL_IDX_ATTR}="${colIdx}"]`));
-            return parseNativeCellSortValue(td ? td.textContent : '', false);
-        };
+            return th;
+        }
 
-        const cmp = (aVal, bVal) => {
+        function removeZakkiGroup(table) {
+            if (!table) return;
+            runWithoutObserving(() => {
+                table.querySelectorAll(`[${ATTRS.zakkiSuper}], [${ATTRS.zakkiCol}]`).forEach((el) => el.remove());
+            });
+        }
+
+        function updateZakkiCellsInRow(tr, modelName, variantName, isChild, expParent, activeFields) {
+            const firstTd = tr.querySelector('td:first-child');
+            if (!firstTd) return;
+
+            const activeIds = new Set(activeFields.map((f) => f.id));
+            tr.querySelectorAll(`td[${ATTRS.zakkiCol}]`).forEach((td) => {
+                if (!activeIds.has(td.getAttribute(ATTRS.zakkiCol))) td.remove();
+            });
+
+            const baseClass = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
+            const desiredClass = isChild ? baseClass : `${baseClass} border-t`;
+
+            let anchorAfter = firstTd;
+            for (const f of activeFields) {
+                let td = tr.querySelector(`td[${ATTRS.zakkiCol}="${f.id}"]`);
+                if (!td) {
+                    td = document.createElement('td');
+                    td.setAttribute(ATTRS.zakkiCol, f.id);
+                    td.style.cssText = `position: relative; z-index: 0; min-width: ${f.minWidth}; max-width: 9.0072e+15px;`;
+                    tr.insertBefore(td, anchorAfter.nextElementSibling);
+                } else if (anchorAfter.nextElementSibling !== td) {
+                    tr.insertBefore(td, anchorAfter.nextElementSibling);
+                }
+                if (td.className !== desiredClass) td.className = desiredClass;
+
+                if (expParent) {
+                    if (td.innerHTML !== '') td.innerHTML = '';
+                    td.removeAttribute(ATTRS.sortVal);
+                    td.removeAttribute('title');
+                } else {
+                    const resolved = resolveFieldCell(f, modelName, variantName);
+                    if (td.innerHTML !== resolved.html) td.innerHTML = resolved.html;
+                    if (resolved.num !== null && Number.isFinite(resolved.num)) {
+                        td.setAttribute(ATTRS.sortVal, String(resolved.num));
+                    } else {
+                        td.removeAttribute(ATTRS.sortVal);
+                    }
+                    if (resolved.title) td.title = resolved.title;
+                    else td.removeAttribute('title');
+                }
+                anchorAfter = td;
+            }
+        }
+
+        function syncZakkiGroup(table) {
+            if (!table) return;
+            ensureHelperStyles();
+            applyBodyStateClasses();
+
+            const activeFields = getActiveZakkiFields();
+            if (!showZakki || activeFields.length === 0) {
+                removeZakkiGroup(table);
+                return;
+            }
+
+            runWithoutObserving(() => {
+                const { superRow, metricRow } = getHeaderRows(table);
+                const tbody = table.querySelector('tbody');
+                if (!superRow || !metricRow || !tbody) return;
+
+                // 1. Super-header "zakki" between Model (first-child) and Intelligence
+                const modelSuperTh = superRow.querySelector(`th:not([${ATTRS.zakkiSuper}])`);
+                if (modelSuperTh) {
+                    let zakkiSuperTh = superRow.querySelector(`th[${ATTRS.zakkiSuper}]`);
+                    if (!zakkiSuperTh) {
+                        zakkiSuperTh = document.createElement('th');
+                        zakkiSuperTh.setAttribute(ATTRS.zakkiSuper, '1');
+                        zakkiSuperTh.className = 'text-center align-middle h-9 px-2 text-xs font-bold tracking-wide';
+                        zakkiSuperTh.style.cssText = 'position: sticky; top: 0; z-index: 20;';
+                        zakkiSuperTh.textContent = 'zakki';
+                        superRow.insertBefore(zakkiSuperTh, modelSuperTh.nextElementSibling);
+                    } else if (modelSuperTh.nextElementSibling !== zakkiSuperTh) {
+                        superRow.insertBefore(zakkiSuperTh, modelSuperTh.nextElementSibling);
+                    }
+                    zakkiSuperTh.setAttribute('colspan', String(activeFields.length));
+                }
+
+                // 2. Metric headers inside "zakki" right after Model th
+                const modelMetricTh = metricRow.querySelector(`th:not([${ATTRS.zakkiCol}])`);
+                if (modelMetricTh) {
+                    const activeIds = new Set(activeFields.map((f) => f.id));
+                    metricRow.querySelectorAll(`th[${ATTRS.zakkiCol}]`).forEach((th) => {
+                        if (!activeIds.has(th.getAttribute(ATTRS.zakkiCol))) th.remove();
+                    });
+
+                    let anchorAfter = modelMetricTh;
+                    for (const f of activeFields) {
+                        let th = metricRow.querySelector(`th[${ATTRS.zakkiCol}="${f.id}"]`);
+                        if (!th) {
+                            th = createZakkiMetricTh(table, f);
+                            metricRow.insertBefore(th, anchorAfter.nextElementSibling);
+                        } else {
+                            if (anchorAfter.nextElementSibling !== th) {
+                                metricRow.insertBefore(th, anchorAfter.nextElementSibling);
+                            }
+                            updateHeaderSortButton(th);
+                        }
+                        anchorAfter = th;
+                    }
+                }
+
+                // 3. Body cells inside "zakki" right after Model td
+                let currentParentName = '';
+                for (const tr of getRealBodyRows(tbody)) {
+                    const info = getRowModelAndVariant(tr, currentParentName);
+                    if (!info.isChild) currentParentName = info.modelName;
+                    const expParent = !info.isChild && isExpandedParentRow(tr);
+                    updateZakkiCellsInRow(tr, info.modelName, info.variantName, info.isChild, expParent, activeFields);
+                }
+            });
+        }
+
+        // ---------------------------------------------------------------------
+        // Row Grouping & Sorting Engine
+        // ---------------------------------------------------------------------
+
+        function buildRowGroups(tbody) {
+            const groups = [];
+            let currentGroup = null;
+            for (const tr of getRealBodyRows(tbody)) {
+                if (!isChildRow(tr)) {
+                    const prev = tr.previousElementSibling;
+                    const subTr = prev && prev.hasAttribute(ATTRS.subRow) ? prev : null;
+                    currentGroup = {
+                        parentTr: tr,
+                        subTr,
+                        childTrs: [],
+                        origIdx: parseInt(tr.getAttribute(ATTRS.origIdx) || '0', 10),
+                    };
+                    groups.push(currentGroup);
+                } else if (currentGroup) {
+                    currentGroup.childTrs.push(tr);
+                }
+            }
+            return groups;
+        }
+
+        function stampOriginalOrder(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return;
+            let idx = 0;
+            for (const tr of getRealBodyRows(tbody)) {
+                if (!tr.hasAttribute(ATTRS.origIdx)) {
+                    tr.setAttribute(ATTRS.origIdx, String(idx));
+                }
+                idx++;
+            }
+        }
+
+        function restoreOriginalDomOrder(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return;
+            const groups = buildRowGroups(tbody);
+            if (groups.length === 0) return;
+
+            groups.sort((a, b) => a.origIdx - b.origIdx);
+            runWithoutObserving(() => {
+                const frag = document.createDocumentFragment();
+                for (const g of groups) {
+                    if (g.subTr) frag.appendChild(g.subTr);
+                    frag.appendChild(g.parentTr);
+                    if (g.childTrs.length > 0) {
+                        g.childTrs
+                            .slice()
+                            .sort((a, b) => parseInt(a.getAttribute(ATTRS.origIdx) || '0', 10) - parseInt(b.getAttribute(ATTRS.origIdx) || '0', 10))
+                            .forEach((c) => frag.appendChild(c));
+                    } else if (IS_EXPORTED_SNAPSHOT && snapshotRowChildrenMap.has(g.parentTr)) {
+                        snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
+                    }
+                }
+                tbody.appendChild(frag);
+            });
+        }
+
+        function getRowSortScore(tr, fieldId) {
+            const td = tr.querySelector(`td[${ATTRS.zakkiCol}="${fieldId}"]`);
+            if (!td) return null;
+            const val = td.getAttribute(ATTRS.sortVal);
+            if (val !== null && val !== '') {
+                const num = parseFloat(val);
+                if (Number.isFinite(num)) return num;
+            }
+            const txt = cleanText(td.textContent);
+            return txt && txt !== '--' ? txt.toLowerCase() : null;
+        }
+
+        function compareSortVals(aVal, bVal, dir) {
             if (aVal === null && bVal === null) return 0;
             if (aVal === null) return 1;
             if (bVal === null) return -1;
@@ -3433,524 +1911,1454 @@
             const sa = String(aVal);
             const sb = String(bVal);
             return dir === 'desc' ? sb.localeCompare(sa) : sa.localeCompare(sb);
-        };
+        }
 
-        groups.forEach((g) => {
-            if (g.childTrs.length > 0) {
-                g.childTrs.sort((a, b) => cmp(readCellSortVal(a, g.parentTr), readCellSortVal(b, g.parentTr)));
-                const vals = g.childTrs.map((c) => readCellSortVal(c, g.parentTr)).filter((v) => v !== null);
-                if (vals.length === 0) {
-                    g.sortVal = null;
-                } else if (vals.every((v) => typeof v === 'number')) {
-                    g.sortVal = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
-                } else {
-                    g.sortVal = vals[0];
-                }
+        function cycleCustomSort(table, fieldId) {
+            if (IS_EXPORTED_SNAPSHOT && (nativeSortOrigColIdx !== null || nativeSortDir !== null)) {
+                nativeSortOrigColIdx = null;
+                nativeSortDir = null;
+                updateAllNativeSortButtons(table);
+            }
+
+            if (customSortCol !== fieldId) {
+                if (customSortCol === null) stampOriginalOrder(table);
+                customSortCol = fieldId;
+                customSortDir = 'desc';
+            } else if (customSortDir === 'desc') {
+                customSortDir = 'asc';
             } else {
-                g.sortVal = readCellSortVal(g.subTr || g.parentTr, null);
+                customSortCol = null;
+                customSortDir = null;
             }
-        });
 
-        groups.sort((a, b) => {
-            const diff = cmp(a.sortVal, b.sortVal);
-            return diff !== 0 ? diff : a.origIdx - b.origIdx;
-        });
+            applyCustomSort(table);
+            updateAllZakkiSortButtons(table);
+        }
 
-        runWithoutObserving(() => {
-            const frag = document.createDocumentFragment();
+        function applyCustomSort(table) {
+            if (!table) return;
+            if (!customSortCol || !customSortDir) {
+                if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
+                    applyNativeSort(table);
+                } else {
+                    restoreOriginalDomOrder(table);
+                }
+                return;
+            }
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return;
+
+            const groups = buildRowGroups(tbody);
+            const colId = customSortCol;
+            const dir = customSortDir;
+
             for (const g of groups) {
-                if (g.subTr) frag.appendChild(g.subTr);
-                frag.appendChild(g.parentTr);
                 if (g.childTrs.length > 0) {
-                    g.childTrs.forEach((c) => frag.appendChild(c));
-                } else if (snapshotRowChildrenMap.has(g.parentTr)) {
-                    snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
+                    g.childTrs.sort((a, b) => compareSortVals(getRowSortScore(a, colId), getRowSortScore(b, colId), dir));
+                    const vals = g.childTrs.map((c) => getRowSortScore(c, colId)).filter((v) => v !== null);
+                    if (vals.length === 0) g.sortScore = null;
+                    else if (vals.every((v) => typeof v === 'number')) g.sortScore = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
+                    else g.sortScore = vals[0];
+                } else {
+                    g.sortScore = getRowSortScore(g.subTr || g.parentTr, colId);
                 }
             }
-            tbody.appendChild(frag);
-        });
-    }
 
-    function initSnapshotModel(table) {
-        if (!IS_EXPORTED_SNAPSHOT || snapshotInitialized || !table) return;
-        snapshotInitialized = true;
+            groups.sort((a, b) => {
+                const diff = compareSortVals(a.sortScore, b.sortScore, dir);
+                return diff !== 0 ? diff : a.origIdx - b.origIdx;
+            });
 
-        const { superRow, metricRow } = getHeaderRows(table);
-        const tbody = table.querySelector('tbody');
-        if (!superRow || !metricRow || !tbody) return;
-
-        // 1. Harvest full scores & variant snapshots before collapsing anything
-        harvestScoresFromVisibleDom(table);
-        harvestVariantSnapshotsFromVisibleDom(table);
-
-        // 2. Index parent -> children rows
-        let currentParent = null;
-        for (const tr of Array.from(tbody.querySelectorAll('tr'))) {
-            if (!isChildRow(tr)) {
-                currentParent = tr;
-                if (getExpandButton(tr)) {
-                    snapshotRowChildrenMap.set(tr, []);
+            runWithoutObserving(() => {
+                const frag = document.createDocumentFragment();
+                for (const g of groups) {
+                    if (g.subTr) frag.appendChild(g.subTr);
+                    g.parentTr.classList.remove('animate-in', 'fade-in-0');
+                    frag.appendChild(g.parentTr);
+                    if (g.childTrs.length > 0) {
+                        for (const c of g.childTrs) {
+                            c.classList.remove('animate-in', 'fade-in-0');
+                            frag.appendChild(c);
+                        }
+                    } else if (IS_EXPORTED_SNAPSHOT && snapshotRowChildrenMap.has(g.parentTr)) {
+                        snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
+                    }
                 }
-            } else if (currentParent && snapshotRowChildrenMap.has(currentParent)) {
-                snapshotRowChildrenMap.get(currentParent).push(tr);
-            }
-        }
-
-        // 3. Stamp ORIG_COL_IDX_ATTR on all ths and tds
-        const metricThs = Array.from(metricRow.querySelectorAll('th'));
-        metricThs.forEach((th, idx) => th.setAttribute(ORIG_COL_IDX_ATTR, String(idx)));
-        for (const tr of Array.from(tbody.querySelectorAll('tr'))) {
-            Array.from(tr.querySelectorAll('td')).forEach((td, idx) => {
-                td.setAttribute(ORIG_COL_IDX_ATTR, String(idx));
+                tbody.appendChild(frag);
             });
         }
 
-        // 4. Build super-header column group map
-        const superThs = Array.from(superRow.querySelectorAll('th'));
-        const metaList = Array.isArray(cfg.superGroupsMeta) ? cfg.superGroupsMeta : [];
-        let cursor = 0;
-        superThs.forEach((superTh, gIdx) => {
-            const meta = metaList[gIdx];
-            const span = meta ? meta.expandedCount : parseInt(superTh.getAttribute('colspan') || '1', 10);
-            const startCol = cursor;
-            const endCol = startCol + span;
-            cursor = endCol;
+        // ---------------------------------------------------------------------
+        // Expand / Collapse All Models
+        // ---------------------------------------------------------------------
 
-            snapshotColGroups.push({
-                gIdx,
-                superTh,
-                hasToggle: Boolean(meta && meta.hasToggle),
-                expanded: true,
-                startCol,
-                endCol,
-                keepIndices: new Set(meta && Array.isArray(meta.keepIndices) ? meta.keepIndices : [startCol]),
-                collapsedButtonHtml: meta ? meta.collapsedButtonHtml : '',
-                expandedButtonHtml: meta ? meta.expandedButtonHtml : '',
-            });
-        });
+        function getExpandButtons(table) {
+            if (!table) return [];
+            return Array.from(table.querySelectorAll(`tbody tr:not([${ATTRS.subRow}]) td:first-child button[aria-expanded]`));
+        }
 
-        // 5. Stamp original DOM order & collapse rows that were not expanded on export
-        stampOriginalOrder(table);
-        const expandedSet = new Set(Array.isArray(cfg.initialExpandedModels) ? cfg.initialExpandedModels : []);
-        for (const parentTr of snapshotRowChildrenMap.keys()) {
-            const info = getRowModelAndVariant(parentTr);
-            if (!expandedSet.has(info.modelName)) {
-                setSnapshotRowExpanded(table, parentTr, false, true);
+        function getExpandState(table) {
+            const btns = getExpandButtons(table);
+            const expanded = btns.filter((b) => b.getAttribute('aria-expanded') === 'true');
+            const collapsed = btns.filter((b) => b.getAttribute('aria-expanded') === 'false');
+            return { total: btns.length, expanded, collapsed };
+        }
+
+        async function toggleExpandAll(forceExpand = null) {
+            const table = getTable();
+            if (!table || isBusy) return;
+
+            const state = getExpandState(table);
+            if (state.total === 0) return;
+            const shouldExpand = forceExpand !== null ? forceExpand : state.collapsed.length > 0;
+            const targets = shouldExpand ? state.collapsed : state.expanded;
+            if (targets.length === 0) return;
+
+            if (IS_EXPORTED_SNAPSHOT) {
+                targets.forEach((btn) => setSnapshotRowExpanded(table, btn.closest('tr'), shouldExpand, true));
+                await fullSync();
+                return;
             }
-        }
-    }
 
-    // -------------------------------------------------------------------------
-    // Export Interactive Web Page (.html)
-    // -------------------------------------------------------------------------
+            isBusy = true;
+            isSyncing = true;
+            const restoreSortLater = customSortCol !== null && customSortDir !== null;
+            if (restoreSortLater) restoreOriginalDomOrder(table);
 
-    function absolutizeUrl(raw, originBase = location.origin) {
-        if (!raw) return raw;
-        const trimmed = raw.trim();
-        if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('#') || /^https?:\/\//i.test(trimmed)) {
-            return raw;
-        }
-        try {
-            return new URL(trimmed, originBase).href;
-        } catch {
-            return raw;
-        }
-    }
-
-    function absolutizeElementTreeUrls(root) {
-        const originBase = location.origin;
-        root.querySelectorAll('a[href]').forEach((a) => {
-            const abs = absolutizeUrl(a.getAttribute('href'), originBase);
-            if (abs) a.setAttribute('href', abs);
-            a.setAttribute('target', '_blank');
-            a.setAttribute('rel', 'noopener noreferrer');
-        });
-        root.querySelectorAll('img').forEach((img) => {
-            const rawSrc = img.getAttribute('src') || img.src;
-            const abs = absolutizeUrl(rawSrc, originBase);
-            if (abs) img.setAttribute('src', abs);
-            img.removeAttribute('srcset');
-            img.removeAttribute('loading');
-        });
-    }
-
-    function absolutizeHtmlFragment(html) {
-        if (!html) return '';
-        const tpl = document.createElement('template');
-        tpl.innerHTML = html;
-        absolutizeElementTreeUrls(tpl.content);
-        return tpl.innerHTML;
-    }
-
-    function collectPageStylesHtml() {
-        const styleBlocks = [];
-        const fallbackLinks = [];
-        const originBase = location.origin;
-
-        for (const sheet of Array.from(document.styleSheets)) {
             try {
-                const rules = Array.from(sheet.cssRules || [])
-                    .map((r) => r.cssText)
-                    .join('\n');
-                if (rules) {
-                    const fixedRules = rules.replace(
-                        /url\(\s*(['"]?)\/(?!\/)/g,
-                        `url($1${originBase}/`
-                    );
-                    styleBlocks.push(fixedRules);
+                removeAllSubstituteRows(table);
+                const CHUNK = 35;
+                for (let i = 0; i < targets.length; i += CHUNK) {
+                    const slice = targets.slice(i, i + CHUNK);
+                    slice.forEach((btn) => btn.click());
+                    updateFloatingUI(`${shouldExpand ? 'Expanding' : 'Collapsing'} ${Math.min(i + CHUNK, targets.length)}/${targets.length}...`);
+                    await waitFrames(2);
                 }
-            } catch {
-                if (sheet.href) {
-                    fallbackLinks.push(`<link rel="stylesheet" href="${escapeHtml(sheet.href)}">`);
+                await waitFrames(3);
+            } finally {
+                if (tableObserver) tableObserver.takeRecords();
+                isSyncing = false;
+                isBusy = false;
+            }
+
+            await fullSync();
+        }
+
+        // ---------------------------------------------------------------------
+        // Custom Filter Engine (Creator, Variant, Manual List, Special Cases)
+        // ---------------------------------------------------------------------
+
+        function scanTableFilterMetadata(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return;
+            let currentParentName = '';
+            for (const tr of getRealBodyRows(tbody)) {
+                if (!isChildRow(tr)) {
+                    const info = getRowModelAndVariant(tr);
+                    const creator = getRowCreator(tr, info.modelName);
+                    if (creator) discoveredCreators.add(creator);
+                    currentParentName = info.modelName;
+                    if (info.modelName) discoveredModels.add(info.modelName);
+
+                    const hasButton = Boolean(getExpandButton(tr));
+                    const isStandalone = !hasButton && (!info.variantName || info.variantName === '__standalone__');
+                    if (isStandalone || info.variantName !== '__default__') {
+                        getVariantCategories(info.variantName, isStandalone).forEach((c) => discoveredVariants.add(c));
+                    }
+                } else {
+                    const info = getRowModelAndVariant(tr, currentParentName);
+                    getVariantCategories(info.variantName, false).forEach((c) => discoveredVariants.add(c));
                 }
             }
         }
 
-        const customExportCss = `
-            body { margin: 0; padding: 16px 20px 88px 20px; }
-            .aa-export-banner {
-                max-width: 100%;
-                margin: 0 auto 14px auto;
-                padding: 10px 14px;
-                border-radius: 10px;
-                background: #111827;
-                color: #f9fafb;
-                font-family: system-ui, -apple-system, sans-serif;
-                font-size: 12px;
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: space-between;
-                gap: 8px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.12);
+        function getSortedCreators() {
+            return Array.from(discoveredCreators).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+        }
+
+        function getSortedVariants() {
+            const extras = Array.from(discoveredVariants)
+                .filter((v) => !BASE_VARIANT_ORDER.includes(v))
+                .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+            return [...BASE_VARIANT_ORDER.filter((v) => discoveredVariants.has(v)), ...extras];
+        }
+
+        function getSortedModels() {
+            return Array.from(discoveredModels).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+        }
+
+        function matchesModelNeedle(modelName, needleRaw, knownLowerSet) {
+            const needle = (needleRaw || '').trim().toLowerCase();
+            if (!needle) return false;
+            const modelLower = (modelName || '').toLowerCase();
+            return knownLowerSet.has(needle) ? modelLower === needle : modelLower.includes(needle);
+        }
+
+        function matchesManualNameList(modelName, knownLowerSet) {
+            const enabled = filterState.manual.items.filter((it) => it.enabled).map((it) => it.name);
+            if (enabled.length === 0) return null;
+            return enabled.some((needle) => matchesModelNeedle(modelName, needle, knownLowerSet));
+        }
+
+        function matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet) {
+            const rules = filterState.specialCases.filter((it) => it.enabled);
+            if (rules.length === 0) return false;
+            const varLower =
+                variantName && variantName !== '__default__' && variantName !== '__standalone__'
+                    ? cleanText(variantName).toLowerCase()
+                    : '';
+            for (const rule of rules) {
+                if (!matchesModelNeedle(modelName, rule.model, knownLowerSet)) continue;
+                const ruleVar = (rule.variant || '__any__').trim();
+                if (!ruleVar || ruleVar === '__any__') return true;
+                const ruleVarLower = ruleVar.toLowerCase();
+                if (variantCats.some((c) => c.toLowerCase() === ruleVarLower)) return true;
+                if (varLower && varLower.includes(ruleVarLower)) return true;
             }
-            .aa-export-banner a { color: #60a5fa; text-decoration: underline; }
-            .aa-export-table-wrap {
-                overflow: auto;
-                max-height: calc(100vh - 96px);
-                border-radius: 10px;
-                border: 1px solid rgba(0, 0, 0, 0.1);
-                background: #ffffff;
-                color: #111827;
-            }
-            .aa-export-table-wrap table {
-                width: 100%;
-                border-collapse: separate !important;
-                border-spacing: 0 !important;
-            }
-        `;
+            return false;
+        }
 
-        return [
-            ...fallbackLinks,
-            `<style id="aa-exported-styles">\n${styleBlocks.join('\n').replace(/<\/style/gi, '<\\/style')}\n${customExportCss}\n</style>`,
-        ].join('\n');
-    }
+        function evaluateRowFilter(creator, variantCats, modelName, knownLowerSet, variantName = '') {
+            if (matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet)) return true;
 
-    async function exportToWebHtml() {
-        const table = getTable();
-        if (!table) return;
+            const creatorActive = filterState.creators.mode === 'custom';
+            const variantActive = filterState.variants.mode === 'custom';
+            const manualHit = matchesManualNameList(modelName, knownLowerSet);
+            const manualActive = manualHit !== null;
 
-        const prevShowCai = showCodingAgentIndex;
-        const prevCustomSortCol = customSortCol;
-        const prevCustomSortDir = customSortDir;
-        const origExpandedModels = getExpandState(table).expanded.map((b) => {
-            const tr = b.closest('tr');
-            return tr ? getRowModelAndVariant(tr).modelName : '';
-        }).filter(Boolean);
+            if (!creatorActive && !variantActive && !manualActive) return true;
 
-        const superGroupsMeta = [];
+            const creatorPass = !creatorActive || filterState.creators.selected.includes(creator);
+            const variantPass = !variantActive || variantCats.some((c) => filterState.variants.selected.includes(c));
+            const manualPass = manualActive ? (filterState.manual.includeMode === 'include' ? manualHit : !manualHit) : true;
 
-        isBusy = true;
-        isSyncing = true;
-        try {
-            updateFloatingUI('Preparing Web...');
-            if (prevShowCai) {
-                await ensureSweAtlasScores();
-            }
-            removeAllSubstituteRows(table);
-            if (prevCustomSortCol !== null) restoreOriginalDomOrder(table);
-            removeAllCustomColumns(table);
-            restoreMovedFrontGroups(table);
-            await waitFrames(1);
+            // Creator and Variant ALWAYS intersect cleanly (AND)
+            const facetPass = creatorPass && variantPass;
+            if (!manualActive) return facetPass;
+            if (filterState.manual.includeMode === 'exclude') return facetPass && manualPass;
+            if (filterState.manual.combinator === 'and') return facetPass && manualPass;
+            return creatorActive || variantActive ? facetPass || manualPass : manualPass;
+        }
 
-            // 1. Probe super-header groups & ensure ALL column groups are EXPANDED
-            const { superRow, metricRow } = getHeaderRows(table);
-            if (superRow && metricRow) {
-                const superCount = superRow.querySelectorAll('th').length;
-                for (let gIdx = 0; gIdx < superCount; gIdx++) {
-                    const currentSuperThs = Array.from(superRow.querySelectorAll('th'));
-                    const sth = currentSuperThs[gIdx];
-                    if (!sth) continue;
-                    const label = cleanText(sth.textContent);
-                    const btn = sth.querySelector('button');
+        function countActiveFilterSections() {
+            let count = 0;
+            if (filterState.creators.mode === 'custom') count++;
+            if (filterState.variants.mode === 'custom') count++;
+            if (filterState.manual.items.some((it) => it.enabled)) count++;
+            if (filterState.specialCases.some((it) => it.enabled)) count++;
+            return count;
+        }
 
-                    if (!btn) {
-                        const span = parseInt(sth.getAttribute('colspan') || '1', 10);
-                        superGroupsMeta.push({
-                            gIdx,
-                            label,
-                            hasToggle: false,
-                            initiallyExpanded: true,
-                            expandedCount: span,
-                            collapsedCols: [],
-                            expandedCols: [],
-                            collapsedButtonHtml: '',
-                            expandedButtonHtml: '',
-                        });
-                        continue;
+        // ---------------------------------------------------------------------
+        // Variant Snapshots & Substitute Row Management
+        // ---------------------------------------------------------------------
+
+        function harvestVariantSnapshotsFromVisibleDom(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return;
+            const nativeColNames = getNativeColNames(table);
+            const colSig = nativeColNames.length;
+            const groups = buildRowGroups(tbody);
+
+            for (const g of groups) {
+                if (g.childTrs.length === 0) continue;
+                const parentInfo = getRowModelAndVariant(g.parentTr);
+                if (!parentInfo.modelName) continue;
+                if (IS_EXPORTED_SNAPSHOT && variantSnapshotCache.has(parentInfo.modelName)) continue;
+
+                const variants = [];
+                for (const c of g.childTrs) {
+                    const cInfo = getRowModelAndVariant(c, parentInfo.modelName);
+                    const nativeTds = Array.from(c.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+                    const byColName = new Map();
+                    for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
+                        byColName.set(nativeColNames[i], nativeTds[i].innerHTML);
                     }
+                    variants.push({
+                        variantName: cInfo.variantName,
+                        cats: getVariantCategories(cInfo.variantName, false),
+                        byColName,
+                    });
+                }
+                variantSnapshotCache.set(parentInfo.modelName, { colSig, variants, fromDom: true });
+            }
+        }
 
-                    let startCol = 0;
-                    for (let k = 0; k < gIdx; k++) {
-                        startCol += parseInt(currentSuperThs[k].getAttribute('colspan') || '1', 10);
-                    }
+        async function ensureVariantSnapshots(table) {
+            if (IS_EXPORTED_SNAPSHOT) return;
+            harvestFromReactTable(table, { populateSnapshots: true });
+            harvestVariantSnapshotsFromVisibleDom(table);
+            const colSig = getNativeMetricHeaders(table).length;
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return;
 
-                    const beforeHeaders = getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
-                    const beforeSpan = parseInt(sth.getAttribute('colspan') || '1', 10);
-                    const beforeSlice = beforeHeaders.slice(startCol, startCol + beforeSpan);
-                    const beforeBtnHtml = absolutizeHtmlFragment(btn.innerHTML);
+            const missingBtns = [];
+            for (const tr of getRealBodyRows(tbody)) {
+                if (isChildRow(tr)) continue;
+                const btn = getExpandButton(tr);
+                if (!btn || btn.getAttribute('aria-expanded') !== 'false') continue;
+                const info = getRowModelAndVariant(tr);
+                const snap = variantSnapshotCache.get(info.modelName);
+                if (!snap || snap.colSig !== colSig) missingBtns.push(btn);
+            }
 
-                    btn.click();
+            if (missingBtns.length === 0) return;
+
+            if (customSortCol !== null && customSortDir !== null) restoreOriginalDomOrder(table);
+
+            isSyncing = true;
+            try {
+                const CHUNK = 30;
+                for (let i = 0; i < missingBtns.length; i += CHUNK) {
+                    const slice = missingBtns.slice(i, i + CHUNK);
+                    slice.forEach((b) => b.click());
                     await waitForCondition(
-                        () => getNativeMetricHeaders(table).length !== beforeHeaders.length,
-                        15000,
-                        50
+                        () =>
+                            slice.every((b) => {
+                                if (b.getAttribute('aria-expanded') !== 'true') return false;
+                                const tr = b.closest('tr');
+                                return Boolean(tr && tr.nextElementSibling && isChildRow(tr.nextElementSibling));
+                            }),
+                        4000,
+                        25
                     );
                     await waitFrames(1);
-
-                    const afterSuperTh = superRow.querySelectorAll('th')[gIdx];
-                    const afterBtn = afterSuperTh && afterSuperTh.querySelector('button');
-                    const afterHeaders = getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
-                    const afterSpan = afterSuperTh ? parseInt(afterSuperTh.getAttribute('colspan') || '1', 10) : beforeSpan;
-                    const afterSlice = afterHeaders.slice(startCol, startCol + afterSpan);
-                    const afterBtnHtml = afterBtn ? absolutizeHtmlFragment(afterBtn.innerHTML) : beforeBtnHtml;
-
-                    if (afterHeaders.length > beforeHeaders.length) {
-                        // Was collapsed -> now expanded (leave expanded for capture!)
-                        superGroupsMeta.push({
-                            gIdx,
-                            label,
-                            hasToggle: true,
-                            initiallyExpanded: false,
-                            expandedCount: afterSpan,
-                            collapsedCols: beforeSlice,
-                            expandedCols: afterSlice,
-                            collapsedButtonHtml: beforeBtnHtml,
-                            expandedButtonHtml: afterBtnHtml,
-                        });
-                    } else if (afterHeaders.length < beforeHeaders.length) {
-                        // Was expanded -> click again to restore expanded for capture
-                        const restoreBtn = afterSuperTh && afterSuperTh.querySelector('button');
-                        if (restoreBtn) {
-                            restoreBtn.click();
-                            await waitForCondition(
-                                () => getNativeMetricHeaders(table).length === beforeHeaders.length,
-                                1500,
-                                25
-                            );
-                            await waitFrames(1);
-                        }
-                        superGroupsMeta.push({
-                            gIdx,
-                            label,
-                            hasToggle: true,
-                            initiallyExpanded: true,
-                            expandedCount: beforeSpan,
-                            collapsedCols: afterSlice,
-                            expandedCols: beforeSlice,
-                            collapsedButtonHtml: afterBtnHtml,
-                            expandedButtonHtml: beforeBtnHtml,
-                        });
-                    } else {
-                        superGroupsMeta.push({
-                            gIdx,
-                            label,
-                            hasToggle: false,
-                            initiallyExpanded: true,
-                            expandedCount: beforeSpan,
-                            collapsedCols: beforeSlice,
-                            expandedCols: beforeSlice,
-                            collapsedButtonHtml: beforeBtnHtml,
-                            expandedButtonHtml: beforeBtnHtml,
-                        });
-                    }
                 }
-            }
-
-            // Compute exact keepIndices for each group in final expanded header layout
-            const finalNativeHeaders = getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
-            let colCursor = 0;
-            for (const gMeta of superGroupsMeta) {
-                const startCol = colCursor;
-                const endCol = startCol + gMeta.expandedCount;
-                colCursor = endCol;
-                if (!gMeta.hasToggle) {
-                    gMeta.keepIndices = [];
-                    for (let c = startCol; c < endCol; c++) gMeta.keepIndices.push(c);
-                    continue;
-                }
-                const keepSet = new Set();
-                for (const colTitle of gMeta.collapsedCols) {
-                    for (let c = startCol; c < endCol; c++) {
-                        if (!keepSet.has(c) && finalNativeHeaders[c] === colTitle) {
-                            keepSet.add(c);
-                            break;
-                        }
-                    }
-                }
-                if (keepSet.size === 0 && startCol < endCol) keepSet.add(startCol);
-                gMeta.keepIndices = Array.from(keepSet);
-            }
-
-            // 2. Collapse any currently expanded rows temporarily to capture collapsed defaults across ALL 52 cols
-            updateFloatingUI('Snapshotting rows...');
-            const initiallyExpandedBtns = getExpandState(table).expanded;
-            if (initiallyExpandedBtns.length > 0) {
-                const CHUNK = 45;
-                for (let i = 0; i < initiallyExpandedBtns.length; i += CHUNK) {
-                    initiallyExpandedBtns.slice(i, i + CHUNK).forEach((b) => b.click());
+                harvestFromVisibleDom(table);
+                harvestVariantSnapshotsFromVisibleDom(table);
+                for (let i = 0; i < missingBtns.length; i += CHUNK) {
+                    const slice = missingBtns.slice(i, i + CHUNK);
+                    slice.forEach((b) => b.click());
+                    await waitForCondition(() => slice.every((b) => b.getAttribute('aria-expanded') === 'false'), 4000, 25);
                     await waitFrames(1);
                 }
-                await waitForCondition(
-                    () =>
-                        initiallyExpandedBtns.every((b) => {
-                            if (b.getAttribute('aria-expanded') !== 'false') return false;
-                            const tr = b.closest('tr');
-                            const td = tr && tr.children[1];
-                            return Boolean(td && cleanText(td.textContent) !== '');
-                        }),
-                    3500,
-                    25
-                );
-                await waitFrames(2);
+            } finally {
+                if (tableObserver) tableObserver.takeRecords();
+                isSyncing = false;
             }
+        }
 
-            const collapsedParentsMap = {};
-            const allCollapsedBtns = getExpandState(table).collapsed;
-            for (const btn of allCollapsedBtns) {
-                const tr = btn.closest('tr');
-                if (!tr) continue;
-                const info = getRowModelAndVariant(tr);
-                if (!info.modelName) continue;
-                const tds = Array.from(tr.querySelectorAll('td'));
-                collapsedParentsMap[info.modelName] = {
-                    variantName: info.variantName,
-                    collapsedBtnHtml: absolutizeHtmlFragment(btn.innerHTML),
-                    expandedBtnHtml: '',
-                    tdHtmls: tds.slice(1).map((td) => absolutizeHtmlFragment(td.innerHTML)),
-                };
-            }
-
-            // 3. Expand ALL collapsed rows so every variant row is captured in table DOM
-            if (allCollapsedBtns.length > 0) {
-                const CHUNK = 45;
-                for (let i = 0; i < allCollapsedBtns.length; i += CHUNK) {
-                    allCollapsedBtns.slice(i, i + CHUNK).forEach((b) => b.click());
-                    updateFloatingUI(`Capturing ${Math.min(i + CHUNK, allCollapsedBtns.length)}/${allCollapsedBtns.length}...`);
-                    await waitFrames(1);
+        function removeSubstituteRow(parentTr) {
+            if (!parentTr) return;
+            runWithoutObserving(() => {
+                let removed = false;
+                let prev = parentTr.previousElementSibling;
+                while (prev && prev.hasAttribute(ATTRS.subRow)) {
+                    const toRemove = prev;
+                    prev = prev.previousElementSibling;
+                    toRemove.remove();
+                    removed = true;
                 }
-                await waitForCondition(
-                    () =>
-                        allCollapsedBtns.every((b) => {
-                            if (b.getAttribute('aria-expanded') !== 'true') return false;
-                            const tr = b.closest('tr');
-                            return Boolean(tr && tr.nextElementSibling && isChildRow(tr.nextElementSibling));
-                        }),
-                    3500,
-                    25
-                );
-                await waitFrames(2);
-            }
-
-            // Capture expanded button HTML for each parent row
-            for (const btn of getExpandButtons(table)) {
-                const tr = btn.closest('tr');
-                if (!tr) continue;
-                const info = getRowModelAndVariant(tr);
-                if (info.modelName && collapsedParentsMap[info.modelName]) {
-                    collapsedParentsMap[info.modelName].expandedBtnHtml = absolutizeHtmlFragment(btn.innerHTML);
+                if (removed && parentTr.style.display === 'none') {
+                    parentTr.style.display = '';
                 }
-            }
-
-            // 4. Clone full expanded table, pad child rows to match full column count, and sanitize attributes/URLs
-            updateFloatingUI('Building HTML...');
-            const tableClone = table.cloneNode(true);
-            delete tableClone.dataset.aaHelperAttached;
-            const fullColCount = finalNativeHeaders.length;
-            tableClone.querySelectorAll('tr').forEach((tr) => {
-                tr.style.display = '';
-                tr.removeAttribute(ORIG_INDEX_ATTR);
-                tr.removeAttribute(SUB_ROW_ATTR);
-                tr.classList.remove('animate-in', 'fade-in-0');
             });
-            const cloneTbody = tableClone.querySelector('tbody');
-            if (cloneTbody) {
-                Array.from(cloneTbody.querySelectorAll('tr')).forEach((tr) => {
-                    if (isChildRow(tr)) {
-                        const existing = tr.querySelectorAll('td').length;
-                        for (let c = existing; c < fullColCount; c++) {
-                            const padTd = document.createElement('td');
-                            padTd.className = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
-                            padTd.setAttribute('data-aa-child-pad', '1');
-                            tr.appendChild(padTd);
-                        }
+        }
+
+        function removeAllSubstituteRows(table) {
+            if (!table) return;
+            runWithoutObserving(() => {
+                table.querySelectorAll(`tbody tr[${ATTRS.subRow}]`).forEach((subTr) => {
+                    const next = subTr.nextElementSibling;
+                    subTr.remove();
+                    if (next && !next.hasAttribute(ATTRS.subRow) && !isChildRow(next) && next.style.display === 'none') {
+                        next.style.display = '';
                     }
                 });
-            }
-            tableClone.querySelectorAll(`[${CUSTOM_COL_ATTR}], [${MOVED_COL_ATTR}], [${MOVED_GROUP_ATTR}], [${ORIG_NATIVE_IDX_ATTR}], [${INTEL_ANCHOR_ATTR}]`).forEach((el) => {
-                el.removeAttribute(CUSTOM_COL_ATTR);
-                el.removeAttribute(MOVED_COL_ATTR);
-                el.removeAttribute(MOVED_GROUP_ATTR);
-                el.removeAttribute(ORIG_NATIVE_IDX_ATTR);
-                el.removeAttribute(INTEL_ANCHOR_ATTR);
             });
-            absolutizeElementTreeUrls(tableClone);
+        }
 
-            // 5. Build standalone HTML document
-            const now = new Date();
-            const { fileStamp, displayStamp } = formatExportTimestamp(now);
-            const timeStr = now.toLocaleString();
-            const snapshotId = String(Date.now());
-            const exportConfig = {
-                isExportedSnapshot: true,
-                snapshotId,
-                totalOrigCols: finalNativeHeaders.length,
-                superGroupsMeta,
-                collapsedParentsMap,
-                initialExpandedModels: origExpandedModels,
-                initialShowCai: prevShowCai,
-                initialGroupOrder: [...groupOrder],
-                initialFullWidth: fullWidthMode,
-                initialSweAtlasScores: serializeSweAtlasScores(),
-                initialFilterState: normalizeFilterState(filterState),
-                initialPresets: loadPresets(),
-                initialActivePreset: activePresetName,
+        function upsertSubstituteRow(table, parentTr, modelName, variantEntry) {
+            const nativeColNames = getNativeColNames(table);
+            const activeFields = showZakki ? getActiveZakkiFields() : [];
+
+            runWithoutObserving(() => {
+                let prev = parentTr.previousElementSibling;
+                while (prev && prev.hasAttribute(ATTRS.subRow)) {
+                    const toRemove = prev;
+                    prev = prev.previousElementSibling;
+                    toRemove.remove();
+                }
+
+                const subTr = parentTr.cloneNode(true);
+                subTr.setAttribute(ATTRS.subRow, '1');
+                subTr.setAttribute(ATTRS.subVariant, variantEntry.variantName);
+                subTr.style.display = '';
+
+                const subBtnRef = subTr.querySelector('td:first-child button[aria-expanded]');
+                const span = subBtnRef && subBtnRef.querySelector('span.text-neutral-500');
+                if (span) {
+                    span.textContent = variantEntry.variantName;
+                } else if (subBtnRef && variantEntry.variantName && variantEntry.variantName !== '__default__') {
+                    const newSpan = document.createElement('span');
+                    newSpan.className = 'font-normal text-neutral-500';
+                    newSpan.textContent = variantEntry.variantName;
+                    const chevron = subBtnRef.querySelector('svg');
+                    subBtnRef.insertBefore(document.createTextNode(' '), chevron || null);
+                    subBtnRef.insertBefore(newSpan, chevron || null);
+                }
+
+                const nativeTds = Array.from(subTr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+                for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
+                    const colName = nativeColNames[i];
+                    if (variantEntry.byColName.has(colName)) {
+                        nativeTds[i].innerHTML = variantEntry.byColName.get(colName);
+                    }
+                }
+
+                if (activeFields.length > 0) {
+                    updateZakkiCellsInRow(subTr, modelName, variantEntry.variantName, false, false, activeFields);
+                }
+
+                if (subBtnRef) {
+                    subBtnRef.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        removeAllSubstituteRows(table);
+                        if (customSortCol !== null && customSortDir !== null) {
+                            restoreOriginalDomOrder(table);
+                            queueMicrotask(() => stampOriginalOrder(table));
+                        }
+                        const realBtn = getExpandButton(parentTr);
+                        if (realBtn) realBtn.click();
+                    });
+                }
+
+                if (parentTr.style.display !== 'none') parentTr.style.display = 'none';
+                if (parentTr.parentNode) parentTr.parentNode.insertBefore(subTr, parentTr);
+            });
+        }
+
+        function applyCustomFilters(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return;
+
+            scanTableFilterMetadata(table);
+            const knownLowerSet = new Set(Array.from(discoveredModels).map((m) => m.toLowerCase()));
+            const colSig = getNativeMetricHeaders(table).length;
+            const groups = buildRowGroups(tbody);
+
+            let visibleDataRows = 0;
+            let totalDataRows = 0;
+
+            for (const g of groups) {
+                const parentInfo = getRowModelAndVariant(g.parentTr);
+                const modelName = parentInfo.modelName;
+                const creator = getRowCreator(g.parentTr, modelName);
+
+                if (g.childTrs.length > 0) {
+                    removeSubstituteRow(g.parentTr);
+                    let anyChildVisible = false;
+                    for (const c of g.childTrs) {
+                        totalDataRows++;
+                        const cInfo = getRowModelAndVariant(c, modelName);
+                        const cats = getVariantCategories(cInfo.variantName, false);
+                        const pass = evaluateRowFilter(creator, cats, modelName, knownLowerSet, cInfo.variantName);
+                        const desiredDisplay = pass ? '' : 'none';
+                        if (c.style.display !== desiredDisplay) c.style.display = desiredDisplay;
+                        if (pass) {
+                            anyChildVisible = true;
+                            visibleDataRows++;
+                        }
+                    }
+                    const parentDisplay = anyChildVisible ? '' : 'none';
+                    if (g.parentTr.style.display !== parentDisplay) g.parentTr.style.display = parentDisplay;
+                } else {
+                    totalDataRows++;
+                    const hasExpandBtn = Boolean(getExpandButton(g.parentTr));
+                    if (!hasExpandBtn) {
+                        removeSubstituteRow(g.parentTr);
+                        const isStandalone =
+                            !parentInfo.variantName || parentInfo.variantName === '__standalone__' || parentInfo.variantName === '__default__';
+                        const cats = getVariantCategories(parentInfo.variantName, isStandalone);
+                        const pass = evaluateRowFilter(creator, cats, modelName, knownLowerSet, parentInfo.variantName);
+                        const desiredDisplay = pass ? '' : 'none';
+                        if (g.parentTr.style.display !== desiredDisplay) g.parentTr.style.display = desiredDisplay;
+                        if (pass) visibleDataRows++;
+                    } else {
+                        const origCats = getVariantCategories(parentInfo.variantName, false);
+                        const origPass = evaluateRowFilter(creator, origCats, modelName, knownLowerSet, parentInfo.variantName);
+                        if (origPass) {
+                            removeSubstituteRow(g.parentTr);
+                            if (g.parentTr.style.display !== '') g.parentTr.style.display = '';
+                            visibleDataRows++;
+                        } else {
+                            const snap = variantSnapshotCache.get(modelName);
+                            let matchVariant = null;
+                            if (snap && (IS_EXPORTED_SNAPSHOT || snap.colSig === colSig)) {
+                                matchVariant =
+                                    snap.variants.find((v) => matchesSpecialCase(modelName, v.cats, v.variantName, knownLowerSet)) ||
+                                    snap.variants.find((v) => evaluateRowFilter(creator, v.cats, modelName, knownLowerSet, v.variantName));
+                            }
+                            if (matchVariant) {
+                                upsertSubstituteRow(table, g.parentTr, modelName, matchVariant);
+                                visibleDataRows++;
+                            } else {
+                                removeSubstituteRow(g.parentTr);
+                                if (g.parentTr.style.display !== 'none') g.parentTr.style.display = 'none';
+                            }
+                        }
+                    }
+                }
+            }
+
+            filterCounts = { visible: visibleDataRows, total: totalDataRows };
+        }
+
+        // ---------------------------------------------------------------------
+        // XLSX Export (Respects Hide Native / Show Native & Hide zakki / Show zakki)
+        // ---------------------------------------------------------------------
+
+        function formatExportTimestamp(date = new Date()) {
+            const pad = (n) => String(n).padStart(2, '0');
+            const datePart = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+            const hh = pad(date.getHours());
+            const mm = pad(date.getMinutes());
+            const ss = pad(date.getSeconds());
+            return { fileStamp: `${datePart}_${hh}-${mm}-${ss}`, displayStamp: `${datePart} ${hh}:${mm}:${ss}` };
+        }
+
+        function buildExcelCell(rawText) {
+            const txt = cleanText(rawText);
+            if (!txt || txt === '--') return { t: 's', v: txt || '--' };
+
+            if (/^\$-?[\d,]+(\.\d+)?$/.test(txt)) {
+                const numStr = txt.replace(/[$,]/g, '');
+                const num = parseFloat(numStr);
+                if (Number.isFinite(num)) {
+                    const dec = (numStr.split('.')[1] || '').length;
+                    return { t: 'n', v: num, z: dec > 0 ? `$#,##0.${'0'.repeat(dec)}` : '$#,##0' };
+                }
+            }
+            if (/^-?[\d,]+(\.\d+)?%$/.test(txt)) {
+                const numStr = txt.replace(/[,%]/g, '');
+                const num = parseFloat(numStr);
+                if (Number.isFinite(num)) {
+                    const dec = (numStr.split('.')[1] || '').length;
+                    return { t: 'n', v: num / 100, z: dec > 0 ? `0.${'0'.repeat(dec)}%` : '0%' };
+                }
+            }
+            if (/^-?[\d,]+(\.\d+)?$/.test(txt)) {
+                const numStr = txt.replace(/,/g, '');
+                const num = parseFloat(numStr);
+                if (Number.isFinite(num)) {
+                    const dec = (numStr.split('.')[1] || '').length;
+                    const intPart = txt.includes(',') ? '#,##0' : '0';
+                    return { t: 'n', v: num, z: dec > 0 ? `${intPart}.${'0'.repeat(dec)}` : intPart };
+                }
+            }
+            return { t: 's', v: txt };
+        }
+
+        function extractFurtherAnalysisUrls(td) {
+            if (!td) return { modelUrl: '', providersUrl: '' };
+            let modelUrl = '';
+            let providersUrl = '';
+            for (const a of td.querySelectorAll('a[href]')) {
+                const href = a.getAttribute('href') || '';
+                const fullUrl = href.startsWith('http') ? href : `${location.origin}${href}`;
+                if (cleanText(a.textContent).toLowerCase().includes('provider') || fullUrl.includes('/providers')) {
+                    providersUrl = fullUrl;
+                } else {
+                    modelUrl = fullUrl;
+                }
+            }
+            return { modelUrl, providersUrl };
+        }
+
+        function buildUrlCell(url) {
+            if (!url) return { t: 's', v: '' };
+            return { t: 's', v: url, l: { Target: url, Tooltip: url } };
+        }
+
+        function buildCellForExport(td) {
+            if (!td) return buildExcelCell('');
+            const zakkiCol = td.getAttribute(ATTRS.zakkiCol);
+            if (
+                zakkiCol === 'custom:cai-per-cost' ||
+                zakkiCol === 'custom:cost-per-time' ||
+                zakkiCol === 'custom:avg-tok-min' ||
+                zakkiCol === 'custom:total-tok-out'
+            ) {
+                const rawScore = td.getAttribute(ATTRS.sortVal);
+                if (rawScore !== null && rawScore !== '') {
+                    const num = parseFloat(rawScore);
+                    if (Number.isFinite(num)) {
+                        let fmt = '#,##0';
+                        if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
+                        else if (zakkiCol === 'custom:cost-per-time') fmt = '$#,##0.0" / min"';
+                        return { t: 'n', v: num, z: fmt };
+                    }
+                }
+                return { t: 's', v: cleanText(td.textContent) || '--' };
+            }
+            return buildExcelCell(td.textContent);
+        }
+
+        async function exportToXlsx() {
+            if (typeof XLSX === 'undefined') {
+                alert('SheetJS (XLSX) belum termuat. Silakan refresh halaman.');
+                return;
+            }
+            const table = getTable();
+            if (!table) return;
+
+            isBusy = true;
+            try {
+                const expandState = getExpandState(table);
+                if (expandState.collapsed.length > 0) {
+                    updateFloatingUI('Expanding all rows...');
+                    await toggleExpandAll(true);
+                }
+
+                await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
+                syncZakkiGroup(table);
+                if (customSortCol && customSortDir) applyCustomSort(table);
+                applyCustomFilters(table);
+
+                updateFloatingUI('Generating .xlsx...');
+
+                const { metricRow } = getHeaderRows(table);
+                const allThs = Array.from(metricRow.querySelectorAll('th'));
+
+                // Determine visible column indices based on hideNative / showZakki state
+                const includeColIdx = [];
+                const headerNames = [];
+                allThs.forEach((th, idx) => {
+                    const isZakkiCol = th.hasAttribute(ATTRS.zakkiCol);
+                    if (idx === 0) {
+                        includeColIdx.push(idx);
+                        headerNames.push(cleanText(th.textContent));
+                    } else if (isZakkiCol && showZakki) {
+                        includeColIdx.push(idx);
+                        headerNames.push(cleanText(th.textContent));
+                    } else if (!isZakkiCol && !hideNative) {
+                        includeColIdx.push(idx);
+                        headerNames.push(cleanText(th.textContent));
+                    }
+                });
+
+                const excelHeaders = [];
+                const colExportPlan = [];
+                includeColIdx.forEach((domIdx, pos) => {
+                    const th = allThs[domIdx];
+                    const name = headerNames[pos];
+                    const colAttr = th.getAttribute(ATTRS.zakkiCol);
+                    const isActions = colAttr === 'native:actions' || (!colAttr && name.toLowerCase() === 'further analysis');
+                    if (pos === 0) {
+                        excelHeaders.push('Model', 'Variant', 'Creator');
+                        colExportPlan.push({ domIdx, kind: 'model' });
+                    } else if (isActions) {
+                        excelHeaders.push('Model URL', 'Providers URL');
+                        colExportPlan.push({ domIdx, kind: 'actions' });
+                    } else {
+                        excelHeaders.push(name);
+                        colExportPlan.push({ domIdx, kind: 'metric' });
+                    }
+                });
+
+                const tbody = table.querySelector('tbody');
+                const trs = getRealBodyRows(tbody);
+                const sheetRows = [];
+                let currentParent = null;
+
+                for (const tr of trs) {
+                    const isHidden = tr.style.display === 'none';
+                    const tds = Array.from(tr.querySelectorAll('td'));
+                    const childMode = isChildRow(tr);
+
+                    if (!childMode) {
+                        const info = getRowModelAndVariant(tr);
+                        const creator = getRowCreator(tr, info.modelName);
+                        if (isExpandedParentRow(tr)) {
+                            currentParent = { modelName: info.modelName, creator, tds };
+                            continue;
+                        }
+                        currentParent = null;
+                        if (isHidden) continue;
+
+                        const variantText =
+                            info.variantName && info.variantName !== '__standalone__' && info.variantName !== '__default__'
+                                ? info.variantName
+                                : '';
+                        const rowCells = [];
+                        for (const p of colExportPlan) {
+                            if (p.kind === 'model') {
+                                rowCells.push({ t: 's', v: info.modelName }, { t: 's', v: variantText }, { t: 's', v: creator });
+                            } else if (p.kind === 'actions') {
+                                const urls = extractFurtherAnalysisUrls(tds[p.domIdx]);
+                                rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
+                            } else {
+                                rowCells.push(buildCellForExport(tds[p.domIdx]));
+                            }
+                        }
+                        sheetRows.push(rowCells);
+                    } else {
+                        if (isHidden) continue;
+                        const info = getRowModelAndVariant(tr, currentParent ? currentParent.modelName : '');
+                        const parentTds = currentParent ? currentParent.tds : [];
+                        const modelName = currentParent ? currentParent.modelName : '';
+                        const creator = currentParent ? currentParent.creator : '';
+                        const childLen = tds.length;
+
+                        const rowCells = [];
+                        for (const p of colExportPlan) {
+                            const sourceTd =
+                                p.domIdx < childLen && !tds[p.domIdx].hasAttribute('data-aa-child-pad')
+                                    ? tds[p.domIdx]
+                                    : parentTds[p.domIdx];
+                            if (p.kind === 'model') {
+                                rowCells.push({ t: 's', v: modelName }, { t: 's', v: info.variantName }, { t: 's', v: creator });
+                            } else if (p.kind === 'actions') {
+                                const urls = extractFurtherAnalysisUrls(sourceTd);
+                                rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
+                            } else {
+                                rowCells.push(buildCellForExport(sourceTd));
+                            }
+                        }
+                        sheetRows.push(rowCells);
+                    }
+                }
+
+                const aoa = [excelHeaders.map((h) => ({ t: 's', v: h })), ...sheetRows];
+                const ws = XLSX.utils.aoa_to_sheet(aoa);
+                ws['!autofilter'] = {
+                    ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: sheetRows.length, c: excelHeaders.length - 1 } }),
+                };
+                ws['!cols'] = excelHeaders.map((h, colIdx) => {
+                    if (colIdx === 0) return { wch: 32 };
+                    if (h === 'Variant') return { wch: 24 };
+                    if (h === 'Creator') return { wch: 18 };
+                    if (h === 'Model URL' || h === 'Providers URL') return { wch: 48 };
+                    let maxLen = h.length;
+                    for (let r = 0; r < Math.min(sheetRows.length, 50); r++) {
+                        const c = sheetRows[r][colIdx];
+                        if (c && c.v !== undefined) maxLen = Math.max(maxLen, String(c.v).length + 2);
+                    }
+                    return { wch: Math.min(Math.max(maxLen, 12), 34) };
+                });
+
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, 'Models Leaderboard');
+                const { fileStamp } = formatExportTimestamp();
+                XLSX.writeFile(wb, `artificialanalysis-models-${fileStamp}.xlsx`);
+            } finally {
+                isBusy = false;
+                updateFloatingUI();
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // Export Interactive Web Snapshot (.html)
+        // ---------------------------------------------------------------------
+
+        function insertElByOrigColIdx(parentEl, el, selector, origColIdx) {
+            const siblings = Array.from(parentEl.querySelectorAll(`${selector}[${ATTRS.origColIdx}]`));
+            const nextSib = siblings.find((s) => parseInt(s.getAttribute(ATTRS.origColIdx) || '0', 10) > origColIdx) || null;
+            parentEl.insertBefore(el, nextSib);
+        }
+
+        function setSnapshotRowExpanded(table, parentTr, expand, skipSync = false) {
+            if (!table || !parentTr) return;
+            const btn = getExpandButton(parentTr);
+            const entry = snapshotRowChildrenMap.get(parentTr);
+            if (!btn || !entry) return;
+
+            const isCurrentlyExpanded = btn.getAttribute('aria-expanded') === 'true';
+            if (isCurrentlyExpanded === expand) return;
+
+            const info = getRowModelAndVariant(parentTr);
+            const snapMeta = cfg.collapsedParentsMap && cfg.collapsedParentsMap[info.modelName];
+            btn.setAttribute('aria-expanded', expand ? 'true' : 'false');
+
+            const origTds = Array.from(parentTr.querySelectorAll(`td[${ATTRS.origColIdx}]`));
+            if (!expand) {
+                origTds.slice(1).forEach((td) => {
+                    const oIdx = parseInt(td.getAttribute(ATTRS.origColIdx) || '-1', 10);
+                    if (snapMeta && snapMeta.tdHtmls && snapMeta.tdHtmls[oIdx - 1] !== undefined) {
+                        td.innerHTML = snapMeta.tdHtmls[oIdx - 1];
+                    }
+                    td.removeAttribute('rowspan');
+                });
+                if (snapMeta && snapMeta.collapsedBtnHtml) btn.innerHTML = snapMeta.collapsedBtnHtml;
+                entry.forEach((cTr) => {
+                    cTr.setAttribute(ATTRS.snapCollapsed, '1');
+                    cTr.style.display = 'none';
+                });
+            } else {
+                const spanSize = 1 + entry.length;
+                origTds.slice(1).forEach((td) => {
+                    const oIdx = parseInt(td.getAttribute(ATTRS.origColIdx) || '-1', 10);
+                    const gInfo = snapshotColGroups.find((g) => oIdx >= g.startCol && oIdx < g.endCol);
+                    const isTrailing = gInfo && !gInfo.hasToggle;
+                    if (isTrailing) td.setAttribute('rowspan', String(spanSize));
+                    else {
+                        td.innerHTML = '';
+                        td.removeAttribute('rowspan');
+                    }
+                });
+                if (snapMeta && snapMeta.expandedBtnHtml) btn.innerHTML = snapMeta.expandedBtnHtml;
+                entry.forEach((cTr) => {
+                    cTr.removeAttribute(ATTRS.snapCollapsed);
+                    cTr.style.display = '';
+                });
+            }
+
+            if (!skipSync) fullSync();
+        }
+
+        function toggleSnapshotColGroup(table, gIdx) {
+            const grp = snapshotColGroups.find((g) => g.gIdx === gIdx);
+            if (!grp || !grp.hasToggle) return;
+            const { metricRow } = getHeaderRows(table);
+            const tbody = table.querySelector('tbody');
+            if (!metricRow || !tbody) return;
+
+            removeAllSubstituteRows(table);
+            removeZakkiGroup(table);
+
+            grp.expanded = !grp.expanded;
+            const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}])`));
+
+            for (let origColIdx = grp.startCol; origColIdx < grp.endCol; origColIdx++) {
+                if (grp.keepIndices.has(origColIdx)) continue;
+                if (grp.expanded) {
+                    const th = snapshotDetachedThs.get(origColIdx);
+                    if (th) {
+                        insertElByOrigColIdx(metricRow, th, 'th', origColIdx);
+                        snapshotDetachedThs.delete(origColIdx);
+                    }
+                    for (const tr of allBodyRows) {
+                        const detachedMap = snapshotDetachedTds.get(tr);
+                        if (detachedMap && detachedMap.has(origColIdx)) {
+                            insertElByOrigColIdx(tr, detachedMap.get(origColIdx), 'td', origColIdx);
+                            detachedMap.delete(origColIdx);
+                        }
+                    }
+                } else {
+                    const th = metricRow.querySelector(`th[${ATTRS.origColIdx}="${origColIdx}"]`);
+                    if (th) {
+                        snapshotDetachedThs.set(origColIdx, th);
+                        th.remove();
+                    }
+                    for (const tr of allBodyRows) {
+                        const td = tr.querySelector(`td[${ATTRS.origColIdx}="${origColIdx}"]`);
+                        if (td) {
+                            if (!snapshotDetachedTds.has(tr)) snapshotDetachedTds.set(tr, new Map());
+                            snapshotDetachedTds.get(tr).set(origColIdx, td);
+                            td.remove();
+                        }
+                    }
+                }
+            }
+
+            const visibleInGroup = grp.expanded ? grp.endCol - grp.startCol : grp.keepIndices.size;
+            grp.superTh.setAttribute('colspan', String(Math.max(1, visibleInGroup)));
+            const btn = grp.superTh.querySelector('button');
+            if (btn) {
+                const html = grp.expanded ? grp.expandedButtonHtml : grp.collapsedButtonHtml;
+                if (html) btn.innerHTML = html;
+            }
+
+            if (!grp.expanded && nativeSortOrigColIdx !== null) {
+                if (!metricRow.querySelector(`th[${ATTRS.origColIdx}="${nativeSortOrigColIdx}"]`)) {
+                    nativeSortOrigColIdx = null;
+                    nativeSortDir = null;
+                    restoreOriginalDomOrder(table);
+                }
+            }
+
+            fullSync();
+        }
+
+        function updateAllNativeSortButtons(table) {
+            const { metricRow } = getHeaderRows(table);
+            if (!metricRow) return;
+            metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`).forEach((th) => {
+                const origIdx = parseInt(th.getAttribute(ATTRS.origColIdx) || '-1', 10);
+                const btn = th.querySelector('button');
+                if (!btn) return;
+                const dir = origIdx === nativeSortOrigColIdx ? nativeSortDir : null;
+                const svgs = btn.querySelectorAll('svg');
+                const arrowSvg =
+                    Array.from(svgs).find((s) => /arrow-(up|down)/i.test(s.getAttribute('class') || '')) || svgs[svgs.length - 1];
+                if (arrowSvg) {
+                    const tpl = document.createElement('template');
+                    tpl.innerHTML = createSortIconSvg(dir);
+                    arrowSvg.replaceWith(tpl.content.firstElementChild);
+                }
+            });
+        }
+
+        function cycleNativeSort(table, origColIdx) {
+            customSortCol = null;
+            customSortDir = null;
+            updateAllZakkiSortButtons(table);
+
+            const defaultFirstDir = origColIdx === 0 ? 'asc' : 'desc';
+            const secondDir = defaultFirstDir === 'desc' ? 'asc' : 'desc';
+
+            if (nativeSortOrigColIdx !== origColIdx) {
+                if (nativeSortOrigColIdx === null) stampOriginalOrder(table);
+                nativeSortOrigColIdx = origColIdx;
+                nativeSortDir = defaultFirstDir;
+            } else if (nativeSortDir === defaultFirstDir) {
+                nativeSortDir = secondDir;
+            } else {
+                nativeSortOrigColIdx = null;
+                nativeSortDir = null;
+            }
+
+            applyNativeSort(table);
+            updateAllNativeSortButtons(table);
+        }
+
+        function applyNativeSort(table) {
+            if (!table) return;
+            if (nativeSortOrigColIdx === null || !nativeSortDir) {
+                restoreOriginalDomOrder(table);
+                return;
+            }
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return;
+
+            const colIdx = nativeSortOrigColIdx;
+            const isTextCol = colIdx === 0;
+            const dir = nativeSortDir;
+            const groups = buildRowGroups(tbody);
+
+            const readCellSortVal = (tr, fallbackParentTr) => {
+                if (isTextCol) {
+                    const info = getRowModelAndVariant(tr);
+                    return info.modelName ? info.modelName.toLowerCase() : null;
+                }
+                const td =
+                    tr.querySelector(`td[${ATTRS.origColIdx}="${colIdx}"]`) ||
+                    (fallbackParentTr && fallbackParentTr.querySelector(`td[${ATTRS.origColIdx}="${colIdx}"]`));
+                const txt = cleanText(td ? td.textContent : '');
+                const num = parseGenericSortNum(txt);
+                return num !== null ? num : txt && txt !== '--' ? txt.toLowerCase() : null;
             };
 
-            const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
-            const safeConfigJson = JSON.stringify(exportConfig).replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
-            const htmlClass = escapeHtml(document.documentElement.className || '');
-            const bodyClass = escapeHtml(document.body.className || '');
-            const stylesHtml = collectPageStylesHtml();
+            groups.forEach((g) => {
+                if (g.childTrs.length > 0) {
+                    g.childTrs.sort((a, b) => compareSortVals(readCellSortVal(a, g.parentTr), readCellSortVal(b, g.parentTr), dir));
+                    const vals = g.childTrs.map((c) => readCellSortVal(c, g.parentTr)).filter((v) => v !== null);
+                    if (vals.length === 0) g.sortVal = null;
+                    else if (vals.every((v) => typeof v === 'number')) g.sortVal = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
+                    else g.sortVal = vals[0];
+                } else {
+                    g.sortVal = readCellSortVal(g.subTr || g.parentTr, null);
+                }
+            });
 
-            const fullHtml = `<!DOCTYPE html>
-<html class="${htmlClass}">
+            groups.sort((a, b) => {
+                const diff = compareSortVals(a.sortVal, b.sortVal, dir);
+                return diff !== 0 ? diff : a.origIdx - b.origIdx;
+            });
+
+            runWithoutObserving(() => {
+                const frag = document.createDocumentFragment();
+                for (const g of groups) {
+                    if (g.subTr) frag.appendChild(g.subTr);
+                    frag.appendChild(g.parentTr);
+                    if (g.childTrs.length > 0) g.childTrs.forEach((c) => frag.appendChild(c));
+                    else if (snapshotRowChildrenMap.has(g.parentTr)) snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
+                }
+                tbody.appendChild(frag);
+            });
+        }
+
+        function initSnapshotModel(table) {
+            if (!IS_EXPORTED_SNAPSHOT || snapshotInitialized || !table) return;
+            snapshotInitialized = true;
+
+            const { superRow, metricRow } = getHeaderRows(table);
+            const tbody = table.querySelector('tbody');
+            if (!superRow || !metricRow || !tbody) return;
+
+            harvestFromVisibleDom(table);
+            harvestVariantSnapshotsFromVisibleDom(table);
+
+            let currentParent = null;
+            for (const tr of Array.from(tbody.querySelectorAll('tr'))) {
+                if (!isChildRow(tr)) {
+                    currentParent = tr;
+                    if (getExpandButton(tr)) snapshotRowChildrenMap.set(tr, []);
+                } else if (currentParent && snapshotRowChildrenMap.has(currentParent)) {
+                    snapshotRowChildrenMap.get(currentParent).push(tr);
+                }
+            }
+
+            Array.from(metricRow.querySelectorAll('th')).forEach((th, idx) => th.setAttribute(ATTRS.origColIdx, String(idx)));
+            for (const tr of Array.from(tbody.querySelectorAll('tr'))) {
+                Array.from(tr.querySelectorAll('td')).forEach((td, idx) => td.setAttribute(ATTRS.origColIdx, String(idx)));
+            }
+
+            const superThs = Array.from(superRow.querySelectorAll('th'));
+            const metaList = Array.isArray(cfg.superGroupsMeta) ? cfg.superGroupsMeta : [];
+            let cursor = 0;
+            superThs.forEach((superTh, gIdx) => {
+                const meta = metaList[gIdx];
+                const span = meta ? meta.expandedCount : parseInt(superTh.getAttribute('colspan') || '1', 10);
+                snapshotColGroups.push({
+                    gIdx,
+                    superTh,
+                    hasToggle: Boolean(meta && meta.hasToggle),
+                    expanded: true,
+                    startCol: cursor,
+                    endCol: cursor + span,
+                    keepIndices: new Set(meta && Array.isArray(meta.keepIndices) ? meta.keepIndices : [cursor]),
+                    collapsedButtonHtml: meta ? meta.collapsedButtonHtml : '',
+                    expandedButtonHtml: meta ? meta.expandedButtonHtml : '',
+                });
+                cursor += span;
+            });
+
+            // Restore initial collapsed native groups cleanly
+            for (let gIdx = 0; gIdx < snapshotColGroups.length; gIdx++) {
+                const meta = metaList[gIdx];
+                if (meta && meta.hasToggle && !meta.initiallyExpanded) {
+                    const grp = snapshotColGroups[gIdx];
+                    grp.expanded = false;
+                    const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}])`));
+                    for (let cIdx = grp.startCol; cIdx < grp.endCol; cIdx++) {
+                        if (grp.keepIndices.has(cIdx)) continue;
+                        const th = metricRow.querySelector(`th[${ATTRS.origColIdx}="${cIdx}"]`);
+                        if (th) {
+                            snapshotDetachedThs.set(cIdx, th);
+                            th.remove();
+                        }
+                        for (const tr of allBodyRows) {
+                            const td = tr.querySelector(`td[${ATTRS.origColIdx}="${cIdx}"]`);
+                            if (td) {
+                                if (!snapshotDetachedTds.has(tr)) snapshotDetachedTds.set(tr, new Map());
+                                snapshotDetachedTds.get(tr).set(cIdx, td);
+                                td.remove();
+                            }
+                        }
+                    }
+                    grp.superTh.setAttribute('colspan', String(Math.max(1, grp.keepIndices.size)));
+                    const btn = grp.superTh.querySelector('button');
+                    if (btn && grp.collapsedButtonHtml) btn.innerHTML = grp.collapsedButtonHtml;
+                }
+            }
+
+            stampOriginalOrder(table);
+            const expandedSet = new Set(Array.isArray(cfg.initialExpandedModels) ? cfg.initialExpandedModels : []);
+            for (const parentTr of snapshotRowChildrenMap.keys()) {
+                const info = getRowModelAndVariant(parentTr);
+                if (!expandedSet.has(info.modelName)) {
+                    setSnapshotRowExpanded(table, parentTr, false, true);
+                }
+            }
+        }
+
+        function absolutizeUrl(raw, originBase = location.origin) {
+            if (!raw) return raw;
+            const trimmed = raw.trim();
+            if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('#') || /^https?:\/\//i.test(trimmed)) {
+                return raw;
+            }
+            try {
+                return new URL(trimmed, originBase).href;
+            } catch {
+                return raw;
+            }
+        }
+
+        function absolutizeElementTreeUrls(root) {
+            if (!root) return;
+            root.querySelectorAll('[href]').forEach((el) => {
+                const href = el.getAttribute('href');
+                if (href) el.setAttribute('href', absolutizeUrl(href));
+            });
+            root.querySelectorAll('[src]').forEach((el) => {
+                const src = el.getAttribute('src');
+                if (src) el.setAttribute('src', absolutizeUrl(src));
+            });
+            root.querySelectorAll('[srcset]').forEach((el) => {
+                const srcset = el.getAttribute('srcset');
+                if (!srcset) return;
+                const fixed = srcset
+                    .split(',')
+                    .map((part) => {
+                        const segs = part.trim().split(/\s+/);
+                        if (!segs[0]) return part;
+                        segs[0] = absolutizeUrl(segs[0]);
+                        return segs.join(' ');
+                    })
+                    .join(', ');
+                el.setAttribute('srcset', fixed);
+            });
+        }
+
+        function absolutizeHtmlFragment(html) {
+            if (!html) return '';
+            const tpl = document.createElement('template');
+            tpl.innerHTML = html;
+            absolutizeElementTreeUrls(tpl.content);
+            return tpl.innerHTML;
+        }
+
+        function collectPageStylesHtml() {
+            const styleBlocks = [];
+            const linkTags = [];
+
+            for (const sheet of Array.from(document.styleSheets || [])) {
+                try {
+                    const rules = sheet.cssRules;
+                    if (rules && rules.length > 0) {
+                        styleBlocks.push(Array.from(rules).map((r) => r.cssText).join('\n'));
+                        continue;
+                    }
+                } catch {
+                    // CORS stylesheet
+                }
+                if (sheet.href) {
+                    linkTags.push(`<link rel="stylesheet" href="${escapeHtml(absolutizeUrl(sheet.href))}">`);
+                }
+            }
+
+            if (styleBlocks.length === 0) {
+                document.querySelectorAll('link[rel="stylesheet"]').forEach((l) => {
+                    const href = l.getAttribute('href');
+                    if (href) linkTags.push(`<link rel="stylesheet" href="${escapeHtml(absolutizeUrl(href))}">`);
+                });
+                document.querySelectorAll('style').forEach((s) => {
+                    if (s.id !== 'aa-helper-v2-styles' && s.textContent) styleBlocks.push(s.textContent);
+                });
+            }
+
+            const customExportCss = `
+                body { margin: 0; padding: 0 16px 76px 16px; }
+                .aa-export-banner {
+                    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+                    gap: 8px; padding: 10px 14px; margin: 12px 0; border-radius: 10px;
+                    background: #111827; color: #f9fafb; font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
+                }
+                .aa-export-banner a { color: #93c5fd; text-decoration: underline; }
+                .aa-export-table-wrap { overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
+            `;
+
+            return [
+                ...linkTags,
+                `<style id="aa-exported-styles">\n${styleBlocks.join('\n').replace(/<\/style/gi, '<\\/style')}\n${customExportCss}\n</style>`,
+            ].join('\n');
+        }
+
+        function serializeRowDataForSnapshot() {
+            const out = {};
+            for (const [k, entry] of rowDataCache.entries()) {
+                const nativeObj = {};
+                if (entry.nativeCells) {
+                    for (const [cid, cell] of entry.nativeCells.entries()) {
+                        nativeObj[cid] = {
+                            text: cell.text,
+                            html: cell.isActions ? absolutizeHtmlFragment(cell.html) : cell.html,
+                            num: cell.num,
+                            isActions: Boolean(cell.isActions),
+                        };
+                    }
+                }
+                out[k] = {
+                    fc: entry.fc,
+                    tb: entry.tb,
+                    cost: entry.cost,
+                    time: entry.time,
+                    avgTokS: entry.avgTokS,
+                    hasIntel: Boolean(entry.hasIntel),
+                    nativeCells: nativeObj,
+                };
+            }
+            return out;
+        }
+
+        async function exportToWebHtml() {
+            const table = getTable();
+            if (!table) return;
+
+            const prevShowZakki = showZakki;
+            const prevHideNative = hideNative;
+            const prevCustomSortCol = customSortCol;
+            const prevCustomSortDir = customSortDir;
+            const origExpandedModels = getExpandState(table).expanded
+                .map((b) => {
+                    const tr = b.closest('tr');
+                    return tr ? getRowModelAndVariant(tr).modelName : '';
+                })
+                .filter(Boolean);
+
+            const superGroupsMeta = [];
+            isBusy = true;
+            isSyncing = true;
+
+            try {
+                updateFloatingUI('Preparing Web...');
+                await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
+
+                removeAllSubstituteRows(table);
+                if (prevCustomSortCol !== null) restoreOriginalDomOrder(table);
+                removeZakkiGroup(table);
+                await waitFrames(1);
+
+                // 1. Ensure all super-groups are expanded for complete snapshot capture
+                const { superRow, metricRow } = getHeaderRows(table);
+                if (superRow && metricRow) {
+                    const superCount = superRow.querySelectorAll('th').length;
+                    for (let gIdx = 0; gIdx < superCount; gIdx++) {
+                        const currentSuperThs = Array.from(superRow.querySelectorAll('th'));
+                        const sth = currentSuperThs[gIdx];
+                        if (!sth) continue;
+                        const label = cleanText(sth.textContent);
+                        const btn = sth.querySelector('button');
+
+                        if (!btn) {
+                            const span = parseInt(sth.getAttribute('colspan') || '1', 10);
+                            superGroupsMeta.push({
+                                gIdx,
+                                label,
+                                hasToggle: false,
+                                initiallyExpanded: true,
+                                expandedCount: span,
+                                collapsedCols: [],
+                                expandedCols: [],
+                                collapsedButtonHtml: '',
+                                expandedButtonHtml: '',
+                            });
+                            continue;
+                        }
+
+                        let startCol = 0;
+                        for (let k = 0; k < gIdx; k++) startCol += parseInt(currentSuperThs[k].getAttribute('colspan') || '1', 10);
+
+                        const beforeHeaders = getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
+                        const beforeSpan = parseInt(sth.getAttribute('colspan') || '1', 10);
+                        const beforeSlice = beforeHeaders.slice(startCol, startCol + beforeSpan);
+                        const beforeBtnHtml = absolutizeHtmlFragment(btn.innerHTML);
+
+                        btn.click();
+                        await waitForCondition(() => getNativeMetricHeaders(table).length !== beforeHeaders.length, 15000, 50);
+                        await waitFrames(1);
+
+                        const afterSuperTh = superRow.querySelectorAll('th')[gIdx];
+                        const afterBtn = afterSuperTh && afterSuperTh.querySelector('button');
+                        const afterHeaders = getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
+                        const afterSpan = afterSuperTh ? parseInt(afterSuperTh.getAttribute('colspan') || '1', 10) : beforeSpan;
+                        const afterSlice = afterHeaders.slice(startCol, startCol + afterSpan);
+                        const afterBtnHtml = afterBtn ? absolutizeHtmlFragment(afterBtn.innerHTML) : beforeBtnHtml;
+
+                        if (afterHeaders.length > beforeHeaders.length) {
+                            superGroupsMeta.push({
+                                gIdx,
+                                label,
+                                hasToggle: true,
+                                initiallyExpanded: false,
+                                expandedCount: afterSpan,
+                                collapsedCols: beforeSlice,
+                                expandedCols: afterSlice,
+                                collapsedButtonHtml: beforeBtnHtml,
+                                expandedButtonHtml: afterBtnHtml,
+                            });
+                        } else if (afterHeaders.length < beforeHeaders.length) {
+                            const restoreBtn = afterSuperTh && afterSuperTh.querySelector('button');
+                            if (restoreBtn) {
+                                restoreBtn.click();
+                                await waitForCondition(() => getNativeMetricHeaders(table).length === beforeHeaders.length, 15000, 50);
+                                await waitFrames(1);
+                            }
+                            superGroupsMeta.push({
+                                gIdx,
+                                label,
+                                hasToggle: true,
+                                initiallyExpanded: true,
+                                expandedCount: beforeSpan,
+                                collapsedCols: afterSlice,
+                                expandedCols: beforeSlice,
+                                collapsedButtonHtml: afterBtnHtml,
+                                expandedButtonHtml: beforeBtnHtml,
+                            });
+                        } else {
+                            superGroupsMeta.push({
+                                gIdx,
+                                label,
+                                hasToggle: false,
+                                initiallyExpanded: true,
+                                expandedCount: beforeSpan,
+                                collapsedCols: beforeSlice,
+                                expandedCols: beforeSlice,
+                                collapsedButtonHtml: beforeBtnHtml,
+                                expandedButtonHtml: beforeBtnHtml,
+                            });
+                        }
+                    }
+                }
+
+                const finalNativeHeaders = getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
+                let colCursor = 0;
+                for (const gMeta of superGroupsMeta) {
+                    const startCol = colCursor;
+                    const endCol = startCol + gMeta.expandedCount;
+                    colCursor = endCol;
+                    if (!gMeta.hasToggle) {
+                        gMeta.keepIndices = [];
+                        for (let c = startCol; c < endCol; c++) gMeta.keepIndices.push(c);
+                        continue;
+                    }
+                    const keepSet = new Set();
+                    for (const colTitle of gMeta.collapsedCols) {
+                        for (let c = startCol; c < endCol; c++) {
+                            if (!keepSet.has(c) && finalNativeHeaders[c] === colTitle) {
+                                keepSet.add(c);
+                                break;
+                            }
+                        }
+                    }
+                    if (keepSet.size === 0 && startCol < endCol) keepSet.add(startCol);
+                    gMeta.keepIndices = Array.from(keepSet);
+                }
+
+                // 2. Collapse expanded rows to snapshot collapsed defaults
+                updateFloatingUI('Snapshotting rows...');
+                const initiallyExpandedBtns = getExpandState(table).expanded;
+                if (initiallyExpandedBtns.length > 0) {
+                    const CHUNK = 45;
+                    for (let i = 0; i < initiallyExpandedBtns.length; i += CHUNK) {
+                        initiallyExpandedBtns.slice(i, i + CHUNK).forEach((b) => b.click());
+                        await waitFrames(1);
+                    }
+                    await waitForCondition(
+                        () => initiallyExpandedBtns.every((b) => b.getAttribute('aria-expanded') === 'false'),
+                        4000,
+                        25
+                    );
+                    await waitFrames(2);
+                }
+
+                const collapsedParentsMap = {};
+                const allCollapsedBtns = getExpandState(table).collapsed;
+                for (const btn of allCollapsedBtns) {
+                    const tr = btn.closest('tr');
+                    if (!tr) continue;
+                    const info = getRowModelAndVariant(tr);
+                    if (!info.modelName) continue;
+                    const tds = Array.from(tr.querySelectorAll('td'));
+                    collapsedParentsMap[info.modelName] = {
+                        variantName: info.variantName,
+                        collapsedBtnHtml: absolutizeHtmlFragment(btn.innerHTML),
+                        expandedBtnHtml: '',
+                        tdHtmls: tds.slice(1).map((td) => absolutizeHtmlFragment(td.innerHTML)),
+                    };
+                }
+
+                // 3. Expand all collapsed rows for full DOM capture
+                if (allCollapsedBtns.length > 0) {
+                    const CHUNK = 45;
+                    for (let i = 0; i < allCollapsedBtns.length; i += CHUNK) {
+                        allCollapsedBtns.slice(i, i + CHUNK).forEach((b) => b.click());
+                        updateFloatingUI(`Capturing ${Math.min(i + CHUNK, allCollapsedBtns.length)}/${allCollapsedBtns.length}...`);
+                        await waitFrames(1);
+                    }
+                    await waitForCondition(
+                        () =>
+                            allCollapsedBtns.every((b) => {
+                                if (b.getAttribute('aria-expanded') !== 'true') return false;
+                                const tr = b.closest('tr');
+                                return Boolean(tr && tr.nextElementSibling && isChildRow(tr.nextElementSibling));
+                            }),
+                        4000,
+                        25
+                    );
+                    await waitFrames(2);
+                }
+
+                for (const btn of getExpandButtons(table)) {
+                    const tr = btn.closest('tr');
+                    if (!tr) continue;
+                    const info = getRowModelAndVariant(tr);
+                    if (info.modelName && collapsedParentsMap[info.modelName]) {
+                        collapsedParentsMap[info.modelName].expandedBtnHtml = absolutizeHtmlFragment(btn.innerHTML);
+                    }
+                }
+
+                harvestFromVisibleDom(table);
+
+                // 4. Clone table cleanly
+                updateFloatingUI('Building HTML...');
+                const tableClone = table.cloneNode(true);
+                delete tableClone.dataset.aaHelperAttached;
+                const fullColCount = finalNativeHeaders.length;
+                tableClone.querySelectorAll('tr').forEach((tr) => {
+                    tr.style.display = '';
+                    tr.removeAttribute(ATTRS.origIdx);
+                    tr.removeAttribute(ATTRS.subRow);
+                    tr.classList.remove('animate-in', 'fade-in-0');
+                });
+                const cloneTbody = tableClone.querySelector('tbody');
+                if (cloneTbody) {
+                    Array.from(cloneTbody.querySelectorAll('tr')).forEach((tr) => {
+                        if (isChildRow(tr)) {
+                            const existing = tr.querySelectorAll('td').length;
+                            for (let c = existing; c < fullColCount; c++) {
+                                const padTd = document.createElement('td');
+                                padTd.className = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
+                                padTd.setAttribute('data-aa-child-pad', '1');
+                                tr.appendChild(padTd);
+                            }
+                        }
+                    });
+                }
+                absolutizeElementTreeUrls(tableClone);
+
+                // 5. Build standalone HTML document
+                const now = new Date();
+                const { fileStamp, displayStamp } = formatExportTimestamp(now);
+                const exportConfig = {
+                    isExportedSnapshot: true,
+                    snapshotId: String(Date.now()),
+                    superGroupsMeta,
+                    collapsedParentsMap,
+                    initialExpandedModels: origExpandedModels,
+                    initialShowZakki: prevShowZakki,
+                    initialHideNative: prevHideNative,
+                    initialZakkiFields: {
+                        order: [...zakkiFieldsConfig.order],
+                        enabled: [...zakkiFieldsConfig.enabled],
+                    },
+                    initialNativeCatalog: getAllAvailableNativeFields().map((f) => ({
+                        colId: f.colId,
+                        aliasId: f.aliasId,
+                        label: f.label,
+                        minWidth: f.minWidth,
+                    })),
+                    initialRowData: serializeRowDataForSnapshot(),
+                    initialCodingAgentIndexScores: serializeAgentScoreStore(codingAgentIndexStore),
+                    initialSweAtlasScores: serializeAgentScoreStore(sweAtlasScoreStore),
+                    initialFilterState: normalizeFilterState(filterState),
+                    initialPresets: loadPresets(),
+                    initialActivePreset: activePresetName,
+                };
+
+                const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
+                const safeConfigJson = JSON.stringify(exportConfig).replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
+                const fullHtml = `<!DOCTYPE html>
+<html class="${escapeHtml(document.documentElement.className || '')}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Artificial Analysis Models Leaderboard Snapshot (${displayStamp})</title>
-${stylesHtml}
+${collectPageStylesHtml()}
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js">${'<'}/script>
 </head>
-<body class="${bodyClass}">
+<body class="${escapeHtml(document.body.className || '')}">
 <div class="aa-export-banner">
     <div>
         <strong>Artificial Analysis — Interactive Model Leaderboard Snapshot</strong>
-        <span style="opacity:0.8;margin-left:8px;">Exported: ${escapeHtml(timeStr)}</span>
+        <span style="opacity:0.8;margin-left:8px;">Exported: ${escapeHtml(now.toLocaleString())}</span>
     </div>
     <div style="opacity:0.9;">
         Source: <a href="${escapeHtml(location.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(location.href)}</a>
-        &nbsp;•&nbsp; Controls &amp; Filters bottom-right
+        &nbsp;•&nbsp; Controls bottom-right
     </div>
 </div>
 <div class="aa-export-table-wrap">
@@ -3962,9 +3370,7 @@ ${tableClone.outerHTML}
     ${safeRuntimeFn}
     var EXPORT_CONFIG = ${safeConfigJson};
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function () {
-            runLeaderboardHelper(EXPORT_CONFIG);
-        });
+        document.addEventListener('DOMContentLoaded', function () { runLeaderboardHelper(EXPORT_CONFIG); });
     } else {
         runLeaderboardHelper(EXPORT_CONFIG);
     }
@@ -3973,1002 +3379,1171 @@ ${'<'}/script>
 </body>
 </html>`;
 
-            const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `artificialanalysis-leaderboard-${fileStamp}.html`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 10000);
-        } catch (err) {
-            console.error('[AA Helper] exportToWebHtml error:', err);
-            alert(`Gagal export web HTML: ${err && err.message ? err.message : err}`);
-        } finally {
-            // 6. Restore live page rows & column group states cleanly
-            try {
-                const restoreCollapseBtns = getExpandButtons(table).filter((btn) => {
-                    const tr = btn.closest('tr');
-                    const model = tr ? getRowModelAndVariant(tr).modelName : '';
-                    return btn.getAttribute('aria-expanded') === 'true' && !origExpandedModels.includes(model);
-                });
-                const CHUNK = 45;
-                for (let i = 0; i < restoreCollapseBtns.length; i += CHUNK) {
-                    restoreCollapseBtns.slice(i, i + CHUNK).forEach((b) => b.click());
-                    await waitFrames(1);
-                }
-                if (restoreCollapseBtns.length > 0) {
-                    await waitForCondition(
-                        () => restoreCollapseBtns.every((b) => b.getAttribute('aria-expanded') === 'false'),
-                        3000,
-                        25
-                    );
-                }
-                await waitFrames(2);
+                const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `artificialanalysis-leaderboard-${fileStamp}.html`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+            } catch (err) {
+                console.error('[AA Helper v2] exportToWebHtml error:', err);
+                alert(`Gagal export web HTML: ${err && err.message ? err.message : err}`);
+            } finally {
+                try {
+                    const restoreCollapseBtns = getExpandButtons(table).filter((btn) => {
+                        const tr = btn.closest('tr');
+                        const model = tr ? getRowModelAndVariant(tr).modelName : '';
+                        return btn.getAttribute('aria-expanded') === 'true' && !origExpandedModels.includes(model);
+                    });
+                    const CHUNK = 45;
+                    for (let i = 0; i < restoreCollapseBtns.length; i += CHUNK) {
+                        restoreCollapseBtns.slice(i, i + CHUNK).forEach((b) => b.click());
+                        await waitFrames(1);
+                    }
+                    if (restoreCollapseBtns.length > 0) {
+                        await waitForCondition(() => restoreCollapseBtns.every((b) => b.getAttribute('aria-expanded') === 'false'), 3000, 25);
+                    }
+                    await waitFrames(2);
 
-                const { superRow } = getHeaderRows(table);
-                if (superRow) {
-                    for (const gMeta of superGroupsMeta) {
-                        if (gMeta.hasToggle && !gMeta.initiallyExpanded) {
-                            const sth = superRow.querySelectorAll('th')[gMeta.gIdx];
-                            const btn = sth && sth.querySelector('button');
-                            if (btn) {
-                                const beforeLen = getNativeMetricHeaders(table).length;
-                                btn.click();
-                                await waitForCondition(
-                                    () => getNativeMetricHeaders(table).length !== beforeLen,
-                                    15000,
-                                    50
-                                );
-                                await waitFrames(1);
+                    const { superRow } = getHeaderRows(table);
+                    if (superRow) {
+                        for (const gMeta of superGroupsMeta) {
+                            if (gMeta.hasToggle && !gMeta.initiallyExpanded) {
+                                const sth = superRow.querySelectorAll('th')[gMeta.gIdx];
+                                const btn = sth && sth.querySelector('button');
+                                if (btn) {
+                                    const beforeLen = getNativeMetricHeaders(table).length;
+                                    btn.click();
+                                    await waitForCondition(() => getNativeMetricHeaders(table).length !== beforeLen, 15000, 50);
+                                    await waitFrames(1);
+                                }
                             }
                         }
                     }
+                } catch (restoreErr) {
+                    console.error('[AA Helper v2] restore after web export error:', restoreErr);
                 }
-            } catch (restoreErr) {
-                console.error('[AA Helper] restore after web export error:', restoreErr);
+
+                if (tableObserver) tableObserver.takeRecords();
+                isSyncing = false;
+                isBusy = false;
+                customSortCol = prevCustomSortCol;
+                customSortDir = prevCustomSortDir;
+                await fullSync();
             }
-
-            if (tableObserver) tableObserver.takeRecords();
-            isSyncing = false;
-            isBusy = false;
-            customSortCol = prevCustomSortCol;
-            customSortDir = prevCustomSortDir;
-            await fullSync();
         }
-    }
 
-    // -------------------------------------------------------------------------
-    // Floating UI Bar & Filter Preset Panel
-    // -------------------------------------------------------------------------
+        // ---------------------------------------------------------------------
+        // Panels: 1) "zakki" Fields Manager (List + Drag/Drop + Category Select All)
+        //         2) Custom Filters & Presets
+        // ---------------------------------------------------------------------
 
-    function escapeHtml(str) {
-        return String(str)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
+        function getOrCreatePanelElement() {
+            let panel = document.getElementById('aa-helper-panel');
+            if (panel) return panel;
 
-    async function applyFilterChangeAndRefresh() {
-        saveFilterState();
-        await fullSync();
-    }
+            panel = document.createElement('div');
+            panel.id = 'aa-helper-panel';
+            panel.style.cssText = [
+                'position: fixed',
+                'right: 16px',
+                'bottom: 68px',
+                'z-index: 9999',
+                'width: 600px',
+                'max-width: calc(100vw - 32px)',
+                'max-height: 78vh',
+                'display: none',
+                'flex-direction: column',
+                'border-radius: 12px',
+                'background: rgba(17, 24, 39, 0.97)',
+                'color: #f9fafb',
+                'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45)',
+                'border: 1px solid rgba(255, 255, 255, 0.14)',
+                'font-family: system-ui, -apple-system, sans-serif',
+                'font-size: 12px',
+                'backdrop-filter: blur(10px)',
+                'overflow: hidden',
+            ].join(';');
+            document.body.appendChild(panel);
+            return panel;
+        }
 
-    function ensureFilterPanelElement() {
-        let panel = document.getElementById('aa-helper-filter-panel');
-        if (panel) return panel;
-
-        panel = document.createElement('div');
-        panel.id = 'aa-helper-filter-panel';
-        panel.style.cssText = [
-            'position: fixed',
-            'right: 16px',
-            'bottom: 68px',
-            'z-index: 9999',
-            'width: 580px',
-            'max-width: calc(100vw - 32px)',
-            'max-height: 78vh',
-            'display: none',
-            'flex-direction: column',
-            'border-radius: 12px',
-            'background: rgba(17, 24, 39, 0.97)',
-            'color: #f9fafb',
-            'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45)',
-            'border: 1px solid rgba(255, 255, 255, 0.14)',
-            'font-family: system-ui, -apple-system, sans-serif',
-            'font-size: 12px',
-            'backdrop-filter: blur(10px)',
-            'overflow: hidden',
-        ].join(';');
-
-        document.body.appendChild(panel);
-        return panel;
-    }
-
-    function renderFilterPanel() {
-        const panel = ensureFilterPanelElement();
-        panel.style.display = filterPanelOpen ? 'flex' : 'none';
-        if (!filterPanelOpen) return;
-
-        const presets = loadPresets();
-        const presetNames = Object.keys(presets).sort((a, b) => a.localeCompare(b));
-
-        const allCreators = getSortedCreators();
-        const filteredCreators = creatorSearchTerm
-            ? allCreators.filter((c) => c.toLowerCase().includes(creatorSearchTerm.toLowerCase()))
-            : allCreators;
-        const selectedCreatorsCount =
-            filterState.creators.mode === 'all'
-                ? allCreators.length
-                : allCreators.filter((c) => filterState.creators.selected.includes(c)).length;
-
-        const allVariants = getSortedVariants();
-        const selectedVariantsCount =
-            filterState.variants.mode === 'all'
-                ? allVariants.length
-                : allVariants.filter((v) => filterState.variants.selected.includes(v)).length;
-
-        const allModels = getSortedModels();
-        const manualEnabledCount = filterState.manual.items.filter((i) => i.enabled).length;
-        const specialEnabledCount = filterState.specialCases.filter((i) => i.enabled).length;
-
-        const miniBtn =
+        const MINI_BTN =
             'cursor:pointer;padding:3px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:#1f2937;color:#e5e7eb;font-size:11px;font-weight:600;';
-        const inputCss =
+        const INPUT_CSS =
             'background:#111827;color:#f9fafb;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:4px 8px;font-size:12px;outline:none;';
 
-        panel.innerHTML = `
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.7);">
-                <div style="display:flex;align-items:center;gap:10px;">
-                    <span style="font-weight:700;font-size:13px;">Custom Filters & Presets</span>
-                    <span style="font-size:11px;color:#93c5fd;background:rgba(59,130,246,0.18);padding:2px 8px;border-radius:999px;">
-                        Showing ${filterCounts.visible} / ${filterCounts.total} rows
-                    </span>
-                </div>
-                <div style="display:flex;align-items:center;gap:6px;">
-                    <button type="button" id="aa-fp-reset-all" style="${miniBtn};background:#7f1d1d;border-color:#ef4444;">Reset All</button>
-                    <button type="button" id="aa-fp-close" style="${miniBtn};padding:3px 9px;">✕</button>
-                </div>
-            </div>
+        let draggedZakkiFieldId = null;
 
-            <div style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
-                <!-- Presets -->
-                <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                    <div style="font-weight:700;margin-bottom:6px;color:#e5e7eb;">Presets</div>
-                    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                        <select id="aa-fp-preset-select" style="${inputCss};flex:1;min-width:140px;">
-                            <option value="">-- Select Preset --</option>
-                            ${presetNames
-                                .map(
-                                    (name) =>
-                                        `<option value="${escapeHtml(name)}" ${
-                                            activePresetName === name ? 'selected' : ''
-                                        }>${escapeHtml(name)}</option>`
-                                )
-                                .join('')}
-                        </select>
-                        <input id="aa-fp-preset-name" type="text" placeholder="Preset name..." value="${escapeHtml(
-                            activePresetName
-                        )}" style="${inputCss};width:150px;" />
-                        <button type="button" id="aa-fp-preset-save" style="${miniBtn};background:#2563eb;border-color:#3b82f6;">Save</button>
-                        <button type="button" id="aa-fp-preset-delete" style="${miniBtn};background:#991b1b;border-color:#dc2626;" ${
-                            activePresetName && presets[activePresetName] ? '' : 'disabled'
-                        }>Delete</button>
+        function moveZakkiFieldOrder(sourceId, targetId, insertBefore) {
+            if (!sourceId || !targetId || sourceId === targetId) return;
+            const nextOrder = zakkiFieldsConfig.order.filter((id) => id !== sourceId);
+            let idx = nextOrder.indexOf(targetId);
+            if (idx === -1) return;
+            if (!insertBefore) idx += 1;
+            nextOrder.splice(idx, 0, sourceId);
+            zakkiFieldsConfig.order = nextOrder;
+            saveZakkiFieldsConfig();
+            fullSync();
+        }
+
+        function renderFieldsManagerPanel(panel) {
+            const prevBody = panel.querySelector('.aa-panel-scroll');
+            const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
+            const prevNativeList = panel.querySelector('.aa-native-field-list');
+            const prevNativeTop = prevNativeList ? prevNativeList.scrollTop : 0;
+
+            const enabledSet = new Set(zakkiFieldsConfig.enabled);
+            const activeFields = getActiveZakkiFields();
+            const allNative = getAllAvailableNativeFields();
+            const filteredNative = nativeFieldSearchTerm
+                ? allNative.filter((f) => f.label.toLowerCase().includes(nativeFieldSearchTerm.toLowerCase()))
+                : allNative;
+
+            const customEnabledCount = CUSTOM_FIELDS.filter((f) => enabledSet.has(f.id)).length;
+            const nativeEnabledCount = allNative.filter((f) => enabledSet.has(f.id)).length;
+
+            panel.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span style="font-weight:700;font-size:13px;">Header "zakki" — Field Manager</span>
+                        <span style="font-size:11px;color:#c7d2fe;background:rgba(79,70,229,0.28);padding:2px 8px;border-radius:999px;">
+                            ${activeFields.length} active
+                        </span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <button type="button" id="aa-zf-reset" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Reset Default</button>
+                        <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
                     </div>
                 </div>
 
-                <!-- 1. Creators -->
-                <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                        <span style="font-weight:700;">1. Creator (${selectedCreatorsCount}/${allCreators.length})</span>
-                        <div style="display:flex;align-items:center;gap:6px;">
-                            <input id="aa-fp-creator-search" type="text" placeholder="Search creator..." value="${escapeHtml(
-                                creatorSearchTerm
-                            )}" style="${inputCss};width:130px;padding:2px 7px;font-size:11px;" />
-                            <button type="button" id="aa-fp-creator-all" style="${miniBtn}">Select All</button>
-                            <button type="button" id="aa-fp-creator-none" style="${miniBtn}">Unselect All</button>
+                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+                    <!-- 1. Drag & Drop Active Column Order -->
+                    <div style="background:rgba(49,46,129,0.28);border:1px solid rgba(129,140,248,0.35);border-radius:8px;padding:10px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                            <span style="font-weight:700;color:#e0e7ff;">Urutan Kolom di Header "zakki" (Drag & Drop)</span>
+                            <span style="font-size:11px;color:#a5b4fc;">Kiri → Kanan</span>
+                        </div>
+                        <div id="aa-zf-order-list" style="display:flex;flex-direction:column;gap:4px;max-height:175px;overflow-y:auto;">
+                            ${
+                                activeFields.length === 0
+                                    ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada field yang dipilih. Centang field di bawah untuk memunculkan kolom di grup "zakki".</div>'
+                                    : activeFields
+                                          .map(
+                                              (f, idx) => `
+                                        <div class="aa-zakki-dnd-item" draggable="true" data-field-id="${escapeHtml(f.id)}"
+                                             style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:rgba(17,24,39,0.88);border:1px solid rgba(255,255,255,0.14);cursor:grab;">
+                                            <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                                                <span style="color:#818cf8;font-size:12px;user-select:none;">☰</span>
+                                                <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${
+                                                    f.kind === 'custom' ? 'rgba(16,185,129,0.2)' : 'rgba(59,130,246,0.2)'
+                                                };color:${f.kind === 'custom' ? '#6ee7b7' : '#93c5fd'};">
+                                                    ${f.kind === 'custom' ? 'Custom' : 'Native'}
+                                                </span>
+                                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(
+                                                    f.subLabel ? `${f.label} (${f.subLabel})` : f.label
+                                                )}</span>
+                                            </div>
+                                            <div style="display:flex;align-items:center;gap:3px;flex-none;">
+                                                <button type="button" class="aa-zf-up" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                    idx === 0 ? 'disabled' : ''
+                                                }>↑</button>
+                                                <button type="button" class="aa-zf-down" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                    idx === activeFields.length - 1 ? 'disabled' : ''
+                                                }>↓</button>
+                                                <button type="button" class="aa-zf-rm" data-field-id="${escapeHtml(
+                                                    f.id
+                                                )}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 5px;">×</button>
+                                            </div>
+                                        </div>`
+                                          )
+                                          .join('')
+                            }
                         </div>
                     </div>
-                    <div style="max-height:135px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:4px 8px;">
-                        ${filteredCreators
-                            .map((c) => {
-                                const checked = isCreatorSelected(c);
-                                return `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                                    <input type="checkbox" class="aa-fp-creator-cb" value="${escapeHtml(c)}" ${
-                                    checked ? 'checked' : ''
-                                } />
-                                    <span style="overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c)}">${escapeHtml(
-                                    c
-                                )}</span>
+
+                    <!-- 2. Custom Fields -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                            <span style="font-weight:700;color:#6ee7b7;">Custom Fields (${customEnabledCount}/${CUSTOM_FIELDS.length})</span>
+                            <div style="display:flex;gap:6px;">
+                                <button type="button" id="aa-zf-custom-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-zf-custom-none" style="${MINI_BTN}">Unselect All</button>
+                            </div>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:5px 10px;">
+                            ${CUSTOM_FIELDS.map((f) => {
+                                const label = f.subLabel ? `${f.label} (${f.subLabel})` : f.label;
+                                return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(f.tooltip)}">
+                                    <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
+                                        enabledSet.has(f.id) ? 'checked' : ''
+                                    } />
+                                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(label)}</span>
                                 </label>`;
-                            })
-                            .join('')}
-                    </div>
-                </div>
-
-                <!-- 2. Variants -->
-                <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                        <span style="font-weight:700;">2. Variant / Effort (${selectedVariantsCount}/${allVariants.length})</span>
-                        <div style="display:flex;align-items:center;gap:6px;">
-                            <button type="button" id="aa-fp-variant-all" style="${miniBtn}">Select All</button>
-                            <button type="button" id="aa-fp-variant-none" style="${miniBtn}">Unselect All</button>
+                            }).join('')}
                         </div>
                     </div>
-                    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:4px 8px;">
-                        ${allVariants
-                            .map((v) => {
-                                const checked = isVariantCategorySelected(v);
-                                return `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                                    <input type="checkbox" class="aa-fp-variant-cb" value="${escapeHtml(v)}" ${
-                                    checked ? 'checked' : ''
-                                } />
-                                    <span>${escapeHtml(v)}</span>
-                                </label>`;
-                            })
-                            .join('')}
-                    </div>
-                </div>
 
-                <!-- 3. Manual Model Name List -->
-                <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                        <span style="font-weight:700;">3. Manual Model Name (${manualEnabledCount}/${
-            filterState.manual.items.length
-        })</span>
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                            <button type="button" id="aa-fp-manual-mode" style="${miniBtn};background:${
-            filterState.manual.includeMode === 'include' ? '#065f46' : '#9a3412'
-        };">${filterState.manual.includeMode === 'include' ? 'Mode: Include' : 'Mode: Exclude'}</button>
-                            <button type="button" id="aa-fp-manual-comb" style="${miniBtn};background:#1d4ed8;">Logic: ${filterState.manual.combinator.toUpperCase()}</button>
-                            <button type="button" id="aa-fp-manual-all" style="${miniBtn}">Select All</button>
-                            <button type="button" id="aa-fp-manual-none" style="${miniBtn}">Unselect All</button>
-                            <button type="button" id="aa-fp-manual-clear" style="${miniBtn};background:#7f1d1d;">Clear</button>
+                    <!-- 3. Native Website Fields -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                            <span style="font-weight:700;color:#93c5fd;">Native Website Fields (${nativeEnabledCount}/${allNative.length})</span>
+                            <div style="display:flex;align-items:center;gap:6px;">
+                                <input id="aa-zf-native-search" type="text" placeholder="Search field..." value="${escapeHtml(
+                                    nativeFieldSearchTerm
+                                )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
+                                <button type="button" id="aa-zf-native-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-zf-native-none" style="${MINI_BTN}">Unselect All</button>
+                            </div>
                         </div>
-                    </div>
-                    <div style="display:flex;gap:6px;margin-bottom:8px;">
-                        <input id="aa-fp-manual-input" list="aa-fp-model-datalist" type="text" placeholder="Type/paste model name (comma-separated supported)..." style="${inputCss};flex:1;" />
-                        <datalist id="aa-fp-model-datalist">
-                            ${allModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                        </datalist>
-                        <button type="button" id="aa-fp-manual-add" style="${miniBtn};background:#059669;border-color:#10b981;padding:4px 12px;">Add</button>
-                    </div>
-                    <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
-                        ${
-                            filterState.manual.items.length === 0
-                                ? '<span style="color:#9ca3af;font-size:11px;">No manual model names added (inactive).</span>'
-                                : filterState.manual.items
-                                      .map(
-                                          (it, idx) => `
-                                    <span style="display:inline-flex;align-items:center;gap:5px;background:#111827;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:2px 8px;">
-                                        <input type="checkbox" class="aa-fp-manual-cb" data-idx="${idx}" ${
-                                              it.enabled ? 'checked' : ''
-                                          } />
-                                        <span>${escapeHtml(it.name)}</span>
-                                        <button type="button" class="aa-fp-manual-del" data-idx="${idx}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 2px;">×</button>
-                                    </span>`
-                                      )
-                                      .join('')
-                        }
-                    </div>
-                </div>
-
-                <!-- 4. Special Cases (Always Include Exception) -->
-                <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px;">
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-                        <span style="font-weight:700;color:#fcd34d;">4. Special Cases — Always Show (${specialEnabledCount}/${
-            filterState.specialCases.length
-        })</span>
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                            <button type="button" id="aa-fp-special-all" style="${miniBtn}">Select All</button>
-                            <button type="button" id="aa-fp-special-none" style="${miniBtn}">Unselect All</button>
-                            <button type="button" id="aa-fp-special-clear" style="${miniBtn};background:#7f1d1d;">Clear</button>
-                        </div>
-                    </div>
-                    <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">
-                        Exception override: selected Model + Variant will still appear even if unchecked in Creator/Variant/AND filters.
-                    </div>
-                    <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
-                        <input id="aa-fp-special-model" list="aa-fp-model-datalist" type="text" placeholder="Model name (e.g. Qwen3.8 27B)..." style="${inputCss};flex:1;min-width:170px;" />
-                        <select id="aa-fp-special-variant" style="${inputCss};min-width:140px;">
-                            <option value="__any__">Any Variant</option>
-                            ${allVariants
-                                .map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`)
+                        <div class="aa-native-field-list" style="max-height:185px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:5px 10px;">
+                            ${filteredNative
+                                .map((f) => {
+                                    return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(f.label)}">
+                                        <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
+                                            enabledSet.has(f.id) ? 'checked' : ''
+                                        } />
+                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.label)}</span>
+                                    </label>`;
+                                })
                                 .join('')}
-                        </select>
-                        <button type="button" id="aa-fp-special-add" style="${miniBtn};background:#d97706;border-color:#f59e0b;color:#fff;padding:4px 12px;">Add</button>
-                    </div>
-                    <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
-                        ${
-                            filterState.specialCases.length === 0
-                                ? '<span style="color:#9ca3af;font-size:11px;">No special cases added.</span>'
-                                : filterState.specialCases
-                                      .map((it, idx) => {
-                                          const vLabel = it.variant === '__any__' ? 'Any Variant' : it.variant;
-                                          return `
-                                    <span style="display:inline-flex;align-items:center;gap:5px;background:#111827;border:1px solid rgba(245,158,11,0.45);border-radius:999px;padding:2px 8px;">
-                                        <input type="checkbox" class="aa-fp-special-cb" data-idx="${idx}" ${
-                                              it.enabled ? 'checked' : ''
-                                          } />
-                                        <span>${escapeHtml(it.model)}</span>
-                                        <span style="font-size:10px;background:rgba(245,158,11,0.22);color:#fcd34d;padding:1px 6px;border-radius:999px;">${escapeHtml(
-                                            vLabel
-                                        )}</span>
-                                        <button type="button" class="aa-fp-special-del" data-idx="${idx}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 2px;">×</button>
-                                    </span>`;
-                                      })
-                                      .join('')
-                        }
+                        </div>
                     </div>
                 </div>
-            </div>
-        `;
+            `;
 
-        // Wire Panel Events
-        panel.querySelector('#aa-fp-close').addEventListener('click', () => {
-            filterPanelOpen = false;
-            renderFilterPanel();
-            updateFloatingUI();
-        });
+            const nextBody = panel.querySelector('.aa-panel-scroll');
+            if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+            const nextNative = panel.querySelector('.aa-native-field-list');
+            if (nextNative && prevNativeTop > 0) nextNative.scrollTop = prevNativeTop;
 
-        panel.querySelector('#aa-fp-reset-all').addEventListener('click', () => {
-            filterState = createDefaultFilterState();
-            saveActivePresetName('');
-            applyFilterChangeAndRefresh();
-        });
+            // Events
+            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
+                activePanel = null;
+                renderActivePanel();
+                updateFloatingUI();
+            });
 
-        // Presets
-        panel.querySelector('#aa-fp-preset-select').addEventListener('change', (e) => {
-            const name = e.target.value;
-            if (!name) {
-                saveActivePresetName('');
-                renderFilterPanel();
-                return;
-            }
-            const loaded = loadPresets();
-            if (loaded[name]) {
-                filterState = normalizeFilterState(loaded[name]);
-                saveActivePresetName(name);
-                applyFilterChangeAndRefresh();
-            }
-        });
-
-        panel.querySelector('#aa-fp-preset-save').addEventListener('click', () => {
-            const nameInput = panel.querySelector('#aa-fp-preset-name');
-            const name = cleanText(nameInput ? nameInput.value : '');
-            if (!name) {
-                alert('Masukkan nama preset terlebih dahulu.');
-                return;
-            }
-            const allPresets = loadPresets();
-            allPresets[name] = normalizeFilterState(filterState);
-            savePresets(allPresets);
-            saveActivePresetName(name);
-            renderFilterPanel();
-        });
-
-        panel.querySelector('#aa-fp-preset-delete').addEventListener('click', () => {
-            if (!activePresetName) return;
-            const allPresets = loadPresets();
-            if (!allPresets[activePresetName]) return;
-            delete allPresets[activePresetName];
-            savePresets(allPresets);
-            saveActivePresetName('');
-            renderFilterPanel();
-        });
-
-        // Creators
-        const creatorSearchEl = panel.querySelector('#aa-fp-creator-search');
-        creatorSearchEl.addEventListener('input', (e) => {
-            const pos = e.target.selectionStart;
-            creatorSearchTerm = e.target.value;
-            renderFilterPanel();
-            const newInput = document.getElementById('aa-fp-creator-search');
-            if (newInput) {
-                newInput.focus();
-                if (pos !== null) newInput.setSelectionRange(pos, pos);
-            }
-        });
-
-        panel.querySelector('#aa-fp-creator-all').addEventListener('click', () => {
-            filterState.creators = { mode: 'all', selected: [] };
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-creator-none').addEventListener('click', () => {
-            filterState.creators = { mode: 'custom', selected: [] };
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelectorAll('.aa-fp-creator-cb').forEach((cb) => {
-            cb.addEventListener('change', () => {
-                const currentSet =
-                    filterState.creators.mode === 'all'
-                        ? new Set(getSortedCreators())
-                        : new Set(filterState.creators.selected);
-                if (cb.checked) currentSet.add(cb.value);
-                else currentSet.delete(cb.value);
-
-                const allList = getSortedCreators();
-                if (allList.length > 0 && allList.every((c) => currentSet.has(c))) {
-                    filterState.creators = { mode: 'all', selected: [] };
-                } else {
-                    filterState.creators = { mode: 'custom', selected: Array.from(currentSet) };
+            panel.querySelector('#aa-zf-reset').addEventListener('click', () => {
+                zakkiFieldsConfig = createDefaultZakkiFieldsConfig();
+                if (customSortCol && !zakkiFieldsConfig.enabled.includes(customSortCol)) {
+                    customSortCol = null;
+                    customSortDir = null;
                 }
-                applyFilterChangeAndRefresh();
+                saveZakkiFieldsConfig();
+                fullSync();
             });
-        });
 
-        // Variants
-        panel.querySelector('#aa-fp-variant-all').addEventListener('click', () => {
-            filterState.variants = { mode: 'all', selected: [] };
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-variant-none').addEventListener('click', () => {
-            filterState.variants = { mode: 'custom', selected: [] };
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelectorAll('.aa-fp-variant-cb').forEach((cb) => {
-            cb.addEventListener('change', () => {
-                const currentSet =
-                    filterState.variants.mode === 'all'
-                        ? new Set(getSortedVariants())
-                        : new Set(filterState.variants.selected);
-                if (cb.checked) currentSet.add(cb.value);
-                else currentSet.delete(cb.value);
-
-                const allList = getSortedVariants();
-                if (allList.length > 0 && allList.every((v) => currentSet.has(v))) {
-                    filterState.variants = { mode: 'all', selected: [] };
-                } else {
-                    filterState.variants = { mode: 'custom', selected: Array.from(currentSet) };
+            const toggleCategory = (ids, select) => {
+                const set = new Set(zakkiFieldsConfig.enabled);
+                if (select) ids.forEach((id) => set.add(id));
+                else ids.forEach((id) => set.delete(id));
+                zakkiFieldsConfig.enabled = Array.from(set);
+                if (customSortCol && !set.has(customSortCol)) {
+                    customSortCol = null;
+                    customSortDir = null;
                 }
-                applyFilterChangeAndRefresh();
-            });
-        });
+                saveZakkiFieldsConfig();
+                fullSync();
+            };
 
-        // Manual Model Name List
-        panel.querySelector('#aa-fp-manual-mode').addEventListener('click', () => {
-            filterState.manual.includeMode = filterState.manual.includeMode === 'include' ? 'exclude' : 'include';
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-manual-comb').addEventListener('click', () => {
-            filterState.manual.combinator = filterState.manual.combinator === 'or' ? 'and' : 'or';
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-manual-all').addEventListener('click', () => {
-            filterState.manual.items.forEach((it) => {
-                it.enabled = true;
-            });
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-manual-none').addEventListener('click', () => {
-            filterState.manual.items.forEach((it) => {
-                it.enabled = false;
-            });
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-manual-clear').addEventListener('click', () => {
-            filterState.manual.items = [];
-            applyFilterChangeAndRefresh();
-        });
-
-        const addManualNames = () => {
-            const input = panel.querySelector('#aa-fp-manual-input');
-            const raw = input ? input.value : '';
-            const parts = raw
-                .split(/[\n,]+/)
-                .map((s) => cleanText(s))
-                .filter(Boolean);
-            if (parts.length === 0) return;
-
-            const existingLower = new Set(filterState.manual.items.map((it) => it.name.toLowerCase()));
-            for (const p of parts) {
-                if (!existingLower.has(p.toLowerCase())) {
-                    filterState.manual.items.push({ name: p, enabled: true });
-                    existingLower.add(p.toLowerCase());
-                }
-            }
-            applyFilterChangeAndRefresh();
-        };
-
-        panel.querySelector('#aa-fp-manual-add').addEventListener('click', addManualNames);
-        panel.querySelector('#aa-fp-manual-input').addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                addManualNames();
-            }
-        });
-
-        panel.querySelectorAll('.aa-fp-manual-cb').forEach((cb) => {
-            cb.addEventListener('change', () => {
-                const idx = parseInt(cb.dataset.idx, 10);
-                if (filterState.manual.items[idx]) {
-                    filterState.manual.items[idx].enabled = cb.checked;
-                    applyFilterChangeAndRefresh();
-                }
-            });
-        });
-
-        panel.querySelectorAll('.aa-fp-manual-del').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const idx = parseInt(btn.dataset.idx, 10);
-                if (!Number.isNaN(idx)) {
-                    filterState.manual.items.splice(idx, 1);
-                    applyFilterChangeAndRefresh();
-                }
-            });
-        });
-
-        // Special Cases (Always Include)
-        panel.querySelector('#aa-fp-special-all').addEventListener('click', () => {
-            filterState.specialCases.forEach((it) => {
-                it.enabled = true;
-            });
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-special-none').addEventListener('click', () => {
-            filterState.specialCases.forEach((it) => {
-                it.enabled = false;
-            });
-            applyFilterChangeAndRefresh();
-        });
-
-        panel.querySelector('#aa-fp-special-clear').addEventListener('click', () => {
-            filterState.specialCases = [];
-            applyFilterChangeAndRefresh();
-        });
-
-        const addSpecialCase = () => {
-            const modelInput = panel.querySelector('#aa-fp-special-model');
-            const variantSelect = panel.querySelector('#aa-fp-special-variant');
-            const model = cleanText(modelInput ? modelInput.value : '');
-            const variant = (variantSelect ? variantSelect.value : '__any__') || '__any__';
-            if (!model) return;
-
-            const exists = filterState.specialCases.some(
-                (it) =>
-                    it.model.toLowerCase() === model.toLowerCase() &&
-                    it.variant.toLowerCase() === variant.toLowerCase()
+            panel.querySelector('#aa-zf-custom-all').addEventListener('click', () =>
+                toggleCategory(CUSTOM_FIELDS.map((f) => f.id), true)
             );
-            if (!exists) {
-                filterState.specialCases.push({ model, variant, enabled: true });
-            }
-            applyFilterChangeAndRefresh();
-        };
+            panel.querySelector('#aa-zf-custom-none').addEventListener('click', () =>
+                toggleCategory(CUSTOM_FIELDS.map((f) => f.id), false)
+            );
+            panel.querySelector('#aa-zf-native-all').addEventListener('click', () =>
+                toggleCategory(getAllAvailableNativeFields().map((f) => f.id), true)
+            );
+            panel.querySelector('#aa-zf-native-none').addEventListener('click', () =>
+                toggleCategory(getAllAvailableNativeFields().map((f) => f.id), false)
+            );
 
-        panel.querySelector('#aa-fp-special-add').addEventListener('click', addSpecialCase);
-        panel.querySelector('#aa-fp-special-model').addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                addSpecialCase();
-            }
-        });
-
-        panel.querySelectorAll('.aa-fp-special-cb').forEach((cb) => {
-            cb.addEventListener('change', () => {
-                const idx = parseInt(cb.dataset.idx, 10);
-                if (filterState.specialCases[idx]) {
-                    filterState.specialCases[idx].enabled = cb.checked;
-                    applyFilterChangeAndRefresh();
+            const searchEl = panel.querySelector('#aa-zf-native-search');
+            searchEl.addEventListener('input', (e) => {
+                const pos = e.target.selectionStart;
+                nativeFieldSearchTerm = e.target.value;
+                renderFieldsManagerPanel(panel);
+                const fresh = document.getElementById('aa-zf-native-search');
+                if (fresh) {
+                    fresh.focus();
+                    if (pos !== null) fresh.setSelectionRange(pos, pos);
                 }
             });
-        });
 
-        panel.querySelectorAll('.aa-fp-special-del').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const idx = parseInt(btn.dataset.idx, 10);
-                if (!Number.isNaN(idx)) {
-                    filterState.specialCases.splice(idx, 1);
-                    applyFilterChangeAndRefresh();
+            panel.querySelectorAll('.aa-zf-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const set = new Set(zakkiFieldsConfig.enabled);
+                    if (cb.checked) set.add(cb.value);
+                    else set.delete(cb.value);
+                    zakkiFieldsConfig.enabled = Array.from(set);
+                    if (customSortCol && !set.has(customSortCol)) {
+                        customSortCol = null;
+                        customSortDir = null;
+                    }
+                    saveZakkiFieldsConfig();
+                    fullSync();
+                });
+            });
+
+            panel.querySelectorAll('.aa-zf-rm').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const fid = btn.dataset.fieldId;
+                    zakkiFieldsConfig.enabled = zakkiFieldsConfig.enabled.filter((id) => id !== fid);
+                    if (customSortCol === fid) {
+                        customSortCol = null;
+                        customSortDir = null;
+                    }
+                    saveZakkiFieldsConfig();
+                    fullSync();
+                });
+            });
+
+            panel.querySelectorAll('.aa-zf-up').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx > 0 && activeFields[idx] && activeFields[idx - 1]) {
+                        moveZakkiFieldOrder(activeFields[idx].id, activeFields[idx - 1].id, true);
+                    }
+                });
+            });
+
+            panel.querySelectorAll('.aa-zf-down').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx >= 0 && idx < activeFields.length - 1) {
+                        moveZakkiFieldOrder(activeFields[idx].id, activeFields[idx + 1].id, false);
+                    }
+                });
+            });
+
+            panel.querySelectorAll('.aa-zakki-dnd-item').forEach((item) => {
+                item.addEventListener('dragstart', (e) => {
+                    draggedZakkiFieldId = item.dataset.fieldId || null;
+                    item.style.opacity = '0.45';
+                    if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', draggedZakkiFieldId || '');
+                    }
+                });
+                item.addEventListener('dragover', (e) => {
+                    if (!draggedZakkiFieldId || draggedZakkiFieldId === item.dataset.fieldId) return;
+                    e.preventDefault();
+                    const rect = item.getBoundingClientRect();
+                    const isTop = e.clientY < rect.top + rect.height / 2;
+                    item.classList.toggle('aa-dnd-over-top', isTop);
+                    item.classList.toggle('aa-dnd-over-bottom', !isTop);
+                });
+                item.addEventListener('dragleave', () => {
+                    item.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                });
+                item.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    const targetId = item.dataset.fieldId;
+                    const rect = item.getBoundingClientRect();
+                    const insertBefore = e.clientY < rect.top + rect.height / 2;
+                    item.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                    const src = draggedZakkiFieldId;
+                    draggedZakkiFieldId = null;
+                    if (src && targetId && src !== targetId) {
+                        moveZakkiFieldOrder(src, targetId, insertBefore);
+                    }
+                });
+                item.addEventListener('dragend', () => {
+                    draggedZakkiFieldId = null;
+                    panel.querySelectorAll('.aa-zakki-dnd-item').forEach((el) => {
+                        el.style.opacity = '';
+                        el.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                    });
+                });
+            });
+        }
+
+        function renderFilterPanel(panel) {
+            const prevBody = panel.querySelector('.aa-panel-scroll');
+            const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
+            const prevCreatorList = panel.querySelector('.aa-fp-creator-list');
+            const prevCreatorTop = prevCreatorList ? prevCreatorList.scrollTop : 0;
+
+            const presets = loadPresets();
+            const presetNames = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+            const allCreators = getSortedCreators();
+            const filteredCreators = creatorSearchTerm
+                ? allCreators.filter((c) => c.toLowerCase().includes(creatorSearchTerm.toLowerCase()))
+                : allCreators;
+            const selectedCreatorsCount =
+                filterState.creators.mode === 'all'
+                    ? allCreators.length
+                    : allCreators.filter((c) => filterState.creators.selected.includes(c)).length;
+
+            const allVariants = getSortedVariants();
+            const selectedVariantsCount =
+                filterState.variants.mode === 'all'
+                    ? allVariants.length
+                    : allVariants.filter((v) => filterState.variants.selected.includes(v)).length;
+
+            const allModels = getSortedModels();
+            const manualEnabledCount = filterState.manual.items.filter((i) => i.enabled).length;
+            const specialEnabledCount = filterState.specialCases.filter((i) => i.enabled).length;
+
+            panel.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span style="font-weight:700;font-size:13px;">Custom Filters & Presets</span>
+                        <span style="font-size:11px;color:#93c5fd;background:rgba(59,130,246,0.18);padding:2px 8px;border-radius:999px;">
+                            Showing ${filterCounts.visible} / ${filterCounts.total} rows
+                        </span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <button type="button" id="aa-fp-reset-all" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Reset All</button>
+                        <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
+                    </div>
+                </div>
+
+                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
+                    <!-- Presets -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="font-weight:700;margin-bottom:6px;color:#e5e7eb;">Presets</div>
+                        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                            <select id="aa-fp-preset-select" style="${INPUT_CSS};flex:1;min-width:140px;">
+                                <option value="">-- Select Preset --</option>
+                                ${presetNames
+                                    .map(
+                                        (name) =>
+                                            `<option value="${escapeHtml(name)}" ${activePresetName === name ? 'selected' : ''}>${escapeHtml(name)}</option>`
+                                    )
+                                    .join('')}
+                            </select>
+                            <input id="aa-fp-preset-name" type="text" placeholder="Preset name..." value="${escapeHtml(activePresetName)}" style="${INPUT_CSS};width:150px;" />
+                            <button type="button" id="aa-fp-preset-save" style="${MINI_BTN};background:#2563eb;border-color:#3b82f6;">Save</button>
+                            <button type="button" id="aa-fp-preset-delete" style="${MINI_BTN};background:#991b1b;border-color:#dc2626;" ${
+                                activePresetName && presets[activePresetName] ? '' : 'disabled'
+                            }>Delete</button>
+                        </div>
+                    </div>
+
+                    <!-- 1. Creator -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                            <span style="font-weight:700;">1. Creator (${selectedCreatorsCount}/${allCreators.length})</span>
+                            <div style="display:flex;align-items:center;gap:6px;">
+                                <input id="aa-fp-creator-search" type="text" placeholder="Search creator..." value="${escapeHtml(
+                                    creatorSearchTerm
+                                )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
+                                <button type="button" id="aa-fp-creator-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-fp-creator-none" style="${MINI_BTN}">Unselect All</button>
+                            </div>
+                        </div>
+                        <div class="aa-fp-creator-list" style="max-height:135px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:4px 8px;">
+                            ${filteredCreators
+                                .map((c) => {
+                                    const checked = filterState.creators.mode === 'all' || filterState.creators.selected.includes(c);
+                                    return `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                                        <input type="checkbox" class="aa-fp-creator-cb" value="${escapeHtml(c)}" ${checked ? 'checked' : ''} />
+                                        <span style="overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c)}">${escapeHtml(c)}</span>
+                                    </label>`;
+                                })
+                                .join('')}
+                        </div>
+                    </div>
+
+                    <!-- 2. Variant / Effort -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                            <span style="font-weight:700;">2. Variant / Effort (${selectedVariantsCount}/${allVariants.length})</span>
+                            <div style="display:flex;align-items:center;gap:6px;">
+                                <button type="button" id="aa-fp-variant-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-fp-variant-none" style="${MINI_BTN}">Unselect All</button>
+                            </div>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:4px 8px;">
+                            ${allVariants
+                                .map((v) => {
+                                    const checked = filterState.variants.mode === 'all' || filterState.variants.selected.includes(v);
+                                    return `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                                        <input type="checkbox" class="aa-fp-variant-cb" value="${escapeHtml(v)}" ${checked ? 'checked' : ''} />
+                                        <span>${escapeHtml(v)}</span>
+                                    </label>`;
+                                })
+                                .join('')}
+                        </div>
+                    </div>
+
+                    <!-- 3. Manual Model Name List -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                            <span style="font-weight:700;">3. Manual Model Name (${manualEnabledCount}/${filterState.manual.items.length})</span>
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                                <button type="button" id="aa-fp-manual-mode" style="${MINI_BTN};background:${
+                                    filterState.manual.includeMode === 'include' ? '#065f46' : '#9a3412'
+                                };">${filterState.manual.includeMode === 'include' ? 'Mode: Include' : 'Mode: Exclude'}</button>
+                                <button type="button" id="aa-fp-manual-comb" style="${MINI_BTN};background:#1d4ed8;" title="Cara gabung Manual Name (Include) dengan filter Creator & Variant: OR = tambah ke hasil Creator+Variant; AND = wajib cocok semua">Manual Link: ${filterState.manual.combinator.toUpperCase()}</button>
+                                <button type="button" id="aa-fp-manual-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-fp-manual-none" style="${MINI_BTN}">Unselect All</button>
+                                <button type="button" id="aa-fp-manual-clear" style="${MINI_BTN};background:#7f1d1d;">Clear</button>
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:6px;margin-bottom:8px;">
+                            <input id="aa-fp-manual-input" list="aa-fp-model-datalist" type="text" placeholder="Type/paste model name (comma-separated supported)..." style="${INPUT_CSS};flex:1;" />
+                            <datalist id="aa-fp-model-datalist">
+                                ${allModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                            </datalist>
+                            <button type="button" id="aa-fp-manual-add" style="${MINI_BTN};background:#059669;border-color:#10b981;padding:4px 12px;">Add</button>
+                        </div>
+                        <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
+                            ${
+                                filterState.manual.items.length === 0
+                                    ? '<span style="color:#9ca3af;font-size:11px;">No manual model names added (inactive).</span>'
+                                    : filterState.manual.items
+                                          .map(
+                                              (it, idx) => `
+                                        <span style="display:inline-flex;align-items:center;gap:5px;background:#111827;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:2px 8px;">
+                                            <input type="checkbox" class="aa-fp-manual-cb" data-idx="${idx}" ${it.enabled ? 'checked' : ''} />
+                                            <span>${escapeHtml(it.name)}</span>
+                                            <button type="button" class="aa-fp-manual-del" data-idx="${idx}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 2px;">×</button>
+                                        </span>`
+                                          )
+                                          .join('')
+                            }
+                        </div>
+                    </div>
+
+                    <!-- 4. Special Cases -->
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                            <span style="font-weight:700;color:#fcd34d;">4. Special Cases — Always Show (${specialEnabledCount}/${filterState.specialCases.length})</span>
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                                <button type="button" id="aa-fp-special-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-fp-special-none" style="${MINI_BTN}">Unselect All</button>
+                                <button type="button" id="aa-fp-special-clear" style="${MINI_BTN};background:#7f1d1d;">Clear</button>
+                            </div>
+                        </div>
+                        <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">
+                            Exception override: selected Model + Variant will still appear even if unchecked in Creator/Variant filters.
+                        </div>
+                        <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+                            <input id="aa-fp-special-model" list="aa-fp-model-datalist" type="text" placeholder="Model name (e.g. Qwen3.8 27B)..." style="${INPUT_CSS};flex:1;min-width:170px;" />
+                            <select id="aa-fp-special-variant" style="${INPUT_CSS};min-width:140px;">
+                                <option value="__any__">Any Variant</option>
+                                ${allVariants.map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('')}
+                            </select>
+                            <button type="button" id="aa-fp-special-add" style="${MINI_BTN};background:#d97706;border-color:#f59e0b;color:#fff;padding:4px 12px;">Add</button>
+                        </div>
+                        <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
+                            ${
+                                filterState.specialCases.length === 0
+                                    ? '<span style="color:#9ca3af;font-size:11px;">No special cases added.</span>'
+                                    : filterState.specialCases
+                                          .map((it, idx) => {
+                                              const vLabel = it.variant === '__any__' ? 'Any Variant' : it.variant;
+                                              return `<span style="display:inline-flex;align-items:center;gap:5px;background:#111827;border:1px solid rgba(245,158,11,0.45);border-radius:999px;padding:2px 8px;">
+                                                <input type="checkbox" class="aa-fp-special-cb" data-idx="${idx}" ${it.enabled ? 'checked' : ''} />
+                                                <span>${escapeHtml(it.model)}</span>
+                                                <span style="font-size:10px;background:rgba(245,158,11,0.22);color:#fcd34d;padding:1px 6px;border-radius:999px;">${escapeHtml(vLabel)}</span>
+                                                <button type="button" class="aa-fp-special-del" data-idx="${idx}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 2px;">×</button>
+                                              </span>`;
+                                          })
+                                          .join('')
+                            }
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            const nextBody = panel.querySelector('.aa-panel-scroll');
+            if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+            const nextCreatorList = panel.querySelector('.aa-fp-creator-list');
+            if (nextCreatorList && prevCreatorTop > 0) nextCreatorList.scrollTop = prevCreatorTop;
+
+            const refreshFilters = () => {
+                saveFilterState();
+                fullSync();
+            };
+
+            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
+                activePanel = null;
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
+            panel.querySelector('#aa-fp-reset-all').addEventListener('click', () => {
+                filterState = createDefaultFilterState();
+                saveActivePresetName('');
+                refreshFilters();
+            });
+
+            panel.querySelector('#aa-fp-preset-select').addEventListener('change', (e) => {
+                const name = e.target.value;
+                if (!name) {
+                    saveActivePresetName('');
+                    renderFilterPanel(panel);
+                    return;
+                }
+                const loaded = loadPresets();
+                if (loaded[name]) {
+                    filterState = normalizeFilterState(loaded[name]);
+                    saveActivePresetName(name);
+                    refreshFilters();
                 }
             });
-        });
-    }
 
-    function createFloatingUI() {
-        if (document.getElementById('aa-helper-bar')) return;
+            panel.querySelector('#aa-fp-preset-save').addEventListener('click', () => {
+                const name = cleanText(panel.querySelector('#aa-fp-preset-name').value);
+                if (!name) {
+                    alert('Masukkan nama preset terlebih dahulu.');
+                    return;
+                }
+                const allPresets = loadPresets();
+                allPresets[name] = normalizeFilterState(filterState);
+                savePresets(allPresets);
+                saveActivePresetName(name);
+                renderFilterPanel(panel);
+            });
 
-        const bar = document.createElement('div');
-        bar.id = 'aa-helper-bar';
-        bar.style.cssText = [
-            'position: fixed',
-            'right: 16px',
-            'bottom: 16px',
-            'z-index: 9999',
-            'display: flex',
-            'align-items: center',
-            'gap: 8px',
-            'padding: 8px 10px',
-            'border-radius: 10px',
-            'background: rgba(17, 24, 39, 0.94)',
-            'color: #ffffff',
-            'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25)',
-            'border: 1px solid rgba(255, 255, 255, 0.12)',
-            'font-family: system-ui, -apple-system, sans-serif',
-            'font-size: 12px',
-            'backdrop-filter: blur(8px)',
-        ].join(';');
+            panel.querySelector('#aa-fp-preset-delete').addEventListener('click', () => {
+                if (!activePresetName) return;
+                const allPresets = loadPresets();
+                if (!allPresets[activePresetName]) return;
+                delete allPresets[activePresetName];
+                savePresets(allPresets);
+                saveActivePresetName('');
+                renderFilterPanel(panel);
+            });
 
-        const btnStyle = [
-            'cursor: pointer',
-            'border: 1px solid rgba(255,255,255,0.18)',
-            'border-radius: 6px',
-            'padding: 6px 10px',
-            'font-size: 12px',
-            'font-weight: 600',
-            'color: #ffffff',
-            'background: #1f2937',
-            'transition: background 0.15s ease',
-            'white-space: nowrap',
-        ].join(';');
+            panel.querySelector('#aa-fp-creator-search').addEventListener('input', (e) => {
+                const pos = e.target.selectionStart;
+                creatorSearchTerm = e.target.value;
+                renderFilterPanel(panel);
+                const fresh = document.getElementById('aa-fp-creator-search');
+                if (fresh) {
+                    fresh.focus();
+                    if (pos !== null) fresh.setSelectionRange(pos, pos);
+                }
+            });
 
-        const expandBtn = document.createElement('button');
-        expandBtn.id = 'aa-helper-expand-btn';
-        expandBtn.type = 'button';
-        expandBtn.style.cssText = btnStyle;
-        expandBtn.addEventListener('click', () => {
-            if (!isBusy) toggleExpandAll();
-        });
+            panel.querySelector('#aa-fp-creator-all').addEventListener('click', () => {
+                filterState.creators = { mode: 'all', selected: [] };
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-creator-none').addEventListener('click', () => {
+                filterState.creators = { mode: 'custom', selected: [] };
+                refreshFilters();
+            });
+            panel.querySelectorAll('.aa-fp-creator-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const currentSet =
+                        filterState.creators.mode === 'all' ? new Set(getSortedCreators()) : new Set(filterState.creators.selected);
+                    if (cb.checked) currentSet.add(cb.value);
+                    else currentSet.delete(cb.value);
+                    const allList = getSortedCreators();
+                    if (allList.length > 0 && allList.every((c) => currentSet.has(c))) {
+                        filterState.creators = { mode: 'all', selected: [] };
+                    } else {
+                        filterState.creators = { mode: 'custom', selected: Array.from(currentSet) };
+                    }
+                    refreshFilters();
+                });
+            });
 
-        const caiBtn = document.createElement('button');
-        caiBtn.id = 'aa-helper-cai-btn';
-        caiBtn.type = 'button';
-        caiBtn.style.cssText = btnStyle;
-        caiBtn.title = 'Toggle Coding Agent Index (60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0) & SWE-Atlas-QnA-AA';
-        caiBtn.addEventListener('click', async () => {
-            if (isBusy) return;
-            showCodingAgentIndex = !showCodingAgentIndex;
-            safeSetStorage(STORAGE_KEY_SHOW_CAI, String(showCodingAgentIndex));
-            if (!showCodingAgentIndex) {
-                const caiSortCols = [
-                    CUSTOM_COL_VALUE,
-                    CUSTOM_COL_CAI_COST,
-                    CUSTOM_COL_COST_TIME,
-                    CUSTOM_COL_FC,
-                    CUSTOM_COL_TB,
-                    CUSTOM_COL_SWE_ATLAS,
-                ];
-                if (customSortCol !== null && caiSortCols.includes(customSortCol)) {
+            panel.querySelector('#aa-fp-variant-all').addEventListener('click', () => {
+                filterState.variants = { mode: 'all', selected: [] };
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-variant-none').addEventListener('click', () => {
+                filterState.variants = { mode: 'custom', selected: [] };
+                refreshFilters();
+            });
+            panel.querySelectorAll('.aa-fp-variant-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const currentSet =
+                        filterState.variants.mode === 'all' ? new Set(getSortedVariants()) : new Set(filterState.variants.selected);
+                    if (cb.checked) currentSet.add(cb.value);
+                    else currentSet.delete(cb.value);
+                    const allList = getSortedVariants();
+                    if (allList.length > 0 && allList.every((v) => currentSet.has(v))) {
+                        filterState.variants = { mode: 'all', selected: [] };
+                    } else {
+                        filterState.variants = { mode: 'custom', selected: Array.from(currentSet) };
+                    }
+                    refreshFilters();
+                });
+            });
+
+            panel.querySelector('#aa-fp-manual-mode').addEventListener('click', () => {
+                filterState.manual.includeMode = filterState.manual.includeMode === 'include' ? 'exclude' : 'include';
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-manual-comb').addEventListener('click', () => {
+                filterState.manual.combinator = filterState.manual.combinator === 'or' ? 'and' : 'or';
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-manual-all').addEventListener('click', () => {
+                filterState.manual.items.forEach((it) => {
+                    it.enabled = true;
+                });
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-manual-none').addEventListener('click', () => {
+                filterState.manual.items.forEach((it) => {
+                    it.enabled = false;
+                });
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-manual-clear').addEventListener('click', () => {
+                filterState.manual.items = [];
+                refreshFilters();
+            });
+
+            const addManual = () => {
+                const raw = panel.querySelector('#aa-fp-manual-input').value;
+                const parts = raw.split(/[\n,]+/).map((s) => cleanText(s)).filter(Boolean);
+                if (parts.length === 0) return;
+                const existingLower = new Set(filterState.manual.items.map((it) => it.name.toLowerCase()));
+                for (const p of parts) {
+                    if (!existingLower.has(p.toLowerCase())) {
+                        filterState.manual.items.push({ name: p, enabled: true });
+                        existingLower.add(p.toLowerCase());
+                    }
+                }
+                refreshFilters();
+            };
+
+            panel.querySelector('#aa-fp-manual-add').addEventListener('click', addManual);
+            panel.querySelector('#aa-fp-manual-input').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addManual();
+                }
+            });
+            panel.querySelectorAll('.aa-fp-manual-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const idx = parseInt(cb.dataset.idx, 10);
+                    if (filterState.manual.items[idx]) {
+                        filterState.manual.items[idx].enabled = cb.checked;
+                        refreshFilters();
+                    }
+                });
+            });
+            panel.querySelectorAll('.aa-fp-manual-del').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (!Number.isNaN(idx)) {
+                        filterState.manual.items.splice(idx, 1);
+                        refreshFilters();
+                    }
+                });
+            });
+
+            panel.querySelector('#aa-fp-special-all').addEventListener('click', () => {
+                filterState.specialCases.forEach((it) => {
+                    it.enabled = true;
+                });
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-special-none').addEventListener('click', () => {
+                filterState.specialCases.forEach((it) => {
+                    it.enabled = false;
+                });
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-special-clear').addEventListener('click', () => {
+                filterState.specialCases = [];
+                refreshFilters();
+            });
+
+            const addSpecial = () => {
+                const model = cleanText(panel.querySelector('#aa-fp-special-model').value);
+                const variant = panel.querySelector('#aa-fp-special-variant').value || '__any__';
+                if (!model) return;
+                const exists = filterState.specialCases.some(
+                    (it) => it.model.toLowerCase() === model.toLowerCase() && it.variant.toLowerCase() === variant.toLowerCase()
+                );
+                if (!exists) filterState.specialCases.push({ model, variant, enabled: true });
+                refreshFilters();
+            };
+
+            panel.querySelector('#aa-fp-special-add').addEventListener('click', addSpecial);
+            panel.querySelector('#aa-fp-special-model').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addSpecial();
+                }
+            });
+            panel.querySelectorAll('.aa-fp-special-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const idx = parseInt(cb.dataset.idx, 10);
+                    if (filterState.specialCases[idx]) {
+                        filterState.specialCases[idx].enabled = cb.checked;
+                        refreshFilters();
+                    }
+                });
+            });
+            panel.querySelectorAll('.aa-fp-special-del').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (!Number.isNaN(idx)) {
+                        filterState.specialCases.splice(idx, 1);
+                        refreshFilters();
+                    }
+                });
+            });
+        }
+
+        function renderActivePanel() {
+            const panel = getOrCreatePanelElement();
+            if (!activePanel) {
+                panel.style.display = 'none';
+                return;
+            }
+            panel.style.display = 'flex';
+            if (activePanel === 'fields') renderFieldsManagerPanel(panel);
+            else if (activePanel === 'filters') renderFilterPanel(panel);
+        }
+
+        // ---------------------------------------------------------------------
+        // Floating Bottom-Right Control Bar
+        // ---------------------------------------------------------------------
+
+        function createFloatingUI() {
+            if (document.getElementById('aa-helper-bar')) return;
+
+            const bar = document.createElement('div');
+            bar.id = 'aa-helper-bar';
+            bar.style.cssText = [
+                'position: fixed',
+                'right: 16px',
+                'bottom: 16px',
+                'z-index: 9999',
+                'display: flex',
+                'flex-wrap: wrap',
+                'align-items: center',
+                'gap: 8px',
+                'padding: 8px 10px',
+                'border-radius: 10px',
+                'background: rgba(17, 24, 39, 0.94)',
+                'color: #ffffff',
+                'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25)',
+                'border: 1px solid rgba(255, 255, 255, 0.12)',
+                'font-family: system-ui, -apple-system, sans-serif',
+                'font-size: 12px',
+                'backdrop-filter: blur(8px)',
+            ].join(';');
+
+            const btnStyle = [
+                'cursor: pointer',
+                'border: 1px solid rgba(255,255,255,0.18)',
+                'border-radius: 6px',
+                'padding: 6px 10px',
+                'font-size: 12px',
+                'font-weight: 600',
+                'color: #ffffff',
+                'background: #1f2937',
+                'transition: background 0.15s ease',
+                'white-space: nowrap',
+            ].join(';');
+
+            const mkBtn = (id, title, onClick) => {
+                const b = document.createElement('button');
+                b.id = id;
+                b.type = 'button';
+                b.style.cssText = btnStyle;
+                if (title) b.title = title;
+                b.addEventListener('click', onClick);
+                return b;
+            };
+
+            const expandBtn = mkBtn('aa-helper-expand-btn', 'Expand atau Collapse semua baris model', () => {
+                if (!isBusy) toggleExpandAll();
+            });
+
+            const zakkiToggleBtn = mkBtn('aa-helper-zakki-toggle-btn', 'Tampilkan/sembunyikan grup header "zakki"', async () => {
+                if (isBusy) return;
+                showZakki = !showZakki;
+                safeSetStorage(KEYS.showZakki, String(showZakki));
+                if (!showZakki && customSortCol !== null) {
                     customSortCol = null;
                     customSortDir = null;
                     const table = getTable();
                     if (table) restoreOriginalDomOrder(table);
                 }
-            }
-            await fullSync();
-        });
-
-        const filterBtn = document.createElement('button');
-        filterBtn.id = 'aa-helper-filter-btn';
-        filterBtn.type = 'button';
-        filterBtn.style.cssText = btnStyle;
-        filterBtn.addEventListener('click', () => {
-            filterPanelOpen = !filterPanelOpen;
-            if (filterPanelOpen) {
-                const table = getTable();
-                if (table) scanTableFilterMetadata(table);
-            }
-            renderFilterPanel();
-            updateFloatingUI();
-        });
-
-        const exportBtn = document.createElement('button');
-        exportBtn.id = 'aa-helper-export-btn';
-        exportBtn.type = 'button';
-        exportBtn.style.cssText = `${btnStyle}; background: #059669; border-color: #10b981;`;
-        exportBtn.textContent = 'Export .xlsx';
-        exportBtn.addEventListener('click', () => {
-            if (!isBusy) exportToXlsx();
-        });
-
-        const widthBtn = document.createElement('button');
-        widthBtn.id = 'aa-helper-width-btn';
-        widthBtn.type = 'button';
-        widthBtn.style.cssText = btnStyle;
-        widthBtn.title = 'Toggle lebar tabel penuh (Full Width)';
-        widthBtn.addEventListener('click', () => {
-            fullWidthMode = !fullWidthMode;
-            safeSetStorage(STORAGE_KEY_FULL_WIDTH, String(fullWidthMode));
-            applyFullWidthState(getTable());
-            updateFloatingUI();
-        });
-
-        const resetOrderBtn = document.createElement('button');
-        resetOrderBtn.id = 'aa-helper-reset-order-btn';
-        resetOrderBtn.type = 'button';
-        resetOrderBtn.style.cssText = `${btnStyle}; background: #4b5563; display: none;`;
-        resetOrderBtn.title = 'Reset urutan grup header ke default (Price, Speed, Intelligence, Latency, Features)';
-        resetOrderBtn.textContent = 'Reset Order';
-        resetOrderBtn.addEventListener('click', () => {
-            groupOrder = [...DEFAULT_GROUP_ORDER];
-            safeSetStorage(STORAGE_KEY_GROUP_ORDER, JSON.stringify(groupOrder));
-            fullSync();
-        });
-
-        if (!IS_EXPORTED_SNAPSHOT) {
-            const exportWebBtn = document.createElement('button');
-            exportWebBtn.id = 'aa-helper-export-web-btn';
-            exportWebBtn.type = 'button';
-            exportWebBtn.style.cssText = `${btnStyle}; background: #0284c7; border-color: #38bdf8;`;
-            exportWebBtn.title = 'Export interactive single-file HTML snapshot with all columns, filters, presets, and sorting';
-            exportWebBtn.textContent = 'Export Web (.html)';
-            exportWebBtn.addEventListener('click', () => {
-                if (!isBusy) exportToWebHtml();
+                await fullSync();
             });
-            bar.append(expandBtn, caiBtn, widthBtn, resetOrderBtn, filterBtn, exportBtn, exportWebBtn);
-        } else {
-            bar.append(expandBtn, caiBtn, widthBtn, resetOrderBtn, filterBtn, exportBtn);
-        }
 
-        document.body.appendChild(bar);
-        ensureFilterPanelElement();
-        updateFloatingUI();
-    }
+            const hideNativeBtn = mkBtn('aa-helper-native-toggle-btn', 'Sembunyikan semua header & kolom bawaan website kecuali Model & zakki', () => {
+                if (isBusy) return;
+                hideNative = !hideNative;
+                safeSetStorage(KEYS.hideNative, String(hideNative));
+                applyBodyStateClasses();
+                updateFloatingUI();
+            });
 
-    function updateFloatingUI(statusText = null) {
-        const expandBtn = document.getElementById('aa-helper-expand-btn');
-        const caiBtn = document.getElementById('aa-helper-cai-btn');
-        const widthBtn = document.getElementById('aa-helper-width-btn');
-        const resetOrderBtn = document.getElementById('aa-helper-reset-order-btn');
-        const filterBtn = document.getElementById('aa-helper-filter-btn');
-        const exportBtn = document.getElementById('aa-helper-export-btn');
-        const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
-        if (!expandBtn || !caiBtn || !filterBtn || !exportBtn) return;
-
-        const table = getTable();
-        const state = getExpandState(table);
-
-        if (statusText) {
-            expandBtn.disabled = true;
-            caiBtn.disabled = true;
-            if (widthBtn) widthBtn.disabled = true;
-            if (resetOrderBtn) resetOrderBtn.disabled = true;
-            filterBtn.disabled = true;
-            exportBtn.disabled = true;
-            if (exportWebBtn) exportWebBtn.disabled = true;
-            exportBtn.textContent = statusText;
-            return;
-        }
-
-        expandBtn.disabled = state.total === 0;
-        caiBtn.disabled = false;
-        if (widthBtn) {
-            widthBtn.disabled = false;
-            widthBtn.textContent = fullWidthMode ? 'Full Width: ON' : 'Full Width: OFF';
-            widthBtn.style.background = fullWidthMode ? '#0f766e' : '#374151';
-            widthBtn.style.borderColor = fullWidthMode ? '#14b8a6' : 'rgba(255,255,255,0.18)';
-        }
-        if (resetOrderBtn) {
-            resetOrderBtn.disabled = false;
-            const isDefaultOrder = groupOrder.join('|') === DEFAULT_GROUP_ORDER.join('|');
-            resetOrderBtn.style.display = isDefaultOrder ? 'none' : '';
-        }
-        filterBtn.disabled = false;
-        exportBtn.disabled = state.total === 0 && !table;
-        if (exportWebBtn) exportWebBtn.disabled = state.total === 0 && !table;
-
-        if (state.collapsed.length > 0) {
-            expandBtn.textContent = `Expand All (${state.collapsed.length})`;
-        } else if (state.expanded.length > 0) {
-            expandBtn.textContent = `Collapse All (${state.expanded.length})`;
-        } else {
-            expandBtn.textContent = 'Expand All (0)';
-        }
-
-        caiBtn.textContent = showCodingAgentIndex ? 'Coding Index: ON' : 'Coding Index: OFF';
-        caiBtn.style.background = showCodingAgentIndex ? '#2563eb' : '#374151';
-        caiBtn.style.borderColor = showCodingAgentIndex ? '#3b82f6' : 'rgba(255,255,255,0.18)';
-
-        const activeCount = countActiveFilterSections();
-        filterBtn.textContent = activeCount > 0 ? `Filters (${activeCount})` : 'Filters';
-        filterBtn.style.background = filterPanelOpen || activeCount > 0 ? '#7c3aed' : '#374151';
-        filterBtn.style.borderColor = filterPanelOpen || activeCount > 0 ? '#8b5cf6' : 'rgba(255,255,255,0.18)';
-
-        exportBtn.textContent = 'Export .xlsx';
-        if (exportWebBtn) exportWebBtn.textContent = 'Export Web (.html)';
-    }
-
-    // -------------------------------------------------------------------------
-    // Sync & Mutation Observer
-    // -------------------------------------------------------------------------
-
-    let isFullSyncRunning = false;
-    let pendingFullSync = false;
-
-    async function fullSync() {
-        if (isFullSyncRunning) {
-            pendingFullSync = true;
-            return;
-        }
-        const table = getTable();
-        if (!table || !isReactHydrated(table)) return;
-
-        isFullSyncRunning = true;
-        try {
-            removeAllSubstituteRows(table);
-
-            if (!customSortCol || !customSortDir) {
-                stampOriginalOrder(table);
-            }
-
-            if (showCodingAgentIndex) {
-                await Promise.all([ensureScoresCached(table), ensureSweAtlasScores()]);
-            }
-
-            if (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled)) {
-                await ensureVariantSnapshots(table);
-            } else {
-                harvestFromReactTable(table, { populateSnapshots: false });
-                harvestVariantSnapshotsFromVisibleDom(table);
-            }
-
-            moveFrontGroupsAfterModel(table);
-            injectOrUpdateSpeedColumns(table);
-            attachTableHorizontalScroll(table);
-
-            if (showCodingAgentIndex) {
-                injectOrUpdateCodingAgentColumn(table);
-            } else {
-                removeCodingAgentColumn(table);
-            }
-
-            applyCustomFilters(table);
-
-            if (customSortCol && customSortDir) {
-                applyCustomSort(table);
-            } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
-                applyNativeSort(table);
-            }
-
-            if (filterPanelOpen) {
-                const panel = document.getElementById('aa-helper-filter-panel');
-                const isTypingInPanel =
-                    panel && panel.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
-                if (!isTypingInPanel) {
-                    renderFilterPanel();
+            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Pilih & atur urutan field di dalam header "zakki"', () => {
+                activePanel = activePanel === 'fields' ? null : 'fields';
+                if (activePanel === 'fields') {
+                    const table = getTable();
+                    if (table) harvestFromReactTable(table, { populateSnapshots: false });
                 }
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
+            const filterBtn = mkBtn('aa-helper-filter-btn', 'Filter Creator, Variant, Manual List & Presets', () => {
+                activePanel = activePanel === 'filters' ? null : 'filters';
+                if (activePanel === 'filters') {
+                    const table = getTable();
+                    if (table) scanTableFilterMetadata(table);
+                }
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
+            const exportBtn = mkBtn('aa-helper-export-btn', 'Export tabel yang terlihat ke Excel (.xlsx)', () => {
+                if (!isBusy) exportToXlsx();
+            });
+
+            const buttons = [expandBtn, zakkiToggleBtn, hideNativeBtn, fieldsBtn, filterBtn, exportBtn];
+            if (!IS_EXPORTED_SNAPSHOT) {
+                const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export halaman interaktif offline (.html)', () => {
+                    if (!isBusy) exportToWebHtml();
+                });
+                buttons.push(exportWebBtn);
             }
+
+            bar.append(...buttons);
+            document.body.appendChild(bar);
             updateFloatingUI();
-        } catch (err) {
-            console.error('[AA Helper] fullSync error:', err);
-        } finally {
-            isFullSyncRunning = false;
-            if (pendingFullSync) {
-                pendingFullSync = false;
-                fullSync();
+        }
+
+        function updateFloatingUI(statusText = null) {
+            const expandBtn = document.getElementById('aa-helper-expand-btn');
+            const zakkiBtn = document.getElementById('aa-helper-zakki-toggle-btn');
+            const nativeBtn = document.getElementById('aa-helper-native-toggle-btn');
+            const fieldsBtn = document.getElementById('aa-helper-fields-btn');
+            const filterBtn = document.getElementById('aa-helper-filter-btn');
+            const exportBtn = document.getElementById('aa-helper-export-btn');
+            const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
+            if (!expandBtn || !zakkiBtn || !nativeBtn || !fieldsBtn || !filterBtn || !exportBtn) return;
+
+            const table = getTable();
+            const state = getExpandState(table);
+            const busy = Boolean(statusText);
+
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterBtn, exportBtn, exportWebBtn].forEach((b) => {
+                if (b) b.disabled = busy;
+            });
+
+            if (statusText) {
+                expandBtn.textContent = statusText;
+                return;
+            }
+
+            expandBtn.disabled = state.total === 0;
+            if (state.total === 0) expandBtn.textContent = 'Expand All (0)';
+            else if (state.collapsed.length > 0) expandBtn.textContent = `Expand All (${state.expanded.length}/${state.total})`;
+            else expandBtn.textContent = `Collapse All (${state.total}/${state.total})`;
+
+            zakkiBtn.textContent = showZakki ? 'zakki: ON' : 'zakki: OFF';
+            zakkiBtn.style.background = showZakki ? '#4338ca' : '#374151';
+            zakkiBtn.style.borderColor = showZakki ? '#818cf8' : 'rgba(255,255,255,0.18)';
+
+            nativeBtn.textContent = hideNative ? 'Hide Native: ON' : 'Hide Native: OFF';
+            nativeBtn.style.background = hideNative ? '#0f766e' : '#374151';
+            nativeBtn.style.borderColor = hideNative ? '#14b8a6' : 'rgba(255,255,255,0.18)';
+
+            const activeFieldCount = getActiveZakkiFields().length;
+            fieldsBtn.textContent = `zakki Fields (${activeFieldCount})`;
+            fieldsBtn.style.background = activePanel === 'fields' ? '#2563eb' : '#1f2937';
+            fieldsBtn.style.borderColor = activePanel === 'fields' ? '#60a5fa' : 'rgba(255,255,255,0.18)';
+
+            const activeFilters = countActiveFilterSections();
+            filterBtn.textContent = activeFilters > 0 ? `Filters (${activeFilters})` : 'Filters';
+            filterBtn.style.background = activePanel === 'filters' ? '#2563eb' : activeFilters > 0 ? '#b45309' : '#1f2937';
+            filterBtn.style.borderColor = activeFilters > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+
+            exportBtn.disabled = state.total === 0 && !table;
+            exportBtn.textContent = 'Export .xlsx';
+            if (exportWebBtn) {
+                exportWebBtn.disabled = state.total === 0 && !table;
+                exportWebBtn.textContent = 'Export Web (.html)';
             }
         }
-    }
 
-    function scheduleSync() {
-        if (isSyncing) return;
-        clearTimeout(syncTimer);
-        syncTimer = setTimeout(() => {
-            fullSync();
-        }, 120);
-    }
+        // ---------------------------------------------------------------------
+        // Sync & Lifecycle
+        // ---------------------------------------------------------------------
 
-    function attachListeners() {
-        const table = getTable();
-        if (!table || table.dataset.aaHelperAttached) return;
-        table.dataset.aaHelperAttached = 'true';
+        let isFullSyncRunning = false;
+        let pendingFullSync = false;
 
-        // Reset custom sort if user clicks any native column sort button,
-        // and restore React DOM order & remove substitute rows before native React clicks.
-        // In IS_EXPORTED_SNAPSHOT mode, handle native sort, row expand/collapse, and super-header toggles directly!
-        table.addEventListener('click', (e) => {
-            const th = e.target.closest('thead tr:nth-child(2) th');
-            if (th && !th.hasAttribute(CUSTOM_COL_ATTR) && e.target.closest('button')) {
+        async function fullSync() {
+            if (isFullSyncRunning) {
+                pendingFullSync = true;
+                return;
+            }
+            const table = getTable();
+            if (!table || !isReactHydrated(table)) return;
+
+            isFullSyncRunning = true;
+            try {
                 removeAllSubstituteRows(table);
-                if (IS_EXPORTED_SNAPSHOT) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const origColIdx = parseInt(th.getAttribute(ORIG_COL_IDX_ATTR) || '-1', 10);
-                    if (origColIdx >= 0) cycleNativeSort(table, origColIdx);
-                    return;
+                if (!customSortCol || !customSortDir) stampOriginalOrder(table);
+
+                await Promise.all([ensureDataHarvested(table), showZakki ? ensureCodingAgentsData() : Promise.resolve()]);
+
+                if (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled)) {
+                    await ensureVariantSnapshots(table);
+                } else {
+                    harvestFromReactTable(table, { populateSnapshots: false });
+                    harvestVariantSnapshotsFromVisibleDom(table);
                 }
-                if (customSortCol !== null || customSortDir !== null) {
-                    customSortCol = null;
-                    customSortDir = null;
-                    restoreOriginalDomOrder(table);
-                    updateAllCustomSortButtons(table);
+
+                syncZakkiGroup(table);
+                applyCustomFilters(table);
+
+                if (customSortCol && customSortDir) {
+                    applyCustomSort(table);
+                } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
+                    applyNativeSort(table);
+                }
+
+                if (activePanel) {
+                    const panel = document.getElementById('aa-helper-panel');
+                    const activeEl = document.activeElement;
+                    const isTypingInPanel =
+                        panel &&
+                        panel.contains(activeEl) &&
+                        activeEl.tagName === 'INPUT' &&
+                        !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase());
+                    if (!isTypingInPanel) renderActivePanel();
+                }
+                updateFloatingUI();
+            } catch (err) {
+                console.error('[AA Helper v2] fullSync error:', err);
+            } finally {
+                isFullSyncRunning = false;
+                if (pendingFullSync) {
+                    pendingFullSync = false;
+                    fullSync();
+                }
+            }
+        }
+
+        function scheduleSync() {
+            if (isSyncing) return;
+            clearTimeout(syncTimer);
+            syncTimer = setTimeout(() => fullSync(), 120);
+        }
+
+        function attachListeners() {
+            const table = getTable();
+            if (!table || table.dataset.aaHelperAttached) return;
+            table.dataset.aaHelperAttached = 'true';
+
+            table.addEventListener(
+                'click',
+                (e) => {
+                    const th = e.target.closest('thead tr:nth-child(2) th');
+                    if (th && !th.hasAttribute(ATTRS.zakkiCol) && e.target.closest('button')) {
+                        removeAllSubstituteRows(table);
+                        if (IS_EXPORTED_SNAPSHOT) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const origColIdx = parseInt(th.getAttribute(ATTRS.origColIdx) || '-1', 10);
+                            if (origColIdx >= 0) cycleNativeSort(table, origColIdx);
+                            return;
+                        }
+                        if (customSortCol !== null || customSortDir !== null) {
+                            customSortCol = null;
+                            customSortDir = null;
+                            restoreOriginalDomOrder(table);
+                            updateAllZakkiSortButtons(table);
+                        }
+                        return;
+                    }
+
+                    const rowExpandBtn = e.target.closest('tbody tr td:first-child button[aria-expanded]');
+                    const groupToggleBtn = e.target.closest('thead tr:nth-child(1) th button');
+                    if (rowExpandBtn) {
+                        const parentTr = rowExpandBtn.closest('tr');
+                        if (parentTr && parentTr.hasAttribute(ATTRS.subRow)) return;
+                        if (IS_EXPORTED_SNAPSHOT && parentTr) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSnapshotRowExpanded(table, parentTr, rowExpandBtn.getAttribute('aria-expanded') !== 'true');
+                            return;
+                        }
+                        if (customSortCol !== null && customSortDir !== null) {
+                            restoreOriginalDomOrder(table);
+                            queueMicrotask(() => stampOriginalOrder(table));
+                        }
+                    } else if (groupToggleBtn) {
+                        removeAllSubstituteRows(table);
+                        if (IS_EXPORTED_SNAPSHOT) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const superTh = groupToggleBtn.closest('th');
+                            const grp = superTh ? snapshotColGroups.find((g) => g.superTh === superTh) : null;
+                            if (grp) toggleSnapshotColGroup(table, grp.gIdx);
+                            return;
+                        }
+                        if (customSortCol !== null && customSortDir !== null) restoreOriginalDomOrder(table);
+                        setTimeout(() => {
+                            if (!isSyncing) scheduleSync();
+                        }, 50);
+                    }
+                },
+                true
+            );
+
+            if (!IS_EXPORTED_SNAPSHOT) {
+                if (tableObserver) tableObserver.disconnect();
+                tableObserver = new MutationObserver(() => {
+                    if (!isSyncing) scheduleSync();
+                });
+                tableObserver.observe(table, { childList: true, subtree: true });
+            }
+        }
+
+        function init() {
+            ensureHelperStyles();
+            applyBodyStateClasses();
+            createFloatingUI();
+
+            if (IS_EXPORTED_SNAPSHOT) {
+                const table = getTable();
+                if (table) {
+                    initSnapshotModel(table);
+                    attachListeners();
+                    fullSync();
                 }
                 return;
             }
 
-            const rowExpandBtn = e.target.closest('tbody tr td:first-child button[aria-expanded]');
-            const groupToggleBtn = e.target.closest('thead tr:nth-child(1) th button');
-            if (rowExpandBtn) {
-                const parentTr = rowExpandBtn.closest('tr');
-                if (parentTr && parentTr.hasAttribute(SUB_ROW_ATTR)) {
-                    // Handled by the clone button's own listener
-                    return;
+            const bootInterval = setInterval(() => {
+                const table = getTable();
+                if (table && table.querySelector('tbody tr') && isReactHydrated(table)) {
+                    clearInterval(bootInterval);
+                    attachListeners();
+                    setTimeout(() => fullSync(), 150);
                 }
-                if (IS_EXPORTED_SNAPSHOT && parentTr) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const isCurrentlyExpanded = rowExpandBtn.getAttribute('aria-expanded') === 'true';
-                    setSnapshotRowExpanded(table, parentTr, !isCurrentlyExpanded);
-                    return;
-                }
-                if (customSortCol !== null && customSortDir !== null) {
-                    restoreOriginalDomOrder(table);
-                    queueMicrotask(() => stampOriginalOrder(table));
-                }
-            } else if (groupToggleBtn) {
-                removeAllSubstituteRows(table);
-                if (IS_EXPORTED_SNAPSHOT) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const superTh = groupToggleBtn.closest('th');
-                    const grp = superTh ? snapshotColGroups.find((g) => g.superTh === superTh) : null;
-                    if (grp) toggleSnapshotColGroup(table, grp.gIdx);
-                    return;
-                }
-                if (customSortCol !== null && customSortDir !== null) {
-                    restoreOriginalDomOrder(table);
-                }
-                restoreMovedFrontGroups(table);
-                setTimeout(() => {
-                    if (!isSyncing) scheduleSync();
-                }, 50);
-            }
-        }, true);
+            }, 300);
 
-        if (!IS_EXPORTED_SNAPSHOT) {
-            if (tableObserver) tableObserver.disconnect();
-            tableObserver = new MutationObserver(() => {
-                if (!isSyncing) scheduleSync();
+            const bodyObserver = new MutationObserver(() => {
+                createFloatingUI();
+                const table = getTable();
+                if (table && !table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
+                    attachListeners();
+                    scheduleSync();
+                }
             });
-            tableObserver.observe(table, { childList: true, subtree: true });
-        }
-    }
-
-    function init() {
-        createFloatingUI();
-        if (IS_EXPORTED_SNAPSHOT) {
-            const table = getTable();
-            if (table) {
-                initSnapshotModel(table);
-                attachListeners();
-                fullSync();
-            }
-            return;
+            bodyObserver.observe(document.body, { childList: true, subtree: true });
         }
 
-        const bootInterval = setInterval(() => {
-            const table = getTable();
-            if (table && table.querySelector('tbody tr') && isReactHydrated(table)) {
-                clearInterval(bootInterval);
-                attachListeners();
-                setTimeout(() => fullSync(), 150);
-            }
-        }, 300);
-
-        // Watch for Next.js client-side navigation replacing the table
-        const bodyObserver = new MutationObserver(() => {
-            createFloatingUI();
-            const table = getTable();
-            if (table && !table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
-                attachListeners();
-                scheduleSync();
-            }
-        });
-        bodyObserver.observe(document.body, { childList: true, subtree: true });
-    }
-
-    init();
+        init();
     }
 
     runLeaderboardHelper({ isExportedSnapshot: false });
