@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.0.5
+// @version      2.0.6
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -2241,7 +2241,8 @@
             if (!manualActive) return facetPass;
             if (filterState.manual.includeMode === 'exclude') return facetPass && manualPass;
             if (filterState.manual.combinator === 'and') return facetPass && manualPass;
-            return creatorActive || variantActive ? facetPass || manualPass : manualPass;
+            const manualWithVariant = manualPass && variantPass;
+            return creatorActive ? facetPass || manualWithVariant : manualWithVariant;
         }
 
         function countActiveFilterSections() {
