@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.0.1
-// @description  Configurable "zakki" column group (Coding Agent Index from /agents/coding-agents, Fron+Ter, SWE-Atlas-QnA-AA, custom + native fields with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, and XLSX/HTML Export
+// @version      2.0.2
+// @description  Configurable "zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -96,10 +96,10 @@
             {
                 id: 'custom:cai',
                 kind: 'custom',
-                label: 'Fron+Ter',
+                label: 'Frontier+Terminal Index',
                 subLabel: '',
-                tooltip: 'Fron+Ter custom index: 60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0',
-                minWidth: '130px',
+                tooltip: 'Frontier+Terminal Index custom score: 60% FrontierCode-AA 2.0 + 40% Terminal-Bench 4.0',
+                minWidth: '155px',
                 bold: true,
             },
             {
@@ -114,10 +114,10 @@
             {
                 id: 'custom:cai-per-cost',
                 kind: 'custom',
-                label: 'Fron+Ter / Cost per Task',
+                label: 'Frontier+Terminal Index / Cost per Task',
                 subLabel: '',
-                tooltip: 'Fron+Ter divided by Cost per Task (USD)',
-                minWidth: '155px',
+                tooltip: 'Frontier+Terminal Index divided by Cost per Task (USD)',
+                minWidth: '175px',
                 bold: false,
             },
             {
@@ -4193,6 +4193,217 @@ ${'<'}/script>
             });
         }
 
+        function exportUserConfigObject() {
+            return {
+                schema: 'aa-leaderboard-helper-config',
+                version: 2,
+                exportedAt: new Date().toISOString(),
+                showZakki: Boolean(showZakki),
+                hideNative: Boolean(hideNative),
+                zakkiFields: {
+                    order: [...zakkiFieldsConfig.order],
+                    enabled: [...zakkiFieldsConfig.enabled],
+                },
+                filterState: normalizeFilterState(filterState),
+                filterPresets: loadPresets(),
+                activePreset: activePresetName || '',
+            };
+        }
+
+        function importUserConfigObject(parsed) {
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Format JSON config tidak valid.');
+            }
+            const hasKnownKey =
+                parsed.schema === 'aa-leaderboard-helper-config' ||
+                'zakkiFields' in parsed ||
+                'filterState' in parsed ||
+                'filterPresets' in parsed ||
+                'showZakki' in parsed ||
+                'hideNative' in parsed;
+            if (!hasKnownKey) {
+                throw new Error('File JSON tidak berisi konfigurasi AA Leaderboard Helper.');
+            }
+
+            if (typeof parsed.showZakki === 'boolean') {
+                showZakki = parsed.showZakki;
+                safeSetStorage(KEYS.showZakki, String(showZakki));
+            }
+            if (typeof parsed.hideNative === 'boolean') {
+                hideNative = parsed.hideNative;
+                safeSetStorage(KEYS.hideNative, String(hideNative));
+            }
+            if (parsed.zakkiFields && typeof parsed.zakkiFields === 'object') {
+                zakkiFieldsConfig = normalizeZakkiFieldsConfig(parsed.zakkiFields);
+                saveZakkiFieldsConfig();
+            }
+            if (parsed.filterState && typeof parsed.filterState === 'object') {
+                filterState = normalizeFilterState(parsed.filterState);
+                saveFilterState();
+            }
+            if (parsed.filterPresets && typeof parsed.filterPresets === 'object' && !Array.isArray(parsed.filterPresets)) {
+                const normalizedPresets = {};
+                for (const [name, rawPreset] of Object.entries(parsed.filterPresets)) {
+                    const cleanName = cleanText(name);
+                    if (cleanName && rawPreset && typeof rawPreset === 'object') {
+                        normalizedPresets[cleanName] = normalizeFilterState(rawPreset);
+                    }
+                }
+                savePresets(normalizedPresets);
+            }
+            if (typeof parsed.activePreset === 'string') {
+                const presets = loadPresets();
+                const nextActive = parsed.activePreset && presets[parsed.activePreset] ? parsed.activePreset : '';
+                saveActivePresetName(nextActive);
+            }
+
+            if (!showZakki && customSortCol !== null) {
+                customSortCol = null;
+                customSortDir = null;
+                const table = getTable();
+                if (table) restoreOriginalDomOrder(table);
+            }
+            applyBodyStateClasses();
+        }
+
+        let configPanelStatus = null; // { ok: boolean, text: string } | null
+
+        function renderConfigPanel(panel) {
+            const cfgObj = exportUserConfigObject();
+            const jsonStr = JSON.stringify(cfgObj, null, 2);
+            const presetCount = Object.keys(cfgObj.filterPresets || {}).length;
+            const activeFieldsCount = getActiveZakkiFields().length;
+            const activeFiltersCount = countActiveFilterSections();
+
+            const statusHtml = configPanelStatus
+                ? `<div style="padding:8px 10px;border-radius:6px;font-size:11px;font-weight:600;border:1px solid ${
+                      configPanelStatus.ok ? 'rgba(34,197,94,0.45)' : 'rgba(239,68,68,0.45)'
+                  };background:${configPanelStatus.ok ? 'rgba(22,163,74,0.18)' : 'rgba(220,38,38,0.18)'};color:${
+                      configPanelStatus.ok ? '#86efac' : '#fca5a5'
+                  };">${escapeHtml(configPanelStatus.text)}</div>`
+                : '';
+
+            panel.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid rgba(255,255,255,0.12);">
+                    <div>
+                        <div style="font-size:14px;font-weight:700;">Sync Config (Export / Import)</div>
+                        <div style="font-size:11px;color:#9ca3af;">Ekstrak pengaturan ke file .json untuk dipindahkan ke device lain</div>
+                    </div>
+                    <button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button>
+                </div>
+                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+                    ${statusHtml}
+                    <div style="padding:10px 12px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:8px;">
+                        <div style="font-weight:700;color:#e5e7eb;">1. Extract / Export Config</div>
+                        <div style="font-size:11px;color:#9ca3af;">
+                            Mencakup: <strong style="color:#f3f4f6;">zakki</strong> (${showZakki ? 'ON' : 'OFF'}),
+                            <strong style="color:#f3f4f6;">Hide Native</strong> (${hideNative ? 'ON' : 'OFF'}),
+                            <strong style="color:#f3f4f6;">${activeFieldsCount}</strong> zakki fields &amp; urutannya,
+                            <strong style="color:#f3f4f6;">${activeFiltersCount}</strong> filter aktif, dan
+                            <strong style="color:#f3f4f6;">${presetCount}</strong> filter presets.
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <button type="button" id="aa-cfg-download" style="${MINI_BTN}background:#2563eb;border-color:#60a5fa;">Download Config (.json)</button>
+                            <button type="button" id="aa-cfg-copy" style="${MINI_BTN}">Copy JSON</button>
+                        </div>
+                    </div>
+
+                    <div style="padding:10px 12px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:8px;">
+                        <div style="font-weight:700;color:#e5e7eb;">2. Upload / Import Config</div>
+                        <div style="font-size:11px;color:#9ca3af;">Pilih file <code>.json</code> hasil export dari device lain, atau paste JSON langsung di bawah.</div>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                            <input type="file" id="aa-cfg-file-input" accept=".json,application/json" style="display:none;" />
+                            <button type="button" id="aa-cfg-upload-btn" style="${MINI_BTN}background:#0f766e;border-color:#14b8a6;">Upload Config (.json)</button>
+                        </div>
+                        <textarea id="aa-cfg-paste-input" rows="4" placeholder="Atau paste isi JSON config di sini..." style="${INPUT_CSS}width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;resize:vertical;"></textarea>
+                        <div style="display:flex;justify-content:flex-end;">
+                            <button type="button" id="aa-cfg-paste-apply" style="${MINI_BTN}">Apply Pasted JSON</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
+                configPanelStatus = null;
+                activePanel = null;
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
+            panel.querySelector('#aa-cfg-download').addEventListener('click', () => {
+                try {
+                    const { fileStamp } = formatExportTimestamp();
+                    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `aa-leaderboard-config-${fileStamp}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 10000);
+                    configPanelStatus = { ok: true, text: 'File config .json berhasil didownload.' };
+                    renderActivePanel();
+                } catch (err) {
+                    configPanelStatus = { ok: false, text: `Gagal download config: ${err && err.message ? err.message : err}` };
+                    renderActivePanel();
+                }
+            });
+
+            panel.querySelector('#aa-cfg-copy').addEventListener('click', async () => {
+                try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        await navigator.clipboard.writeText(jsonStr);
+                        configPanelStatus = { ok: true, text: 'Config JSON berhasil disalin ke clipboard.' };
+                    } else {
+                        const ta = panel.querySelector('#aa-cfg-paste-input');
+                        if (ta) {
+                            ta.value = jsonStr;
+                            ta.select();
+                            document.execCommand && document.execCommand('copy');
+                        }
+                        configPanelStatus = { ok: true, text: 'Config JSON siap disalin dari kotak teks.' };
+                    }
+                } catch (err) {
+                    configPanelStatus = { ok: false, text: `Gagal menyalin config: ${err && err.message ? err.message : err}` };
+                }
+                renderActivePanel();
+            });
+
+            const applyJsonText = async (rawText) => {
+                try {
+                    const parsed = JSON.parse(String(rawText || '').trim());
+                    importUserConfigObject(parsed);
+                    configPanelStatus = { ok: true, text: 'Config berhasil di-import & langsung diterapkan!' };
+                    await fullSync();
+                } catch (err) {
+                    configPanelStatus = { ok: false, text: `Gagal import config: ${err && err.message ? err.message : err}` };
+                    renderActivePanel();
+                }
+            };
+
+            const fileInput = panel.querySelector('#aa-cfg-file-input');
+            panel.querySelector('#aa-cfg-upload-btn').addEventListener('click', () => {
+                fileInput.click();
+            });
+            fileInput.addEventListener('change', () => {
+                const file = fileInput.files && fileInput.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => applyJsonText(reader.result);
+                reader.onerror = () => {
+                    configPanelStatus = { ok: false, text: 'Gagal membaca file config.' };
+                    renderActivePanel();
+                };
+                reader.readAsText(file);
+            });
+
+            panel.querySelector('#aa-cfg-paste-apply').addEventListener('click', () => {
+                const ta = panel.querySelector('#aa-cfg-paste-input');
+                applyJsonText(ta ? ta.value : '');
+            });
+        }
+
         function renderActivePanel() {
             const panel = getOrCreatePanelElement();
             if (!activePanel) {
@@ -4202,6 +4413,7 @@ ${'<'}/script>
             panel.style.display = 'flex';
             if (activePanel === 'fields') renderFieldsManagerPanel(panel);
             else if (activePanel === 'filters') renderFilterPanel(panel);
+            else if (activePanel === 'config') renderConfigPanel(panel);
         }
 
         // ---------------------------------------------------------------------
@@ -4305,6 +4517,13 @@ ${'<'}/script>
                 if (!isBusy) exportToXlsx();
             });
 
+            const configBtn = mkBtn('aa-helper-config-btn', 'Extract / Upload Config (.json) untuk sinkronisasi antar device', () => {
+                configPanelStatus = null;
+                activePanel = activePanel === 'config' ? null : 'config';
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
             const buttons = [expandBtn, zakkiToggleBtn, hideNativeBtn, fieldsBtn, filterBtn, exportBtn];
             if (!IS_EXPORTED_SNAPSHOT) {
                 const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export halaman interaktif offline (.html)', () => {
@@ -4312,6 +4531,7 @@ ${'<'}/script>
                 });
                 buttons.push(exportWebBtn);
             }
+            buttons.push(configBtn);
 
             bar.append(...buttons);
             document.body.appendChild(bar);
@@ -4326,13 +4546,14 @@ ${'<'}/script>
             const filterBtn = document.getElementById('aa-helper-filter-btn');
             const exportBtn = document.getElementById('aa-helper-export-btn');
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
+            const configBtn = document.getElementById('aa-helper-config-btn');
             if (!expandBtn || !zakkiBtn || !nativeBtn || !fieldsBtn || !filterBtn || !exportBtn) return;
 
             const table = getTable();
             const state = getExpandState(table);
             const busy = Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterBtn, exportBtn, exportWebBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
@@ -4369,6 +4590,11 @@ ${'<'}/script>
             if (exportWebBtn) {
                 exportWebBtn.disabled = state.total === 0 && !table;
                 exportWebBtn.textContent = 'Export Web (.html)';
+            }
+            if (configBtn) {
+                configBtn.textContent = 'Config';
+                configBtn.style.background = activePanel === 'config' ? '#2563eb' : '#1f2937';
+                configBtn.style.borderColor = activePanel === 'config' ? '#60a5fa' : 'rgba(255,255,255,0.18)';
             }
         }
 
