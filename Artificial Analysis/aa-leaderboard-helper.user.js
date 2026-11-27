@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.1.0
+// @version      2.1.1
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -2716,8 +2716,10 @@
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
+                prunePriorityModelsAgainstFilter(table);
+                prunePriorityModelsAgainstFilter(table);
                 if (customSortCol && customSortDir) applyCustomSort(table);
-                else if (priorityModels.length > 0) restoreOriginalDomOrder(table);
+                else if (priorityModels.length > 0 || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) restoreOriginalDomOrder(table);
 
                 updateFloatingUI('Generating .xlsx...');
 
@@ -4693,6 +4695,18 @@ ${'<'}/script>
             return out;
         }
 
+        function prunePriorityModelsAgainstFilter(table) {
+            if (priorityModels.length === 0) return false;
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody || getRealBodyRows(tbody).length === 0) return false;
+            const visibleLower = new Set(getFilteredVisibleModelNames(table).map((m) => m.toLowerCase()));
+            const next = priorityModels.filter((m) => visibleLower.has(m.toLowerCase()));
+            if (next.length === priorityModels.length) return false;
+            priorityModels = next;
+            savePriorityModels();
+            return true;
+        }
+
         let draggedPriorityModel = null;
 
         function movePriorityModelOrder(sourceName, targetName, insertBefore) {
@@ -4749,7 +4763,6 @@ ${'<'}/script>
                                     ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada model prioritas. Centang model dari daftar hasil filter di bawah untuk menaruhnya di paling atas tabel.</div>'
                                     : priorityModels
                                           .map((name, idx) => {
-                                              const isHiddenByFilter = !filteredLowerSet.has(name.toLowerCase());
                                               return `
                                                 <div class="aa-zakki-dnd-item aa-prio-dnd-item" draggable="true" data-model="${escapeHtml(name)}"
                                                      style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:rgba(17,24,39,0.88);border:1px solid rgba(255,255,255,0.14);cursor:grab;">
@@ -4757,11 +4770,6 @@ ${'<'}/script>
                                                         <span style="color:#f59e0b;font-size:12px;user-select:none;">☰</span>
                                                         <span style="font-size:10px;color:#fcd34d;font-weight:700;">#${idx + 1}</span>
                                                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
-                                                        ${
-                                                            isHiddenByFilter
-                                                                ? '<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(107,114,128,0.3);color:#9ca3af;">terfilter</span>'
-                                                                : ''
-                                                        }
                                                     </div>
                                                     <div style="display:flex;align-items:center;gap:3px;flex-none;">
                                                         <button type="button" class="aa-prio-up" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
@@ -5174,6 +5182,7 @@ ${'<'}/script>
 
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
+                prunePriorityModelsAgainstFilter(table);
 
                 if (customSortCol && customSortDir) {
                     applyCustomSort(table);
