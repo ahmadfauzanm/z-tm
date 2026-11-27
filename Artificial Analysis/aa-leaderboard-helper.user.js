@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.1.3
+// @version      2.2.0
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -26,6 +26,8 @@
             filterPresets: `${SNAP_PREFIX}filter_presets`,
             activePreset: `${SNAP_PREFIX}active_preset`,
             priorityModels: `${SNAP_PREFIX}priority_models`,
+            filterEnabled: `${SNAP_PREFIX}filter_enabled`,
+            priorityEnabled: `${SNAP_PREFIX}priority_enabled`,
         };
 
         const ATTRS = {
@@ -622,12 +624,27 @@
             return [];
         })();
 
+        let filterEnabled = (() => {
+            const stored = safeGetStorage(KEYS.filterEnabled);
+            if (stored !== null) return stored !== 'false';
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialFilterEnabled === 'boolean') return cfg.initialFilterEnabled;
+            return true;
+        })();
+
+        let priorityEnabled = (() => {
+            const stored = safeGetStorage(KEYS.priorityEnabled);
+            if (stored !== null) return stored !== 'false';
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialPriorityEnabled === 'boolean') return cfg.initialPriorityEnabled;
+            return true;
+        })();
+
         function savePriorityModels() {
             safeSetStorage(KEYS.priorityModels, JSON.stringify(priorityModels));
         }
 
         function getPriorityIndexMap() {
             const map = new Map();
+            if (!priorityEnabled) return map;
             priorityModels.forEach((name, idx) => map.set(name.toLowerCase(), idx));
             return map;
         }
@@ -2546,6 +2563,25 @@
             let visibleDataRows = 0;
             let totalDataRows = 0;
 
+            if (!filterEnabled) {
+                for (const g of groups) {
+                    removeSubstituteRow(g.parentTr);
+                    if (g.parentTr.style.display !== '') g.parentTr.style.display = '';
+                    if (g.childTrs.length > 0) {
+                        for (const c of g.childTrs) {
+                            totalDataRows++;
+                            visibleDataRows++;
+                            if (c.style.display !== '') c.style.display = '';
+                        }
+                    } else {
+                        totalDataRows++;
+                        visibleDataRows++;
+                    }
+                }
+                filterCounts = { visible: visibleDataRows, total: totalDataRows };
+                return;
+            }
+
             for (const g of groups) {
                 const parentInfo = getRowModelAndVariant(g.parentTr);
                 const modelName = parentInfo.modelName;
@@ -3551,6 +3587,8 @@
                     initialPresets: loadPresets(),
                     initialActivePreset: activePresetName,
                     initialPriorityModels: [...priorityModels],
+                    initialFilterEnabled: filterEnabled,
+                    initialPriorityEnabled: priorityEnabled,
                 };
 
                 const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
@@ -4473,6 +4511,8 @@ ${'<'}/script>
                 filterPresets: loadPresets(),
                 activePreset: activePresetName || '',
                 priorityModels: [...priorityModels],
+                filterEnabled: Boolean(filterEnabled),
+                priorityEnabled: Boolean(priorityEnabled),
             };
         }
 
@@ -4525,6 +4565,14 @@ ${'<'}/script>
             if (Array.isArray(parsed.priorityModels)) {
                 priorityModels = normalizePriorityModels(parsed.priorityModels);
                 savePriorityModels();
+            }
+            if (typeof parsed.filterEnabled === 'boolean') {
+                filterEnabled = parsed.filterEnabled;
+                safeSetStorage(KEYS.filterEnabled, String(filterEnabled));
+            }
+            if (typeof parsed.priorityEnabled === 'boolean') {
+                priorityEnabled = parsed.priorityEnabled;
+                safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
             }
 
             if (!showZakki && customSortCol !== null) {
@@ -5060,6 +5108,13 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
+            const filterToggleBtn = mkBtn('aa-helper-filter-toggle-btn', 'Aktifkan/nonaktifkan Filter tanpa menghapus setting filter', async () => {
+                if (isBusy) return;
+                filterEnabled = !filterEnabled;
+                safeSetStorage(KEYS.filterEnabled, String(filterEnabled));
+                await fullSync();
+            });
+
             const filterBtn = mkBtn('aa-helper-filter-btn', 'Filter Creator, Variant, Manual List & Presets', () => {
                 activePanel = activePanel === 'filters' ? null : 'filters';
                 if (activePanel === 'filters') {
@@ -5068,6 +5123,13 @@ ${'<'}/script>
                 }
                 renderActivePanel();
                 updateFloatingUI();
+            });
+
+            const priorityToggleBtn = mkBtn('aa-helper-priority-toggle-btn', 'Aktifkan/nonaktifkan Priority Models tanpa menghapus daftar prioritas', async () => {
+                if (isBusy) return;
+                priorityEnabled = !priorityEnabled;
+                safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
+                await fullSync();
             });
 
             const priorityBtn = mkBtn('aa-helper-priority-btn', 'Pilih & atur urutan model prioritas di atas tabel (dari hasil filter)', () => {
@@ -5087,7 +5149,17 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const buttons = [expandBtn, zakkiToggleBtn, hideNativeBtn, fieldsBtn, filterBtn, priorityBtn, exportBtn];
+            const buttons = [
+                expandBtn,
+                zakkiToggleBtn,
+                hideNativeBtn,
+                fieldsBtn,
+                filterToggleBtn,
+                filterBtn,
+                priorityToggleBtn,
+                priorityBtn,
+                exportBtn,
+            ];
             if (!IS_EXPORTED_SNAPSHOT) {
                 const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export halaman interaktif offline (.html)', () => {
                     if (!isBusy) exportToWebHtml();
@@ -5106,7 +5178,9 @@ ${'<'}/script>
             const zakkiBtn = document.getElementById('aa-helper-zakki-toggle-btn');
             const nativeBtn = document.getElementById('aa-helper-native-toggle-btn');
             const fieldsBtn = document.getElementById('aa-helper-fields-btn');
+            const filterToggleBtn = document.getElementById('aa-helper-filter-toggle-btn');
             const filterBtn = document.getElementById('aa-helper-filter-btn');
+            const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
             const exportBtn = document.getElementById('aa-helper-export-btn');
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
@@ -5117,7 +5191,7 @@ ${'<'}/script>
             const state = getExpandState(table);
             const busy = Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterBtn, priorityBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
@@ -5145,14 +5219,24 @@ ${'<'}/script>
             fieldsBtn.style.borderColor = activePanel === 'fields' ? '#60a5fa' : 'rgba(255,255,255,0.18)';
 
             const activeFilters = countActiveFilterSections();
+            if (filterToggleBtn) {
+                filterToggleBtn.textContent = filterEnabled ? 'Filter: ON' : 'Filter: OFF';
+                filterToggleBtn.style.background = filterEnabled ? '#b45309' : '#374151';
+                filterToggleBtn.style.borderColor = filterEnabled ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+            }
             filterBtn.textContent = activeFilters > 0 ? `Filters (${activeFilters})` : 'Filters';
-            filterBtn.style.background = activePanel === 'filters' ? '#2563eb' : activeFilters > 0 ? '#b45309' : '#1f2937';
-            filterBtn.style.borderColor = activeFilters > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+            filterBtn.style.background = activePanel === 'filters' ? '#2563eb' : filterEnabled && activeFilters > 0 ? '#92400e' : '#1f2937';
+            filterBtn.style.borderColor = filterEnabled && activeFilters > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
 
+            if (priorityToggleBtn) {
+                priorityToggleBtn.textContent = priorityEnabled ? 'Priority: ON' : 'Priority: OFF';
+                priorityToggleBtn.style.background = priorityEnabled ? '#92400e' : '#374151';
+                priorityToggleBtn.style.borderColor = priorityEnabled ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+            }
             if (priorityBtn) {
                 priorityBtn.textContent = priorityModels.length > 0 ? `Priority (${priorityModels.length})` : 'Priority';
-                priorityBtn.style.background = activePanel === 'priority' ? '#2563eb' : priorityModels.length > 0 ? '#92400e' : '#1f2937';
-                priorityBtn.style.borderColor = priorityModels.length > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+                priorityBtn.style.background = activePanel === 'priority' ? '#2563eb' : priorityEnabled && priorityModels.length > 0 ? '#78350f' : '#1f2937';
+                priorityBtn.style.borderColor = priorityEnabled && priorityModels.length > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
             }
 
             exportBtn.disabled = state.total === 0 && !table;
@@ -5190,7 +5274,7 @@ ${'<'}/script>
 
                 await Promise.all([ensureDataHarvested(table), showZakki ? ensureCodingAgentsData() : Promise.resolve()]);
 
-                if (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled)) {
+                if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
                 } else {
                     harvestFromReactTable(table, { populateSnapshots: false });
@@ -5204,7 +5288,7 @@ ${'<'}/script>
                     applyCustomSort(table);
                 } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
                     applyNativeSort(table);
-                } else if (priorityModels.length > 0 || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) {
+                } else if ((priorityEnabled && priorityModels.length > 0) || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) {
                     restoreOriginalDomOrder(table);
                 }
 
