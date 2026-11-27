@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.1.1
+// @version      2.1.2
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -2716,8 +2716,6 @@
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
-                prunePriorityModelsAgainstFilter(table);
-                prunePriorityModelsAgainstFilter(table);
                 if (customSortCol && customSortDir) applyCustomSort(table);
                 else if (priorityModels.length > 0 || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) restoreOriginalDomOrder(table);
 
@@ -4736,6 +4734,7 @@ ${'<'}/script>
             const visibleList = searchLower
                 ? filteredModels.filter((m) => m.toLowerCase().includes(searchLower))
                 : filteredModels;
+            const filteredOutCount = priorityModels.filter((m) => !filteredLowerSet.has(m.toLowerCase())).length;
 
             panel.innerHTML = `
                 <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
@@ -4746,6 +4745,9 @@ ${'<'}/script>
                         </span>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;">
+                        <button type="button" id="aa-prio-clear-filtered" style="${MINI_BTN};${
+                            filteredOutCount > 0 ? 'background:#92400e;border-color:#f59e0b;' : 'opacity:0.5;cursor:not-allowed;'
+                        }" ${filteredOutCount === 0 ? 'disabled' : ''} title="Hapus model dari urutan prioritas yang sudah terbuang oleh filter">Clear Terfilter (${filteredOutCount})</button>
                         <button type="button" id="aa-prio-clear" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Clear All</button>
                         <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
                     </div>
@@ -4763,6 +4765,7 @@ ${'<'}/script>
                                     ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada model prioritas. Centang model dari daftar hasil filter di bawah untuk menaruhnya di paling atas tabel.</div>'
                                     : priorityModels
                                           .map((name, idx) => {
+                                              const isHiddenByFilter = !filteredLowerSet.has(name.toLowerCase());
                                               return `
                                                 <div class="aa-zakki-dnd-item aa-prio-dnd-item" draggable="true" data-model="${escapeHtml(name)}"
                                                      style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:rgba(17,24,39,0.88);border:1px solid rgba(255,255,255,0.14);cursor:grab;">
@@ -4770,6 +4773,11 @@ ${'<'}/script>
                                                         <span style="color:#f59e0b;font-size:12px;user-select:none;">☰</span>
                                                         <span style="font-size:10px;color:#fcd34d;font-weight:700;">#${idx + 1}</span>
                                                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
+                                                        ${
+                                                            isHiddenByFilter
+                                                                ? '<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(107,114,128,0.3);color:#9ca3af;">terfilter</span>'
+                                                                : ''
+                                                        }
                                                     </div>
                                                     <div style="display:flex;align-items:center;gap:3px;flex-none;">
                                                         <button type="button" class="aa-prio-up" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
@@ -4828,6 +4836,12 @@ ${'<'}/script>
                 activePanel = null;
                 renderActivePanel();
                 updateFloatingUI();
+            });
+
+            panel.querySelector('#aa-prio-clear-filtered').addEventListener('click', () => {
+                if (prunePriorityModelsAgainstFilter(getTable())) {
+                    fullSync();
+                }
             });
 
             panel.querySelector('#aa-prio-clear').addEventListener('click', () => {
@@ -5182,7 +5196,6 @@ ${'<'}/script>
 
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
-                prunePriorityModelsAgainstFilter(table);
 
                 if (customSortCol && customSortDir) {
                     applyCustomSort(table);
