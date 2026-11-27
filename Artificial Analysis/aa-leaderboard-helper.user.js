@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.2.1
+// @version      2.2.2
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -161,12 +161,12 @@
             { colId: 'frontiercode-2-0', group: 'Intelligence', label: 'FrontierCode-AA 2.0', minWidth: '135px' },
             { colId: 'terminalbench-4-0', group: 'Intelligence', label: 'Terminal-Bench 4.0', minWidth: '135px' },
             { colId: 'terminalbench-4-1', group: 'Intelligence', label: 'Terminal-Bench 4.1', minWidth: '135px' },
-            { colId: 'intelligenceIndexCostPerTask', group: 'Intelligence', label: 'Cost per Task (USD)', minWidth: '125px' },
-            { colId: 'timePerTask', aliasId: 'intelligenceIndexTimePerTask', group: 'Intelligence', label: 'Time per Task (Min)', minWidth: '125px' },
+            { colId: 'intelligenceIndexCostPerTask', group: 'Price', label: 'Cost per Task (USD)', minWidth: '125px' },
             { colId: 'price1mInputTokens', group: 'Price', label: 'Input Price ($/1M)', minWidth: '120px' },
             { colId: 'price1mOutputTokens', group: 'Price', label: 'Output Price ($/1M)', minWidth: '120px' },
             { colId: 'cacheHitPrice', group: 'Price', label: 'Cache Hit Price', minWidth: '115px' },
             { colId: 'cacheWritePrice', group: 'Price', label: 'Cache Write Price', minWidth: '115px' },
+            { colId: 'timePerTask', aliasId: 'intelligenceIndexTimePerTask', group: 'Speed', label: 'Time per Task (Min)', minWidth: '125px' },
             { colId: 'outputSpeed', group: 'Speed', label: 'Average (tok/s)', minWidth: '115px' },
             { colId: 'timeToFirstAnswerToken', group: 'Latency', label: 'First Answer Token (s)', minWidth: '125px' },
             { colId: 'timeToFirstToken', group: 'Latency', label: 'First Token (s)', minWidth: '115px' },
@@ -325,7 +325,7 @@
                     existing.label = cleanLbl;
                     existing.tooltip = cleanLbl;
                 }
-                if (normGroup && (!existing.group || existing.group === 'Other')) {
+                if (normGroup) {
                     existing.group = normGroup;
                 }
                 if (typeof orderIdx === 'number') {
