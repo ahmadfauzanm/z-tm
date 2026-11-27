@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.1.2
+// @version      2.1.3
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -2033,17 +2033,20 @@
             }
         }
 
-        function restoreOriginalDomOrder(table) {
+        function restoreOriginalDomOrder(table, ignorePriority = false) {
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
             const groups = buildRowGroups(tbody);
             if (groups.length === 0) return;
 
-            const prioMap = getPriorityIndexMap();
+            const prioMap = ignorePriority ? null : getPriorityIndexMap();
             applyPriorityMarkersToGroups(groups, prioMap);
             groups.sort((a, b) => {
-                const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
-                return pDiff !== 0 ? pDiff : a.origIdx - b.origIdx;
+                if (prioMap) {
+                    const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                    if (pDiff !== 0) return pDiff;
+                }
+                return a.origIdx - b.origIdx;
             });
             runWithoutObserving(() => {
                 const frag = document.createDocumentFragment();
@@ -2517,8 +2520,8 @@
                         e.preventDefault();
                         e.stopPropagation();
                         removeAllSubstituteRows(table);
-                        if (customSortCol !== null && customSortDir !== null) {
-                            restoreOriginalDomOrder(table);
+                        if ((customSortCol !== null && customSortDir !== null) || priorityModels.length > 0) {
+                            restoreOriginalDomOrder(table, true);
                             queueMicrotask(() => stampOriginalOrder(table));
                         }
                         const realBtn = getExpandButton(parentTr);
@@ -5251,10 +5254,10 @@ ${'<'}/script>
                             if (origColIdx >= 0) cycleNativeSort(table, origColIdx);
                             return;
                         }
-                        if (customSortCol !== null || customSortDir !== null) {
+                        if (customSortCol !== null || customSortDir !== null || priorityModels.length > 0) {
                             customSortCol = null;
                             customSortDir = null;
-                            restoreOriginalDomOrder(table);
+                            restoreOriginalDomOrder(table, true);
                             updateAllZakkiSortButtons(table);
                         }
                         return;
@@ -5271,8 +5274,8 @@ ${'<'}/script>
                             setSnapshotRowExpanded(table, parentTr, rowExpandBtn.getAttribute('aria-expanded') !== 'true');
                             return;
                         }
-                        if (customSortCol !== null && customSortDir !== null) {
-                            restoreOriginalDomOrder(table);
+                        if ((customSortCol !== null && customSortDir !== null) || priorityModels.length > 0) {
+                            restoreOriginalDomOrder(table, true);
                             queueMicrotask(() => stampOriginalOrder(table));
                         }
                     } else if (groupToggleBtn) {
@@ -5285,7 +5288,9 @@ ${'<'}/script>
                             if (grp) toggleSnapshotColGroup(table, grp.gIdx);
                             return;
                         }
-                        if (customSortCol !== null && customSortDir !== null) restoreOriginalDomOrder(table);
+                        if ((customSortCol !== null && customSortDir !== null) || priorityModels.length > 0) {
+                            restoreOriginalDomOrder(table, true);
+                        }
                         setTimeout(() => {
                             if (!isSyncing) scheduleSync();
                         }, 50);
