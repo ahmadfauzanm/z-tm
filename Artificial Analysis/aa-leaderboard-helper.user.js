@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.0.6
-// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Config Export/Import, and XLSX/HTML Export
+// @version      2.1.0
+// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -25,6 +25,7 @@
             filterState: `${SNAP_PREFIX}filter_state`,
             filterPresets: `${SNAP_PREFIX}filter_presets`,
             activePreset: `${SNAP_PREFIX}active_preset`,
+            priorityModels: `${SNAP_PREFIX}priority_models`,
         };
 
         const ATTRS = {
@@ -36,6 +37,7 @@
             subVariant: 'data-aa-sub-variant',
             snapCollapsed: 'data-aa-snap-collapsed',
             origColIdx: 'data-aa-orig-col-idx',
+            priorityRow: 'data-aa-priority',
         };
 
         // ---------------------------------------------------------------------
@@ -592,6 +594,44 @@
             }
         }
 
+        function normalizePriorityModels(raw) {
+            if (!Array.isArray(raw)) return [];
+            const seen = new Set();
+            const out = [];
+            for (const item of raw) {
+                const name = cleanText(typeof item === 'string' ? item : '');
+                if (!name) continue;
+                const lower = name.toLowerCase();
+                if (seen.has(lower)) continue;
+                seen.add(lower);
+                out.push(name);
+            }
+            return out;
+        }
+
+        let priorityModels = (() => {
+            try {
+                const raw = safeGetStorage(KEYS.priorityModels);
+                if (raw) return normalizePriorityModels(JSON.parse(raw));
+            } catch {
+                // ignore
+            }
+            if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialPriorityModels)) {
+                return normalizePriorityModels(cfg.initialPriorityModels);
+            }
+            return [];
+        })();
+
+        function savePriorityModels() {
+            safeSetStorage(KEYS.priorityModels, JSON.stringify(priorityModels));
+        }
+
+        function getPriorityIndexMap() {
+            const map = new Map();
+            priorityModels.forEach((name, idx) => map.set(name.toLowerCase(), idx));
+            return map;
+        }
+
         // UI & Sync Control State
         let customSortCol = null; // fieldId | null
         let customSortDir = null; // 'desc' | 'asc' | null
@@ -601,9 +641,10 @@
         let isSyncing = false;
         let syncTimer = null;
         let tableObserver = null;
-        let activePanel = null; // null | 'fields' | 'filters'
+        let activePanel = null; // null | 'fields' | 'filters' | 'priority' | 'config'
         let creatorSearchTerm = '';
         let nativeFieldSearchTerm = '';
+        let prioritySearchTerm = '';
         let filterCounts = { visible: 0, total: 0 };
 
         // Snapshot-only runtime structures
@@ -672,6 +713,9 @@
                 }
                 .aa-zakki-dnd-item.aa-dnd-over-bottom {
                     box-shadow: inset 0 -2px 0 0 #3b82f6;
+                }
+                table tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
+                    box-shadow: inset 3px 0 0 #f59e0b;
                 }
             `;
             document.head.appendChild(style);
@@ -1968,13 +2012,39 @@
             }
         }
 
+        function getGroupPriorityRank(g, prioMap) {
+            if (!prioMap || prioMap.size === 0) return Infinity;
+            const info = getRowModelAndVariant(g.parentTr);
+            const key = info.modelName ? info.modelName.toLowerCase() : '';
+            return key && prioMap.has(key) ? prioMap.get(key) : Infinity;
+        }
+
+        function applyPriorityMarkersToGroups(groups, prioMap) {
+            for (const g of groups) {
+                const isPrio = getGroupPriorityRank(g, prioMap) !== Infinity;
+                const rows = [g.subTr, g.parentTr, ...(g.childTrs || [])].filter(Boolean);
+                for (const r of rows) {
+                    if (isPrio) {
+                        if (r.getAttribute(ATTRS.priorityRow) !== '1') r.setAttribute(ATTRS.priorityRow, '1');
+                    } else if (r.hasAttribute(ATTRS.priorityRow)) {
+                        r.removeAttribute(ATTRS.priorityRow);
+                    }
+                }
+            }
+        }
+
         function restoreOriginalDomOrder(table) {
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
             const groups = buildRowGroups(tbody);
             if (groups.length === 0) return;
 
-            groups.sort((a, b) => a.origIdx - b.origIdx);
+            const prioMap = getPriorityIndexMap();
+            applyPriorityMarkersToGroups(groups, prioMap);
+            groups.sort((a, b) => {
+                const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                return pDiff !== 0 ? pDiff : a.origIdx - b.origIdx;
+            });
             runWithoutObserving(() => {
                 const frag = document.createDocumentFragment();
                 for (const g of groups) {
@@ -2068,7 +2138,11 @@
                 }
             }
 
+            const prioMap = getPriorityIndexMap();
+            applyPriorityMarkersToGroups(groups, prioMap);
             groups.sort((a, b) => {
+                const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                if (pDiff !== 0) return pDiff;
                 const diff = compareSortVals(a.sortScore, b.sortScore, dir);
                 return diff !== 0 ? diff : a.origIdx - b.origIdx;
             });
@@ -2641,8 +2715,9 @@
 
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 syncZakkiGroup(table);
-                if (customSortCol && customSortDir) applyCustomSort(table);
                 applyCustomFilters(table);
+                if (customSortCol && customSortDir) applyCustomSort(table);
+                else if (priorityModels.length > 0) restoreOriginalDomOrder(table);
 
                 updateFloatingUI('Generating .xlsx...');
 
@@ -2980,7 +3055,11 @@
                 }
             });
 
+            const prioMap = getPriorityIndexMap();
+            applyPriorityMarkersToGroups(groups, prioMap);
             groups.sort((a, b) => {
+                const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                if (pDiff !== 0) return pDiff;
                 const diff = compareSortVals(a.sortVal, b.sortVal, dir);
                 return diff !== 0 ? diff : a.origIdx - b.origIdx;
             });
@@ -3468,6 +3547,7 @@
                     initialFilterState: normalizeFilterState(filterState),
                     initialPresets: loadPresets(),
                     initialActivePreset: activePresetName,
+                    initialPriorityModels: [...priorityModels],
                 };
 
                 const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
@@ -4389,6 +4469,7 @@ ${'<'}/script>
                 filterState: normalizeFilterState(filterState),
                 filterPresets: loadPresets(),
                 activePreset: activePresetName || '',
+                priorityModels: [...priorityModels],
             };
         }
 
@@ -4437,6 +4518,10 @@ ${'<'}/script>
                 const presets = loadPresets();
                 const nextActive = parsed.activePreset && presets[parsed.activePreset] ? parsed.activePreset : '';
                 saveActivePresetName(nextActive);
+            }
+            if (Array.isArray(parsed.priorityModels)) {
+                priorityModels = normalizePriorityModels(parsed.priorityModels);
+                savePriorityModels();
             }
 
             if (!showZakki && customSortCol !== null) {
@@ -4586,6 +4671,270 @@ ${'<'}/script>
             });
         }
 
+        function getFilteredVisibleModelNames(table) {
+            const tbody = table && table.querySelector('tbody');
+            if (!tbody) return [];
+            const groups = buildRowGroups(tbody);
+            const seen = new Set();
+            const out = [];
+            for (const g of groups) {
+                const isVisible =
+                    (g.subTr && g.subTr.style.display !== 'none') ||
+                    g.parentTr.style.display !== 'none' ||
+                    g.childTrs.some((c) => c.style.display !== 'none');
+                if (!isVisible) continue;
+                const info = getRowModelAndVariant(g.parentTr);
+                if (!info.modelName) continue;
+                const lower = info.modelName.toLowerCase();
+                if (seen.has(lower)) continue;
+                seen.add(lower);
+                out.push(info.modelName);
+            }
+            return out;
+        }
+
+        let draggedPriorityModel = null;
+
+        function movePriorityModelOrder(sourceName, targetName, insertBefore) {
+            if (!sourceName || !targetName || sourceName === targetName) return;
+            const next = priorityModels.filter((n) => n !== sourceName);
+            let idx = next.indexOf(targetName);
+            if (idx === -1) return;
+            if (!insertBefore) idx += 1;
+            next.splice(idx, 0, sourceName);
+            priorityModels = next;
+            savePriorityModels();
+            fullSync();
+        }
+
+        function renderPriorityPanel(panel) {
+            const prevBody = panel.querySelector('.aa-panel-scroll');
+            const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
+            const prevList = panel.querySelector('.aa-prio-filtered-list');
+            const prevListTop = prevList ? prevList.scrollTop : 0;
+
+            const table = getTable();
+            const filteredModels = getFilteredVisibleModelNames(table);
+            const filteredLowerSet = new Set(filteredModels.map((m) => m.toLowerCase()));
+            const prioLowerSet = new Set(priorityModels.map((m) => m.toLowerCase()));
+
+            const searchLower = prioritySearchTerm.trim().toLowerCase();
+            const visibleList = searchLower
+                ? filteredModels.filter((m) => m.toLowerCase().includes(searchLower))
+                : filteredModels;
+
+            panel.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <span style="font-weight:700;font-size:13px;">Priority Models (Pin di Atas)</span>
+                        <span style="font-size:11px;color:#fde68a;background:rgba(217,119,6,0.28);padding:2px 8px;border-radius:999px;">
+                            ${priorityModels.length} pinned
+                        </span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <button type="button" id="aa-prio-clear" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Clear All</button>
+                        <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
+                    </div>
+                </div>
+
+                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+                    <div style="background:rgba(120,53,15,0.24);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                            <span style="font-weight:700;color:#fef3c7;">Urutan Prioritas (Drag &amp; Drop)</span>
+                            <span style="font-size:11px;color:#fcd34d;">Paling Atas → Bawah</span>
+                        </div>
+                        <div id="aa-prio-order-list" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;">
+                            ${
+                                priorityModels.length === 0
+                                    ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada model prioritas. Centang model dari daftar hasil filter di bawah untuk menaruhnya di paling atas tabel.</div>'
+                                    : priorityModels
+                                          .map((name, idx) => {
+                                              const isHiddenByFilter = !filteredLowerSet.has(name.toLowerCase());
+                                              return `
+                                                <div class="aa-zakki-dnd-item aa-prio-dnd-item" draggable="true" data-model="${escapeHtml(name)}"
+                                                     style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:rgba(17,24,39,0.88);border:1px solid rgba(255,255,255,0.14);cursor:grab;">
+                                                    <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                                                        <span style="color:#f59e0b;font-size:12px;user-select:none;">☰</span>
+                                                        <span style="font-size:10px;color:#fcd34d;font-weight:700;">#${idx + 1}</span>
+                                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
+                                                        ${
+                                                            isHiddenByFilter
+                                                                ? '<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(107,114,128,0.3);color:#9ca3af;">terfilter</span>'
+                                                                : ''
+                                                        }
+                                                    </div>
+                                                    <div style="display:flex;align-items:center;gap:3px;flex-none;">
+                                                        <button type="button" class="aa-prio-up" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                            idx === 0 ? 'disabled' : ''
+                                                        }>↑</button>
+                                                        <button type="button" class="aa-prio-down" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                            idx === priorityModels.length - 1 ? 'disabled' : ''
+                                                        }>↓</button>
+                                                        <button type="button" class="aa-prio-rm" data-model="${escapeHtml(
+                                                            name
+                                                        )}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 5px;">×</button>
+                                                    </div>
+                                                </div>`;
+                                          })
+                                          .join('')
+                            }
+                        </div>
+                    </div>
+
+                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                            <span style="font-weight:700;color:#93c5fd;">Model Hasil Filter Saat Ini (${filteredModels.length})</span>
+                            <div style="display:flex;align-items:center;gap:6px;">
+                                <input id="aa-prio-search" type="text" placeholder="Search model..." value="${escapeHtml(
+                                    prioritySearchTerm
+                                )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
+                                <button type="button" id="aa-prio-all" style="${MINI_BTN}">Select All</button>
+                                <button type="button" id="aa-prio-none" style="${MINI_BTN}">Unselect All</button>
+                            </div>
+                        </div>
+                        <div class="aa-prio-filtered-list" style="max-height:220px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:5px 10px;">
+                            ${
+                                visibleList.length === 0
+                                    ? '<div style="color:#9ca3af;font-size:11px;">Tidak ada model yang lolos filter saat ini.</div>'
+                                    : visibleList
+                                          .map((name) => {
+                                              const checked = prioLowerSet.has(name.toLowerCase());
+                                              return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(name)}">
+                                                  <input type="checkbox" class="aa-prio-cb" value="${escapeHtml(name)}" ${checked ? 'checked' : ''} />
+                                                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
+                                              </label>`;
+                                          })
+                                          .join('')
+                            }
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            const nextBody = panel.querySelector('.aa-panel-scroll');
+            if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+            const nextList = panel.querySelector('.aa-prio-filtered-list');
+            if (nextList && prevListTop > 0) nextList.scrollTop = prevListTop;
+
+            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
+                activePanel = null;
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
+            panel.querySelector('#aa-prio-clear').addEventListener('click', () => {
+                priorityModels = [];
+                savePriorityModels();
+                fullSync();
+            });
+
+            panel.querySelector('#aa-prio-search').addEventListener('input', (e) => {
+                prioritySearchTerm = e.target.value || '';
+                renderPriorityPanel(panel);
+                const inp = panel.querySelector('#aa-prio-search');
+                if (inp) {
+                    inp.focus();
+                    const len = inp.value.length;
+                    inp.setSelectionRange(len, len);
+                }
+            });
+
+            panel.querySelector('#aa-prio-all').addEventListener('click', () => {
+                const existingLower = new Set(priorityModels.map((m) => m.toLowerCase()));
+                for (const m of visibleList) {
+                    if (!existingLower.has(m.toLowerCase())) {
+                        priorityModels.push(m);
+                        existingLower.add(m.toLowerCase());
+                    }
+                }
+                savePriorityModels();
+                fullSync();
+            });
+
+            panel.querySelector('#aa-prio-none').addEventListener('click', () => {
+                const removeSet = new Set(visibleList.map((m) => m.toLowerCase()));
+                priorityModels = priorityModels.filter((m) => !removeSet.has(m.toLowerCase()));
+                savePriorityModels();
+                fullSync();
+            });
+
+            panel.querySelectorAll('.aa-prio-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const name = cb.value;
+                    const lower = name.toLowerCase();
+                    if (cb.checked) {
+                        if (!priorityModels.some((m) => m.toLowerCase() === lower)) priorityModels.push(name);
+                    } else {
+                        priorityModels = priorityModels.filter((m) => m.toLowerCase() !== lower);
+                    }
+                    savePriorityModels();
+                    fullSync();
+                });
+            });
+
+            panel.querySelectorAll('.aa-prio-rm').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const lower = (btn.dataset.model || '').toLowerCase();
+                    priorityModels = priorityModels.filter((m) => m.toLowerCase() !== lower);
+                    savePriorityModels();
+                    fullSync();
+                });
+            });
+
+            panel.querySelectorAll('.aa-prio-up').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx > 0 && idx < priorityModels.length) {
+                        movePriorityModelOrder(priorityModels[idx], priorityModels[idx - 1], true);
+                    }
+                });
+            });
+
+            panel.querySelectorAll('.aa-prio-down').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx >= 0 && idx + 1 < priorityModels.length) {
+                        movePriorityModelOrder(priorityModels[idx], priorityModels[idx + 1], false);
+                    }
+                });
+            });
+
+            panel.querySelectorAll('.aa-prio-dnd-item').forEach((item) => {
+                item.addEventListener('dragstart', (e) => {
+                    draggedPriorityModel = item.dataset.model || null;
+                    item.style.opacity = '0.5';
+                    if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', draggedPriorityModel || '');
+                    }
+                });
+                item.addEventListener('dragend', () => {
+                    draggedPriorityModel = null;
+                    item.style.opacity = '1';
+                    panel.querySelectorAll('.aa-prio-dnd-item').forEach((el) => el.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom'));
+                });
+                item.addEventListener('dragover', (e) => {
+                    if (!draggedPriorityModel || draggedPriorityModel === item.dataset.model) return;
+                    e.preventDefault();
+                    const rect = item.getBoundingClientRect();
+                    const before = e.clientY < rect.top + rect.height / 2;
+                    item.classList.toggle('aa-dnd-over-top', before);
+                    item.classList.toggle('aa-dnd-over-bottom', !before);
+                });
+                item.addEventListener('dragleave', () => {
+                    item.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                });
+                item.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    const targetModel = item.dataset.model;
+                    if (!draggedPriorityModel || !targetModel || draggedPriorityModel === targetModel) return;
+                    const rect = item.getBoundingClientRect();
+                    const insertBefore = e.clientY < rect.top + rect.height / 2;
+                    movePriorityModelOrder(draggedPriorityModel, targetModel, insertBefore);
+                });
+            });
+        }
+
         function renderActivePanel() {
             const panel = getOrCreatePanelElement();
             if (!activePanel) {
@@ -4595,6 +4944,7 @@ ${'<'}/script>
             panel.style.display = 'flex';
             if (activePanel === 'fields') renderFieldsManagerPanel(panel);
             else if (activePanel === 'filters') renderFilterPanel(panel);
+            else if (activePanel === 'priority') renderPriorityPanel(panel);
             else if (activePanel === 'config') renderConfigPanel(panel);
         }
 
@@ -4695,6 +5045,12 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
+            const priorityBtn = mkBtn('aa-helper-priority-btn', 'Pilih & atur urutan model prioritas di atas tabel (dari hasil filter)', () => {
+                activePanel = activePanel === 'priority' ? null : 'priority';
+                renderActivePanel();
+                updateFloatingUI();
+            });
+
             const exportBtn = mkBtn('aa-helper-export-btn', 'Export tabel yang terlihat ke Excel (.xlsx)', () => {
                 if (!isBusy) exportToXlsx();
             });
@@ -4706,7 +5062,7 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const buttons = [expandBtn, zakkiToggleBtn, hideNativeBtn, fieldsBtn, filterBtn, exportBtn];
+            const buttons = [expandBtn, zakkiToggleBtn, hideNativeBtn, fieldsBtn, filterBtn, priorityBtn, exportBtn];
             if (!IS_EXPORTED_SNAPSHOT) {
                 const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export halaman interaktif offline (.html)', () => {
                     if (!isBusy) exportToWebHtml();
@@ -4726,6 +5082,7 @@ ${'<'}/script>
             const nativeBtn = document.getElementById('aa-helper-native-toggle-btn');
             const fieldsBtn = document.getElementById('aa-helper-fields-btn');
             const filterBtn = document.getElementById('aa-helper-filter-btn');
+            const priorityBtn = document.getElementById('aa-helper-priority-btn');
             const exportBtn = document.getElementById('aa-helper-export-btn');
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
             const configBtn = document.getElementById('aa-helper-config-btn');
@@ -4735,7 +5092,7 @@ ${'<'}/script>
             const state = getExpandState(table);
             const busy = Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterBtn, priorityBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
@@ -4766,6 +5123,12 @@ ${'<'}/script>
             filterBtn.textContent = activeFilters > 0 ? `Filters (${activeFilters})` : 'Filters';
             filterBtn.style.background = activePanel === 'filters' ? '#2563eb' : activeFilters > 0 ? '#b45309' : '#1f2937';
             filterBtn.style.borderColor = activeFilters > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+
+            if (priorityBtn) {
+                priorityBtn.textContent = priorityModels.length > 0 ? `Priority (${priorityModels.length})` : 'Priority';
+                priorityBtn.style.background = activePanel === 'priority' ? '#2563eb' : priorityModels.length > 0 ? '#92400e' : '#1f2937';
+                priorityBtn.style.borderColor = priorityModels.length > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+            }
 
             exportBtn.disabled = state.total === 0 && !table;
             exportBtn.textContent = 'Export .xlsx';
@@ -4816,6 +5179,8 @@ ${'<'}/script>
                     applyCustomSort(table);
                 } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
                     applyNativeSort(table);
+                } else if (priorityModels.length > 0 || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) {
+                    restoreOriginalDomOrder(table);
                 }
 
                 if (activePanel) {
