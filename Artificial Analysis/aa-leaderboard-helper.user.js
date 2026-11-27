@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.2.0
+// @version      2.2.1
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -2052,12 +2052,14 @@
 
         function restoreOriginalDomOrder(table, ignorePriority = false) {
             const tbody = table && table.querySelector('tbody');
-            if (!tbody) return;
+            if (!tbody) return false;
             const groups = buildRowGroups(tbody);
-            if (groups.length === 0) return;
+            if (groups.length === 0) return false;
 
             const prioMap = ignorePriority ? null : getPriorityIndexMap();
             applyPriorityMarkersToGroups(groups, prioMap);
+
+            const beforeOrder = groups.map((g) => g.parentTr);
             groups.sort((a, b) => {
                 if (prioMap) {
                     const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
@@ -2065,6 +2067,9 @@
                 }
                 return a.origIdx - b.origIdx;
             });
+            const alreadyOrdered = groups.every((g, idx) => g.parentTr === beforeOrder[idx]);
+            if (alreadyOrdered) return false;
+
             runWithoutObserving(() => {
                 const frag = document.createDocumentFragment();
                 for (const g of groups) {
@@ -2081,6 +2086,7 @@
                 }
                 tbody.appendChild(frag);
             });
+            return true;
         }
 
         function getRowSortScore(tr, fieldId) {
@@ -2220,8 +2226,8 @@
 
             isBusy = true;
             isSyncing = true;
-            const restoreSortLater = customSortCol !== null && customSortDir !== null;
-            if (restoreSortLater) restoreOriginalDomOrder(table);
+            const restoreSortLater = (customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0);
+            if (restoreSortLater) restoreOriginalDomOrder(table, true);
 
             try {
                 removeAllSubstituteRows(table);
@@ -2537,12 +2543,15 @@
                         e.preventDefault();
                         e.stopPropagation();
                         removeAllSubstituteRows(table);
-                        if ((customSortCol !== null && customSortDir !== null) || priorityModels.length > 0) {
+                        if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) {
                             restoreOriginalDomOrder(table, true);
                             queueMicrotask(() => stampOriginalOrder(table));
                         }
                         const realBtn = getExpandButton(parentTr);
-                        if (realBtn) realBtn.click();
+                        if (realBtn) {
+                            bypassExpandCaptureOnce = true;
+                            realBtn.click();
+                        }
                     });
                 }
 
@@ -5320,6 +5329,8 @@ ${'<'}/script>
             syncTimer = setTimeout(() => fullSync(), 120);
         }
 
+        let bypassExpandCaptureOnce = false;
+
         function attachListeners() {
             const table = getTable();
             if (!table || table.dataset.aaHelperAttached) return;
@@ -5328,6 +5339,8 @@ ${'<'}/script>
             table.addEventListener(
                 'click',
                 (e) => {
+                    if (isSyncing) return;
+
                     const th = e.target.closest('thead tr:nth-child(2) th');
                     if (th && !th.hasAttribute(ATTRS.zakkiCol) && e.target.closest('button')) {
                         removeAllSubstituteRows(table);
@@ -5338,7 +5351,7 @@ ${'<'}/script>
                             if (origColIdx >= 0) cycleNativeSort(table, origColIdx);
                             return;
                         }
-                        if (customSortCol !== null || customSortDir !== null || priorityModels.length > 0) {
+                        if (customSortCol !== null || customSortDir !== null || (priorityEnabled && priorityModels.length > 0)) {
                             customSortCol = null;
                             customSortDir = null;
                             restoreOriginalDomOrder(table, true);
@@ -5358,9 +5371,23 @@ ${'<'}/script>
                             setSnapshotRowExpanded(table, parentTr, rowExpandBtn.getAttribute('aria-expanded') !== 'true');
                             return;
                         }
-                        if ((customSortCol !== null && customSortDir !== null) || priorityModels.length > 0) {
-                            restoreOriginalDomOrder(table, true);
-                            queueMicrotask(() => stampOriginalOrder(table));
+                        if (bypassExpandCaptureOnce) {
+                            bypassExpandCaptureOnce = false;
+                            return;
+                        }
+                        if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) {
+                            const moved = restoreOriginalDomOrder(table, true);
+                            if (moved) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                queueMicrotask(() => {
+                                    bypassExpandCaptureOnce = true;
+                                    rowExpandBtn.click();
+                                    stampOriginalOrder(table);
+                                });
+                            } else {
+                                queueMicrotask(() => stampOriginalOrder(table));
+                            }
                         }
                     } else if (groupToggleBtn) {
                         removeAllSubstituteRows(table);
@@ -5372,7 +5399,7 @@ ${'<'}/script>
                             if (grp) toggleSnapshotColGroup(table, grp.gIdx);
                             return;
                         }
-                        if ((customSortCol !== null && customSortDir !== null) || priorityModels.length > 0) {
+                        if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) {
                             restoreOriginalDomOrder(table, true);
                         }
                         setTimeout(() => {
