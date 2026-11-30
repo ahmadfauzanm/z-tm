@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.2.2
+// @version      2.2.4
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -1535,8 +1535,6 @@
                     }
 
                     if (!populateSnapshots) continue;
-                    const existingSnap = variantSnapshotCache.get(modelName);
-                    if (existingSnap && existingSnap.colSig === colSig && existingSnap.fromDom) continue;
 
                     const variants = [];
                     for (const sr of subRows) {
@@ -1552,10 +1550,14 @@
                             const val = readColumnValueFromReactRow(sr, orig, meta.colId);
                             byColName.set(meta.colName, formatReactValue(meta.colId, val, orig).html);
                         }
+                        const rawIntel =
+                            typeof orig.intelligenceIndex === 'number'
+                                ? orig.intelligenceIndex
+                                : readColumnValueFromReactRow(sr, orig, 'intelligenceIndex');
                         variants.push({
                             variantName,
                             cats,
-                            intelScore: typeof orig.intelligenceIndex === 'number' ? orig.intelligenceIndex : null,
+                            intelScore: typeof rawIntel === 'number' && Number.isFinite(rawIntel) ? rawIntel : null,
                             byColName,
                         });
                     }
@@ -2050,6 +2052,118 @@
             }
         }
 
+        function getChildIntelAndEffort(tr, modelName) {
+            const cInfo = getRowModelAndVariant(tr, modelName);
+            const cached = rowDataCache.get(`${modelName}|||${cInfo.variantName}`);
+            let intel = -Infinity;
+            if (cached && cached.nativeCells && cached.nativeCells.has('intelligenceIndex')) {
+                const n = cached.nativeCells.get('intelligenceIndex').num;
+                if (typeof n === 'number' && Number.isFinite(n)) intel = n;
+            }
+            const effort = getVariantEffortRank(getVariantCategories(cInfo.variantName, false));
+            const origIdx = parseInt(tr.getAttribute(ATTRS.origIdx) || '0', 10);
+            return { variantName: cInfo.variantName, intel, effort, origIdx };
+        }
+
+        function compareChildDefaultOrder(aTr, bTr, modelName) {
+            const a = getChildIntelAndEffort(aTr, modelName);
+            const b = getChildIntelAndEffort(bTr, modelName);
+            if (b.intel !== a.intel) return b.intel - a.intel;
+            if (b.effort !== a.effort) return b.effort - a.effort;
+            return a.origIdx - b.origIdx;
+        }
+
+        function getActiveLiveNativeSort(table) {
+            const { metricRow } = getHeaderRows(table);
+            if (!metricRow) return null;
+            const nativeThs = Array.from(metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`));
+            for (let idx = 0; idx < nativeThs.length; idx++) {
+                const th = nativeThs[idx];
+                const btn = th.querySelector('button');
+                if (!btn) continue;
+                const svgs = Array.from(btn.querySelectorAll('svg'));
+                const activeSvg = svgs.find((s) => {
+                    const cls = s.getAttribute('class') || '';
+                    return /lucide-arrow-(up|down)/.test(cls) && !cls.includes('opacity-50');
+                });
+                if (!activeSvg) continue;
+                const cls = activeSvg.getAttribute('class') || '';
+                const dir = cls.includes('lucide-arrow-up') ? 'asc' : 'desc';
+                const colName = cleanText(th.textContent);
+                const colId = findColIdFromThFiber(th) || inferColIdFromHeaderName(colName);
+                return { domIdx: idx, colId, dir };
+            }
+            return null;
+        }
+
+        function readChildNativeSortVal(tr, modelName, nativeSort) {
+            if (!nativeSort) return null;
+            if (nativeSort.colId === 'release' || nativeSort.domIdx === 0) {
+                const cInfo = getRowModelAndVariant(tr, modelName);
+                return cInfo.variantName ? cInfo.variantName.toLowerCase() : null;
+            }
+            if (nativeSort.colId) {
+                const cInfo = getRowModelAndVariant(tr, modelName);
+                const cached = rowDataCache.get(`${modelName}|||${cInfo.variantName}`);
+                const cell = cached && cached.nativeCells ? cached.nativeCells.get(nativeSort.colId) : null;
+                if (cell) {
+                    if (typeof cell.num === 'number' && Number.isFinite(cell.num)) return cell.num;
+                    if (cell.text && cell.text !== '--') return cell.text.toLowerCase();
+                }
+            }
+            const nativeTds = Array.from(tr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+            const td = nativeTds[nativeSort.domIdx];
+            if (!td) return null;
+            const txt = cleanText(td.textContent);
+            const num = parseGenericSortNum(txt);
+            return num !== null ? num : txt && txt !== '--' ? txt.toLowerCase() : null;
+        }
+
+        function sortChildRowsForGroup(g, table, rawOrigOrder = false) {
+            if (!g.childTrs || g.childTrs.length <= 1) return g.childTrs.slice();
+            if (rawOrigOrder) {
+                return g.childTrs
+                    .slice()
+                    .sort((a, b) => parseInt(a.getAttribute(ATTRS.origIdx) || '0', 10) - parseInt(b.getAttribute(ATTRS.origIdx) || '0', 10));
+            }
+            const modelName = getRowModelAndVariant(g.parentTr).modelName;
+            const liveNativeSort = !IS_EXPORTED_SNAPSHOT ? getActiveLiveNativeSort(table) : null;
+            return g.childTrs.slice().sort((a, b) => {
+                if (liveNativeSort) {
+                    const diff = compareSortVals(
+                        readChildNativeSortVal(a, modelName, liveNativeSort),
+                        readChildNativeSortVal(b, modelName, liveNativeSort),
+                        liveNativeSort.dir
+                    );
+                    if (diff !== 0) return diff;
+                }
+                return compareChildDefaultOrder(a, b, modelName);
+            });
+        }
+
+        function getReactOrderMap(table) {
+            const reactTable = getReactTableInstance(table);
+            if (!reactTable || typeof reactTable.getRowModel !== 'function') return null;
+            try {
+                const rm = reactTable.getRowModel();
+                const rows = rm && Array.isArray(rm.rows) ? rm.rows : [];
+                if (rows.length === 0) return null;
+                const map = new Map();
+                let idx = 0;
+                for (const r of rows) {
+                    if (r.depth && r.depth > 0) continue;
+                    const orig = r.original || (r.subRows && r.subRows[0] && r.subRows[0].original) || {};
+                    const mName = cleanText((orig.release && orig.release.name) || orig.shortName || orig.name || '');
+                    if (mName && !map.has(mName.toLowerCase())) {
+                        map.set(mName.toLowerCase(), idx++);
+                    }
+                }
+                return map.size > 0 ? map : null;
+            } catch {
+                return null;
+            }
+        }
+
         function restoreOriginalDomOrder(table, ignorePriority = false) {
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return false;
@@ -2059,31 +2173,52 @@
             const prioMap = ignorePriority ? null : getPriorityIndexMap();
             applyPriorityMarkersToGroups(groups, prioMap);
 
-            const beforeOrder = groups.map((g) => g.parentTr);
+            const reactOrderMap = !IS_EXPORTED_SNAPSHOT ? getReactOrderMap(table) : null;
+            const getTrueIdx = (g) => {
+                if (reactOrderMap) {
+                    const info = getRowModelAndVariant(g.parentTr);
+                    const key = info.modelName ? info.modelName.toLowerCase() : '';
+                    if (key && reactOrderMap.has(key)) return reactOrderMap.get(key);
+                }
+                return g.origIdx;
+            };
+
+            const beforeParentOrder = groups.map((g) => g.parentTr);
+            const beforeChildrenOrder = groups.map((g) => g.childTrs.slice());
+
             groups.sort((a, b) => {
                 if (prioMap) {
                     const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
                     if (pDiff !== 0) return pDiff;
                 }
-                return a.origIdx - b.origIdx;
+                const diff = getTrueIdx(a) - getTrueIdx(b);
+                return diff !== 0 ? diff : a.origIdx - b.origIdx;
             });
-            const alreadyOrdered = groups.every((g, idx) => g.parentTr === beforeOrder[idx]);
-            if (alreadyOrdered) return false;
+
+            const sortedChildrenPerGroup = groups.map((g) => sortChildRowsForGroup(g, table, ignorePriority));
+
+            const parentsAlreadyOrdered = groups.every((g, idx) => g.parentTr === beforeParentOrder[idx]);
+            const childrenAlreadyOrdered =
+                parentsAlreadyOrdered &&
+                groups.every((g, idx) => {
+                    const nextKids = sortedChildrenPerGroup[idx];
+                    const prevKids = beforeChildrenOrder[idx];
+                    return nextKids.length === prevKids.length && nextKids.every((c, cIdx) => c === prevKids[cIdx]);
+                });
+            if (childrenAlreadyOrdered) return false;
 
             runWithoutObserving(() => {
                 const frag = document.createDocumentFragment();
-                for (const g of groups) {
+                groups.forEach((g, idx) => {
                     if (g.subTr) frag.appendChild(g.subTr);
                     frag.appendChild(g.parentTr);
-                    if (g.childTrs.length > 0) {
-                        g.childTrs
-                            .slice()
-                            .sort((a, b) => parseInt(a.getAttribute(ATTRS.origIdx) || '0', 10) - parseInt(b.getAttribute(ATTRS.origIdx) || '0', 10))
-                            .forEach((c) => frag.appendChild(c));
+                    const kids = sortedChildrenPerGroup[idx];
+                    if (kids.length > 0) {
+                        kids.forEach((c) => frag.appendChild(c));
                     } else if (IS_EXPORTED_SNAPSHOT && snapshotRowChildrenMap.has(g.parentTr)) {
                         snapshotRowChildrenMap.get(g.parentTr).forEach((c) => frag.appendChild(c));
                     }
-                }
+                });
                 tbody.appendChild(frag);
             });
             return true;
@@ -2154,7 +2289,11 @@
 
             for (const g of groups) {
                 if (g.childTrs.length > 0) {
-                    g.childTrs.sort((a, b) => compareSortVals(getRowSortScore(a, colId), getRowSortScore(b, colId), dir));
+                    const modelName = getRowModelAndVariant(g.parentTr).modelName;
+                    g.childTrs.sort((a, b) => {
+                        const diff = compareSortVals(getRowSortScore(a, colId), getRowSortScore(b, colId), dir);
+                        return diff !== 0 ? diff : compareChildDefaultOrder(a, b, modelName);
+                    });
                     const vals = g.childTrs.map((c) => getRowSortScore(c, colId)).filter((v) => v !== null);
                     if (vals.length === 0) g.sortScore = null;
                     else if (vals.every((v) => typeof v === 'number')) g.sortScore = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
@@ -2388,7 +2527,9 @@
                 if (g.childTrs.length === 0) continue;
                 const parentInfo = getRowModelAndVariant(g.parentTr);
                 if (!parentInfo.modelName) continue;
-                if (IS_EXPORTED_SNAPSHOT && variantSnapshotCache.has(parentInfo.modelName)) continue;
+                const existingSnap = variantSnapshotCache.get(parentInfo.modelName);
+                if (existingSnap && !existingSnap.fromDom && existingSnap.colSig === colSig) continue;
+                if (IS_EXPORTED_SNAPSHOT && existingSnap) continue;
 
                 const variants = [];
                 for (const c of g.childTrs) {
@@ -2432,7 +2573,7 @@
 
             if (missingBtns.length === 0) return;
 
-            if (customSortCol !== null && customSortDir !== null) restoreOriginalDomOrder(table);
+            if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) restoreOriginalDomOrder(table, true);
 
             isSyncing = true;
             try {
@@ -2542,15 +2683,24 @@
                     subBtnRef.addEventListener('click', (e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (isBusy) return;
+                        markManualExpanding(modelName);
                         removeAllSubstituteRows(table);
                         if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) {
                             restoreOriginalDomOrder(table, true);
-                            queueMicrotask(() => stampOriginalOrder(table));
                         }
                         const realBtn = getExpandButton(parentTr);
                         if (realBtn) {
-                            bypassExpandCaptureOnce = true;
-                            realBtn.click();
+                            setTimeout(() => {
+                                if (realBtn.getAttribute('aria-expanded') !== 'true') {
+                                    bypassExpandCaptureOnce = true;
+                                    try {
+                                        realBtn.click();
+                                    } finally {
+                                        bypassExpandCaptureOnce = false;
+                                    }
+                                }
+                            }, 0);
                         }
                     });
                 }
@@ -2628,7 +2778,7 @@
                     } else {
                         const origCats = getVariantCategories(parentInfo.variantName, false);
                         const origPass = evaluateRowFilter(creator, origCats, modelName, knownLowerSet, parentInfo.variantName);
-                        if (origPass) {
+                        if (origPass || manualExpandingModels.has(modelName)) {
                             removeSubstituteRow(g.parentTr);
                             if (g.parentTr.style.display !== '') g.parentTr.style.display = '';
                             visibleDataRows++;
@@ -5297,8 +5447,8 @@ ${'<'}/script>
                     applyCustomSort(table);
                 } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
                     applyNativeSort(table);
-                } else if ((priorityEnabled && priorityModels.length > 0) || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) {
-                    restoreOriginalDomOrder(table);
+                } else {
+                    restoreOriginalDomOrder(table, false);
                 }
 
                 if (activePanel) {
@@ -5330,6 +5480,13 @@ ${'<'}/script>
         }
 
         let bypassExpandCaptureOnce = false;
+        const manualExpandingModels = new Set();
+
+        function markManualExpanding(modelName) {
+            if (!modelName) return;
+            manualExpandingModels.add(modelName);
+            setTimeout(() => manualExpandingModels.delete(modelName), 600);
+        }
 
         function attachListeners() {
             const table = getTable();
@@ -5357,6 +5514,12 @@ ${'<'}/script>
                             restoreOriginalDomOrder(table, true);
                             updateAllZakkiSortButtons(table);
                         }
+                        setTimeout(() => {
+                            if (!isSyncing) {
+                                table.querySelectorAll(`tbody tr[${ATTRS.origIdx}]`).forEach((r) => r.removeAttribute(ATTRS.origIdx));
+                                scheduleSync();
+                            }
+                        }, 60);
                         return;
                     }
 
@@ -5380,13 +5543,14 @@ ${'<'}/script>
                             if (moved) {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                queueMicrotask(() => {
+                                setTimeout(() => {
                                     bypassExpandCaptureOnce = true;
-                                    rowExpandBtn.click();
-                                    stampOriginalOrder(table);
-                                });
-                            } else {
-                                queueMicrotask(() => stampOriginalOrder(table));
+                                    try {
+                                        rowExpandBtn.click();
+                                    } finally {
+                                        bypassExpandCaptureOnce = false;
+                                    }
+                                }, 0);
                             }
                         }
                     } else if (groupToggleBtn) {
