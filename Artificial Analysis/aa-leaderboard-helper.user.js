@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.2.4
+// @version      2.2.5
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -565,6 +565,7 @@
         const sweAtlasScoreStore = createAgentScoreStore();
         let codingAgentsLoaded = false;
         let codingAgentsPromise = null;
+        let codingAgentsLastFailAt = 0;
 
         if (IS_EXPORTED_SNAPSHOT) {
             hydrateAgentScoreStore(codingAgentIndexStore, cfg.initialCodingAgentIndexScores);
@@ -1198,9 +1199,10 @@
             return candidates;
         }
 
-        async function ensureCodingAgentsData() {
+        async function ensureCodingAgentsData(forceRetry = false) {
             if (codingAgentsLoaded || IS_EXPORTED_SNAPSHOT) return;
             if (codingAgentsPromise) return codingAgentsPromise;
+            if (!forceRetry && codingAgentsLastFailAt > 0 && Date.now() - codingAgentsLastFailAt < 15000) return;
 
             codingAgentsPromise = (async () => {
                 try {
@@ -1251,7 +1253,9 @@
                         }
                     }
                     codingAgentsLoaded = true;
+                    codingAgentsLastFailAt = 0;
                 } catch (err) {
+                    codingAgentsLastFailAt = Date.now();
                     console.warn('[AA Helper v2] Failed to fetch /agents/coding-agents data:', err);
                 } finally {
                     codingAgentsPromise = null;
@@ -1648,7 +1652,7 @@
                 const costVal = costEntry && nativeTds[costEntry.idx] ? parseCurrencyValue(nativeTds[costEntry.idx].textContent) : prev ? prev.cost : null;
                 const timeVal = timeEntry && nativeTds[timeEntry.idx] ? parseMinutesValue(nativeTds[timeEntry.idx].textContent) : prev ? prev.time : null;
                 const avgVal = speedEntry && nativeTds[speedEntry.idx] ? parseNumberValue(nativeTds[speedEntry.idx].textContent) : prev ? prev.avgTokS : undefined;
-                const hasIntel = Boolean((fcEntry && tbEntry) || (prev && prev.hasIntel));
+                const hasIntel = Boolean((fcEntry && (tb41Entry || tbEntry)) || (prev && prev.hasIntel));
 
                 rowDataCache.set(key, {
                     fc: fcVal,
@@ -1661,7 +1665,7 @@
                     nativeCells,
                 });
             }
-            return Boolean(fcEntry && tbEntry);
+            return Boolean(fcEntry && (tb41Entry || tbEntry));
         }
 
         function needsIntelligenceDomFallback(table) {
@@ -1670,7 +1674,8 @@
                 activeIds.has('custom:cai') ||
                 activeIds.has('custom:cai-per-cost') ||
                 activeIds.has('native:frontiercode-2-0') ||
-                activeIds.has('native:terminalbench-4-0');
+                activeIds.has('native:terminalbench-4-0') ||
+                activeIds.has('native:terminalbench-4-1');
             if (!needsIntel) return false;
 
             const tbody = table && table.querySelector('tbody');
@@ -1887,8 +1892,11 @@
             if (!firstTd) return;
 
             const activeIds = new Set(activeFields.map((f) => f.id));
+            const existingZakkiTds = new Map();
             tr.querySelectorAll(`td[${ATTRS.zakkiCol}]`).forEach((td) => {
-                if (!activeIds.has(td.getAttribute(ATTRS.zakkiCol))) td.remove();
+                const colId = td.getAttribute(ATTRS.zakkiCol);
+                if (!activeIds.has(colId) || existingZakkiTds.has(colId)) td.remove();
+                else existingZakkiTds.set(colId, td);
             });
 
             const baseClass = 'align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] p-1.5 md:p-2';
@@ -1896,7 +1904,7 @@
 
             let anchorAfter = firstTd;
             for (const f of activeFields) {
-                let td = tr.querySelector(`td[${ATTRS.zakkiCol}="${f.id}"]`);
+                let td = existingZakkiTds.get(f.id);
                 if (!td) {
                     td = document.createElement('td');
                     td.setAttribute(ATTRS.zakkiCol, f.id);
@@ -1963,13 +1971,16 @@
                 const modelMetricTh = metricRow.querySelector(`th:not([${ATTRS.zakkiCol}])`);
                 if (modelMetricTh) {
                     const activeIds = new Set(activeFields.map((f) => f.id));
+                    const existingZakkiThs = new Map();
                     metricRow.querySelectorAll(`th[${ATTRS.zakkiCol}]`).forEach((th) => {
-                        if (!activeIds.has(th.getAttribute(ATTRS.zakkiCol))) th.remove();
+                        const colId = th.getAttribute(ATTRS.zakkiCol);
+                        if (!activeIds.has(colId) || existingZakkiThs.has(colId)) th.remove();
+                        else existingZakkiThs.set(colId, th);
                     });
 
                     let anchorAfter = modelMetricTh;
                     for (const f of activeFields) {
-                        let th = metricRow.querySelector(`th[${ATTRS.zakkiCol}="${f.id}"]`);
+                        let th = existingZakkiThs.get(f.id);
                         if (!th) {
                             th = createZakkiMetricTh(table, f);
                             metricRow.insertBefore(th, anchorAfter.nextElementSibling);
@@ -2225,7 +2236,13 @@
         }
 
         function getRowSortScore(tr, fieldId) {
-            const td = tr.querySelector(`td[${ATTRS.zakkiCol}="${fieldId}"]`);
+            let td = null;
+            for (const child of tr.children) {
+                if (child.getAttribute(ATTRS.zakkiCol) === fieldId) {
+                    td = child;
+                    break;
+                }
+            }
             if (!td) return null;
             const val = td.getAttribute(ATTRS.sortVal);
             if (val !== null && val !== '') {
@@ -2347,23 +2364,19 @@
             return { total: btns.length, expanded, collapsed };
         }
 
-        async function toggleExpandAll(forceExpand = null) {
-            const table = getTable();
-            if (!table || isBusy) return;
-
+        async function setAllRowsExpanded(table, shouldExpand, { skipSync = false } = {}) {
+            if (!table) return false;
             const state = getExpandState(table);
-            if (state.total === 0) return;
-            const shouldExpand = forceExpand !== null ? forceExpand : state.collapsed.length > 0;
+            if (state.total === 0) return false;
             const targets = shouldExpand ? state.collapsed : state.expanded;
-            if (targets.length === 0) return;
+            if (targets.length === 0) return false;
 
             if (IS_EXPORTED_SNAPSHOT) {
                 targets.forEach((btn) => setSnapshotRowExpanded(table, btn.closest('tr'), shouldExpand, true));
-                await fullSync();
-                return;
+                if (!skipSync) await fullSync();
+                return true;
             }
 
-            isBusy = true;
             isSyncing = true;
             const restoreSortLater = (customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0);
             if (restoreSortLater) restoreOriginalDomOrder(table, true);
@@ -2381,10 +2394,29 @@
             } finally {
                 if (tableObserver) tableObserver.takeRecords();
                 isSyncing = false;
-                isBusy = false;
             }
 
-            await fullSync();
+            if (!skipSync) await fullSync();
+            return true;
+        }
+
+        async function toggleExpandAll(forceExpand = null) {
+            const table = getTable();
+            if (!table || isBusy) return;
+
+            const state = getExpandState(table);
+            if (state.total === 0) return;
+            const shouldExpand = forceExpand !== null ? forceExpand : state.collapsed.length > 0;
+            const targets = shouldExpand ? state.collapsed : state.expanded;
+            if (targets.length === 0) return;
+
+            isBusy = true;
+            try {
+                await setAllRowsExpanded(table, shouldExpand);
+            } finally {
+                isBusy = false;
+                updateFloatingUI();
+            }
         }
 
         // ---------------------------------------------------------------------
@@ -2852,11 +2884,19 @@
 
         function extractFurtherAnalysisUrls(td) {
             if (!td) return { modelUrl: '', providersUrl: '' };
+            const baseOrigin = location.origin && location.origin !== 'null' ? location.origin : 'https://artificialanalysis.ai';
             let modelUrl = '';
             let providersUrl = '';
             for (const a of td.querySelectorAll('a[href]')) {
                 const href = a.getAttribute('href') || '';
-                const fullUrl = href.startsWith('http') ? href : `${location.origin}${href}`;
+                let fullUrl = href;
+                if (!/^https?:\/\//i.test(href)) {
+                    try {
+                        fullUrl = new URL(href, baseOrigin).href;
+                    } catch {
+                        fullUrl = `${baseOrigin}${href.startsWith('/') ? '' : '/'}${href}`;
+                    }
+                }
                 if (cleanText(a.textContent).toLowerCase().includes('provider') || fullUrl.includes('/providers')) {
                     providersUrl = fullUrl;
                 } else {
@@ -2908,13 +2948,14 @@
                 const expandState = getExpandState(table);
                 if (expandState.collapsed.length > 0) {
                     updateFloatingUI('Expanding all rows...');
-                    await toggleExpandAll(true);
+                    await setAllRowsExpanded(table, true, { skipSync: true });
                 }
 
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
                 if (customSortCol && customSortDir) applyCustomSort(table);
+                else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) applyNativeSort(table);
                 else if (priorityModels.length > 0 || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) restoreOriginalDomOrder(table);
 
                 updateFloatingUI('Generating .xlsx...');
@@ -3365,8 +3406,9 @@
             if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('#') || /^https?:\/\//i.test(trimmed)) {
                 return raw;
             }
+            const safeBase = originBase && originBase !== 'null' ? originBase : 'https://artificialanalysis.ai';
             try {
-                return new URL(trimmed, originBase).href;
+                return new URL(trimmed, safeBase).href;
             } catch {
                 return raw;
             }
@@ -3504,7 +3546,7 @@
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
 
                 removeAllSubstituteRows(table);
-                if (prevCustomSortCol !== null) restoreOriginalDomOrder(table);
+                restoreOriginalDomOrder(table, true);
                 removeZakkiGroup(table);
                 await waitFrames(1);
 
@@ -4685,7 +4727,10 @@ ${'<'}/script>
                 'filterState' in parsed ||
                 'filterPresets' in parsed ||
                 'showZakki' in parsed ||
-                'hideNative' in parsed;
+                'hideNative' in parsed ||
+                'priorityModels' in parsed ||
+                'filterEnabled' in parsed ||
+                'priorityEnabled' in parsed;
             if (!hasKnownKey) {
                 throw new Error('File JSON tidak berisi konfigurasi AA Leaderboard Helper.');
             }
@@ -4734,7 +4779,7 @@ ${'<'}/script>
                 safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
             }
 
-            if (!showZakki && customSortCol !== null) {
+            if (customSortCol !== null && (!showZakki || !zakkiFieldsConfig.enabled.includes(customSortCol))) {
                 customSortCol = null;
                 customSortDir = null;
                 const table = getTable();
@@ -4746,6 +4791,11 @@ ${'<'}/script>
         let configPanelStatus = null; // { ok: boolean, text: string } | null
 
         function renderConfigPanel(panel) {
+            const prevPasteEl = panel.querySelector('#aa-cfg-paste-input');
+            const prevPasteVal = prevPasteEl ? prevPasteEl.value : '';
+            const prevPasteSelStart = prevPasteEl ? prevPasteEl.selectionStart : null;
+            const prevPasteSelEnd = prevPasteEl ? prevPasteEl.selectionEnd : null;
+
             const cfgObj = exportUserConfigObject();
             const jsonStr = JSON.stringify(cfgObj, null, 2);
             const presetCount = Object.keys(cfgObj.filterPresets || {}).length;
@@ -4776,8 +4826,9 @@ ${'<'}/script>
                             Mencakup: <strong style="color:#f3f4f6;">Zakki</strong> (${showZakki ? 'ON' : 'OFF'}),
                             <strong style="color:#f3f4f6;">Hide Native</strong> (${hideNative ? 'ON' : 'OFF'}),
                             <strong style="color:#f3f4f6;">${activeFieldsCount}</strong> Zakki fields &amp; urutannya,
-                            <strong style="color:#f3f4f6;">${activeFiltersCount}</strong> filter aktif, dan
-                            <strong style="color:#f3f4f6;">${presetCount}</strong> filter presets.
+                            <strong style="color:#f3f4f6;">Filter</strong> (${filterEnabled ? 'ON' : 'OFF'}, ${activeFiltersCount} aktif),
+                            <strong style="color:#f3f4f6;">${presetCount}</strong> presets, dan
+                            <strong style="color:#f3f4f6;">Priority</strong> (${priorityEnabled ? 'ON' : 'OFF'}, ${priorityModels.length} model).
                         </div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;">
                             <button type="button" id="aa-cfg-download" style="${MINI_BTN}background:#2563eb;border-color:#60a5fa;">Download Config (.json)</button>
@@ -4879,6 +4930,16 @@ ${'<'}/script>
                 const ta = panel.querySelector('#aa-cfg-paste-input');
                 applyJsonText(ta ? ta.value : '');
             });
+
+            if (prevPasteVal) {
+                const freshPaste = panel.querySelector('#aa-cfg-paste-input');
+                if (freshPaste) {
+                    freshPaste.value = prevPasteVal;
+                    if (prevPasteSelStart !== null && prevPasteSelEnd !== null) {
+                        freshPaste.setSelectionRange(prevPasteSelStart, prevPasteSelEnd);
+                    }
+                }
+            }
         }
 
         function getFilteredVisibleModelNames(table) {
@@ -5061,13 +5122,13 @@ ${'<'}/script>
             });
 
             panel.querySelector('#aa-prio-search').addEventListener('input', (e) => {
+                const pos = e.target.selectionStart;
                 prioritySearchTerm = e.target.value || '';
                 renderPriorityPanel(panel);
                 const inp = panel.querySelector('#aa-prio-search');
                 if (inp) {
                     inp.focus();
-                    const len = inp.value.length;
-                    inp.setSelectionRange(len, len);
+                    if (pos !== null) inp.setSelectionRange(pos, pos);
                 }
             });
 
@@ -5454,12 +5515,15 @@ ${'<'}/script>
                 if (activePanel) {
                     const panel = document.getElementById('aa-helper-panel');
                     const activeEl = document.activeElement;
-                    const isTypingInPanel =
+                    const tag = activeEl ? activeEl.tagName : '';
+                    const isInteractingInPanel =
                         panel &&
+                        activeEl &&
                         panel.contains(activeEl) &&
-                        activeEl.tagName === 'INPUT' &&
-                        !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase());
-                    if (!isTypingInPanel) renderActivePanel();
+                        (tag === 'TEXTAREA' ||
+                            tag === 'SELECT' ||
+                            (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase())));
+                    if (!isInteractingInPanel) renderActivePanel();
                 }
                 updateFloatingUI();
             } catch (err) {
@@ -5588,6 +5652,15 @@ ${'<'}/script>
             applyBodyStateClasses();
             createFloatingUI();
 
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && activePanel && !isBusy) {
+                    configPanelStatus = null;
+                    activePanel = null;
+                    renderActivePanel();
+                    updateFloatingUI();
+                }
+            });
+
             if (IS_EXPORTED_SNAPSHOT) {
                 const table = getTable();
                 if (table) {
@@ -5598,22 +5671,32 @@ ${'<'}/script>
                 return;
             }
 
+            let bootElapsed = 0;
             const bootInterval = setInterval(() => {
+                bootElapsed += 300;
                 const table = getTable();
                 if (table && table.querySelector('tbody tr') && isReactHydrated(table)) {
                     clearInterval(bootInterval);
                     attachListeners();
                     setTimeout(() => fullSync(), 150);
+                } else if (bootElapsed >= 30000) {
+                    clearInterval(bootInterval);
                 }
             }, 300);
 
+            let bodyObsTimer = null;
             const bodyObserver = new MutationObserver(() => {
-                createFloatingUI();
-                const table = getTable();
-                if (table && !table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
-                    attachListeners();
-                    scheduleSync();
-                }
+                if (isSyncing) return;
+                if (bodyObsTimer) return;
+                bodyObsTimer = setTimeout(() => {
+                    bodyObsTimer = null;
+                    if (!document.getElementById('aa-helper-bar')) createFloatingUI();
+                    const table = getTable();
+                    if (table && !table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
+                        attachListeners();
+                        scheduleSync();
+                    }
+                }, 100);
             });
             bodyObserver.observe(document.body, { childList: true, subtree: true });
         }
