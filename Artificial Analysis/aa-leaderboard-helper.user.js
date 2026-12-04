@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.2.5
+// @version      2.3.0
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -120,7 +120,7 @@
                 kind: 'custom',
                 label: 'Frontier+Terminal Index / Cost per Task',
                 subLabel: '',
-                tooltip: 'Frontier+Terminal Index divided by Cost per Task (USD)',
+                tooltip: 'Cost-efficiency proxy: Frontier+Terminal Index divided by AA Intelligence Index Cost per Task (USD), not agent benchmark execution cost',
                 minWidth: '175px',
                 bold: false,
             },
@@ -129,7 +129,7 @@
                 kind: 'custom',
                 label: 'Cost per Task / Time per Task',
                 subLabel: '',
-                tooltip: 'Cost per Task (USD) divided by Time per Task (Minutes)',
+                tooltip: 'Spending rate: Cost per Task (USD) divided by Time per Task (Minutes); not overall efficiency',
                 minWidth: '145px',
                 bold: false,
             },
@@ -145,9 +145,9 @@
             {
                 id: 'custom:total-tok-out',
                 kind: 'custom',
-                label: 'Total Token Output',
+                label: 'Estimated Total Token Output',
                 subLabel: 'tokens',
-                tooltip: 'Total output tokens (Time per Task × Average tok/s × 60)',
+                tooltip: 'Estimated output tokens (Time per Task × Average tok/s × 60); assumes continuous generation and may combine different workloads',
                 minWidth: '135px',
                 bold: false,
             },
@@ -301,7 +301,7 @@
                 }
             }
             return {
-                order: rawOrder,
+                order: Array.from(new Set(rawOrder)),
                 enabled: Array.from(new Set(rawEnabled)),
             };
         }
@@ -460,11 +460,11 @@
             return {
                 creators: {
                     mode: raw.creators?.mode === 'custom' ? 'custom' : 'all',
-                    selected: Array.isArray(raw.creators?.selected) ? [...raw.creators.selected] : [],
+                    selected: Array.isArray(raw.creators?.selected) ? [...new Set(raw.creators.selected.filter((v) => typeof v === 'string'))] : [],
                 },
                 variants: {
                     mode: raw.variants?.mode === 'custom' ? 'custom' : 'all',
-                    selected: Array.isArray(raw.variants?.selected) ? [...raw.variants.selected] : [],
+                    selected: Array.isArray(raw.variants?.selected) ? [...new Set(raw.variants.selected.filter((v) => typeof v === 'string'))] : [],
                 },
                 manual: {
                     includeMode: raw.manual?.includeMode === 'exclude' ? 'exclude' : 'include',
@@ -509,15 +509,15 @@
                 const raw = safeGetStorage(KEYS.filterPresets);
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    if (parsed && typeof parsed === 'object') return parsed;
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return Object.assign(Object.create(null), parsed);
                 }
             } catch {
                 // ignore
             }
             if (IS_EXPORTED_SNAPSHOT && cfg.initialPresets && typeof cfg.initialPresets === 'object') {
-                return cfg.initialPresets;
+                return Object.assign(Object.create(null), cfg.initialPresets);
             }
-            return {};
+            return Object.create(null);
         }
 
         function savePresets(presets) {
@@ -751,12 +751,13 @@
         // ---------------------------------------------------------------------
 
         function runWithoutObserving(fn) {
+            const previousSyncing = isSyncing;
             isSyncing = true;
             try {
                 return fn();
             } finally {
                 if (tableObserver) tableObserver.takeRecords();
-                isSyncing = false;
+                isSyncing = previousSyncing;
             }
         }
 
@@ -992,7 +993,7 @@
         }
 
         function formatCostPerTimeScore(val) {
-            return val === null || !Number.isFinite(val) ? '--' : `$${val.toFixed(1)} / min`;
+            return val === null || !Number.isFinite(val) ? '--' : `$${val.toFixed(Math.abs(val) < 0.1 ? 4 : 2)} / min`;
         }
 
         function formatWholeNumber(val) {
@@ -1014,6 +1015,12 @@
             'price1mOutputTokens',
             'cacheHitPrice',
             'cacheWritePrice',
+        ]);
+
+        const PERCENT_METRIC_COLS = new Set([
+            'frontiercode-2-0', 'terminalbench-4-0', 'terminalbench-4-1',
+            'swe-atlas-qna', 'gpqa', 'mmlu-pro', 'hle', 'livecodebench',
+            'aime', 'aime-2025', 'math-500', 'ifbench', 'lcr', 'scicode',
         ]);
 
         function formatReactValue(colId, val, orig) {
@@ -1057,9 +1064,11 @@
                 } else {
                     text = String(val);
                 }
-            } else if (typeof val === 'number') {
+            } else if (typeof val === 'number' && PERCENT_METRIC_COLS.has(colId)) {
                 num = val * 100;
                 text = `${num.toFixed(1)}%`;
+            } else if (typeof val === 'number') {
+                text = String(val);
             } else {
                 text = String(val);
                 num = parseGenericSortNum(text);
@@ -1166,12 +1175,13 @@
         function addAgentScoreEntry(store, key, agent, score) {
             if (!key || typeof score !== 'number' || !Number.isFinite(score)) return;
             const lower = key.toLowerCase();
-            let rec = store.exact.get(key);
+            let rec = store.lower.get(lower);
             if (!rec) {
                 rec = { score, bestAgents: [agent], entries: [{ agent, score }] };
                 store.exact.set(key, rec);
                 store.lower.set(lower, rec);
             } else {
+                store.exact.set(key, rec);
                 const alreadyRecorded = rec.entries.some((e) => e.agent === agent && Math.abs(e.score - score) <= 1e-9);
                 if (!alreadyRecorded) rec.entries.push({ agent, score });
                 if (score > rec.score + 1e-9) {
@@ -1194,19 +1204,26 @@
                     candidates.add(`${cleanText(stripped[1])} (${cleanText(stripped[2])})`);
                 }
             };
-            addRaw(row.display && row.display.model);
-            addRaw(row.model && row.model.name);
+            const display = cleanText(row.display && row.display.model);
+            const name = cleanText(row.model && row.model.name);
+            // Do not create a base-model alias from a variant-specific record.
+            addRaw(display || name);
+            if (name && (!display || name.toLowerCase() === display.toLowerCase())) addRaw(name);
             return candidates;
         }
 
         async function ensureCodingAgentsData(forceRetry = false) {
-            if (codingAgentsLoaded || IS_EXPORTED_SNAPSHOT) return;
+            if (IS_EXPORTED_SNAPSHOT || (codingAgentsLoaded && !forceRetry)) return;
             if (codingAgentsPromise) return codingAgentsPromise;
             if (!forceRetry && codingAgentsLastFailAt > 0 && Date.now() - codingAgentsLastFailAt < 15000) return;
 
             codingAgentsPromise = (async () => {
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 15000);
+                const nextIndex = createAgentScoreStore();
+                const nextSwe = createAgentScoreStore();
                 try {
-                    const resp = await fetch('/agents/coding-agents', { credentials: 'same-origin' });
+                    const resp = await fetch('/agents/coding-agents', { credentials: 'same-origin', signal: controller.signal });
                     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                     const htmlText = await resp.text();
                     const rscText = extractNextRscText(htmlText);
@@ -1236,28 +1253,35 @@
 
                         if (typeof r.indexScore === 'number' && Number.isFinite(r.indexScore)) {
                             const caiScore = r.indexScore * 100;
-                            for (const c of candidates) addAgentScoreEntry(codingAgentIndexStore, c, agent, caiScore);
+                            for (const c of candidates) addAgentScoreEntry(nextIndex, c, agent, caiScore);
                         }
 
                         const evalItem = Array.isArray(r.evals) ? r.evals.find((e) => e && e.datasetIndexName === 'swe-atlas-qna') : null;
                         const reward = evalItem && evalItem.mean ? evalItem.mean.reward : null;
                         if (typeof reward === 'number' && Number.isFinite(reward)) {
                             const sweScore = reward * 100;
-                            for (const c of candidates) addAgentScoreEntry(sweAtlasScoreStore, c, agent, sweScore);
+                            for (const c of candidates) addAgentScoreEntry(nextSwe, c, agent, sweScore);
                         }
                     }
 
+                    if (!nextIndex.exact.size && !nextSwe.exact.size) throw new Error('No valid Coding Agents benchmark records');
+                    for (const [target, next] of [[codingAgentIndexStore, nextIndex], [sweAtlasScoreStore, nextSwe]]) {
+                        target.exact = next.exact;
+                        target.lower = next.lower;
+                    }
                     for (const store of [codingAgentIndexStore, sweAtlasScoreStore]) {
                         for (const rec of store.exact.values()) {
                             rec.entries.sort((a, b) => b.score - a.score);
                         }
                     }
-                    codingAgentsLoaded = true;
-                    codingAgentsLastFailAt = 0;
+                    codingAgentsLoaded = !!(nextIndex.exact.size && nextSwe.exact.size);
+                    codingAgentsLastFailAt = codingAgentsLoaded ? 0 : Date.now();
                 } catch (err) {
+                    codingAgentsLoaded = false;
                     codingAgentsLastFailAt = Date.now();
                     console.warn('[AA Helper v2] Failed to fetch /agents/coding-agents data:', err);
                 } finally {
+                    clearTimeout(timeout);
                     codingAgentsPromise = null;
                 }
             })();
@@ -1275,7 +1299,7 @@
                 const stripped = cleanText(cleanVar.replace(/,\s*Default Fallback$/i, ''));
                 if (stripped && stripped !== cleanVar) candidates.push(`${cleanModel} (${stripped})`);
             }
-            candidates.push(cleanModel);
+            if (!cleanVar || cleanVar === '__standalone__') candidates.push(cleanModel);
             for (const c of candidates) if (store.exact.has(c)) return store.exact.get(c);
             for (const c of candidates) {
                 const hit = store.lower.get(c.toLowerCase());
@@ -1295,7 +1319,7 @@
         }
 
         function serializeAgentScoreStore(store) {
-            const out = {};
+            const out = Object.create(null);
             for (const [k, v] of store.exact.entries()) {
                 out[k] = { score: v.score, bestAgents: [...v.bestAgents], entries: v.entries.map((e) => ({ ...e })) };
             }
@@ -1447,7 +1471,7 @@
 
                 const nativeHeaders = getNativeMetricHeaders(table);
                 const nativeColNames = nativeHeaders.map((th) => cleanText(th.textContent));
-                const colSig = nativeColNames.length;
+                const colSig = JSON.stringify(nativeColNames);
                 const visibleCols = typeof reactTable.getVisibleLeafColumns === 'function' ? reactTable.getVisibleLeafColumns() : [];
                 const leafCols = getLeafColumnsFromReact(reactTable);
 
@@ -1533,7 +1557,7 @@
                     leafScores.sort((a, b) => b.idx - a.idx);
                     if (leafScores[0]) {
                         const defEntry = rowDataCache.get(`${modelName}|||${leafScores[0].vName}`);
-                        if (defEntry && !rowDataCache.has(`${modelName}|||__default__`)) {
+                        if (defEntry) {
                             rowDataCache.set(`${modelName}|||__default__`, defEntry);
                         }
                     }
@@ -2049,6 +2073,10 @@
             return key && prioMap.has(key) ? prioMap.get(key) : Infinity;
         }
 
+        function comparePriorityRanks(a, b) {
+            return a === b ? 0 : a < b ? -1 : 1;
+        }
+
         function applyPriorityMarkersToGroups(groups, prioMap) {
             for (const g of groups) {
                 const isPrio = getGroupPriorityRank(g, prioMap) !== Infinity;
@@ -2087,6 +2115,13 @@
         function getActiveLiveNativeSort(table) {
             const { metricRow } = getHeaderRows(table);
             if (!metricRow) return null;
+            const react = getReactTableInstance(table);
+            const active = react && typeof react.getState === 'function' ? react.getState()?.sorting?.[0] : null;
+            if (active && typeof active.id === 'string') {
+                const headers = getNativeMetricHeaders(table);
+                const domIdx = headers.findIndex((th) => (findColIdFromThFiber(th) || inferColIdFromHeaderName(cleanText(th.textContent))) === active.id);
+                if (domIdx >= 0) return { domIdx, colId: active.id, dir: active.desc ? 'desc' : 'asc' };
+            }
             const nativeThs = Array.from(metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`));
             for (let idx = 0; idx < nativeThs.length; idx++) {
                 const th = nativeThs[idx];
@@ -2095,7 +2130,7 @@
                 const svgs = Array.from(btn.querySelectorAll('svg'));
                 const activeSvg = svgs.find((s) => {
                     const cls = s.getAttribute('class') || '';
-                    return /lucide-arrow-(up|down)/.test(cls) && !cls.includes('opacity-50');
+                    return /lucide-arrow-(up|down)\b/.test(cls) && !cls.includes('opacity-50');
                 });
                 if (!activeSvg) continue;
                 const cls = activeSvg.getAttribute('class') || '';
@@ -2199,7 +2234,7 @@
 
             groups.sort((a, b) => {
                 if (prioMap) {
-                    const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                    const pDiff = comparePriorityRanks(getGroupPriorityRank(a, prioMap), getGroupPriorityRank(b, prioMap));
                     if (pDiff !== 0) return pDiff;
                 }
                 const diff = getTrueIdx(a) - getTrueIdx(b);
@@ -2311,7 +2346,7 @@
                         const diff = compareSortVals(getRowSortScore(a, colId), getRowSortScore(b, colId), dir);
                         return diff !== 0 ? diff : compareChildDefaultOrder(a, b, modelName);
                     });
-                    const vals = g.childTrs.map((c) => getRowSortScore(c, colId)).filter((v) => v !== null);
+                    const vals = g.childTrs.filter((c) => c.style.display !== 'none').map((c) => getRowSortScore(c, colId)).filter((v) => v !== null);
                     if (vals.length === 0) g.sortScore = null;
                     else if (vals.every((v) => typeof v === 'number')) g.sortScore = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
                     else g.sortScore = vals[0];
@@ -2323,7 +2358,7 @@
             const prioMap = getPriorityIndexMap();
             applyPriorityMarkersToGroups(groups, prioMap);
             groups.sort((a, b) => {
-                const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                const pDiff = comparePriorityRanks(getGroupPriorityRank(a, prioMap), getGroupPriorityRank(b, prioMap));
                 if (pDiff !== 0) return pDiff;
                 const diff = compareSortVals(a.sortScore, b.sortScore, dir);
                 return diff !== 0 ? diff : a.origIdx - b.origIdx;
@@ -2488,7 +2523,7 @@
                 if (!ruleVar || ruleVar === '__any__') return true;
                 const ruleVarLower = ruleVar.toLowerCase();
                 if (variantCats.some((c) => c.toLowerCase() === ruleVarLower)) return true;
-                if (varLower && varLower.includes(ruleVarLower)) return true;
+                if (varLower && varLower.split(',').some((part) => cleanText(part) === ruleVarLower)) return true;
             }
             return false;
         }
@@ -2512,8 +2547,7 @@
             if (!manualActive) return facetPass;
             if (filterState.manual.includeMode === 'exclude') return facetPass && manualPass;
             if (filterState.manual.combinator === 'and') return facetPass && manualPass;
-            const manualWithVariant = manualPass && variantPass;
-            return creatorActive ? facetPass || manualWithVariant : manualWithVariant;
+            return creatorActive || variantActive ? facetPass || manualPass : manualPass;
         }
 
         function countActiveFilterSections() {
@@ -2551,7 +2585,7 @@
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
             const nativeColNames = getNativeColNames(table);
-            const colSig = nativeColNames.length;
+            const colSig = JSON.stringify(nativeColNames);
             const intelColIdx = nativeColNames.findIndex((n) => inferColIdFromHeaderName(n) === 'intelligenceIndex');
             const groups = buildRowGroups(tbody);
 
@@ -2589,7 +2623,7 @@
             if (IS_EXPORTED_SNAPSHOT) return;
             harvestFromReactTable(table, { populateSnapshots: true });
             harvestVariantSnapshotsFromVisibleDom(table);
-            const colSig = getNativeMetricHeaders(table).length;
+            const colSig = JSON.stringify(getNativeColNames(table));
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
 
@@ -2748,7 +2782,7 @@
 
             scanTableFilterMetadata(table);
             const knownLowerSet = new Set(Array.from(discoveredModels).map((m) => m.toLowerCase()));
-            const colSig = getNativeMetricHeaders(table).length;
+            const colSig = JSON.stringify(getNativeColNames(table));
             const groups = buildRowGroups(tbody);
 
             let visibleDataRows = 0;
@@ -2926,7 +2960,7 @@
                     if (Number.isFinite(num)) {
                         let fmt = '#,##0';
                         if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
-                        else if (zakkiCol === 'custom:cost-per-time') fmt = '$#,##0.0" / min"';
+                        else if (zakkiCol === 'custom:cost-per-time') fmt = Math.abs(num) < 0.1 ? '$#,##0.0000" / min"' : '$#,##0.00" / min"';
                         return { t: 'n', v: num, z: fmt };
                     }
                 }
@@ -3113,7 +3147,7 @@
             const snapMeta = cfg.collapsedParentsMap && cfg.collapsedParentsMap[info.modelName];
             btn.setAttribute('aria-expanded', expand ? 'true' : 'false');
 
-            const origTds = Array.from(parentTr.querySelectorAll(`td[${ATTRS.origColIdx}]`));
+            const origTds = [...parentTr.querySelectorAll(`td[${ATTRS.origColIdx}]`), ...(snapshotDetachedTds.get(parentTr)?.values() || [])].sort((a,b) => Number(a.getAttribute(ATTRS.origColIdx)) - Number(b.getAttribute(ATTRS.origColIdx)));
             if (!expand) {
                 origTds.slice(1).forEach((td) => {
                     const oIdx = parseInt(td.getAttribute(ATTRS.origColIdx) || '-1', 10);
@@ -3285,7 +3319,7 @@
             groups.forEach((g) => {
                 if (g.childTrs.length > 0) {
                     g.childTrs.sort((a, b) => compareSortVals(readCellSortVal(a, g.parentTr), readCellSortVal(b, g.parentTr), dir));
-                    const vals = g.childTrs.map((c) => readCellSortVal(c, g.parentTr)).filter((v) => v !== null);
+                    const vals = g.childTrs.filter((c) => c.style.display !== 'none').map((c) => readCellSortVal(c, g.parentTr)).filter((v) => v !== null);
                     if (vals.length === 0) g.sortVal = null;
                     else if (vals.every((v) => typeof v === 'number')) g.sortVal = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
                     else g.sortVal = vals[0];
@@ -3297,7 +3331,7 @@
             const prioMap = getPriorityIndexMap();
             applyPriorityMarkersToGroups(groups, prioMap);
             groups.sort((a, b) => {
-                const pDiff = getGroupPriorityRank(a, prioMap) - getGroupPriorityRank(b, prioMap);
+                const pDiff = comparePriorityRanks(getGroupPriorityRank(a, prioMap), getGroupPriorityRank(b, prioMap));
                 if (pDiff !== 0) return pDiff;
                 const diff = compareSortVals(a.sortVal, b.sortVal, dir);
                 return diff !== 0 ? diff : a.origIdx - b.origIdx;
@@ -3683,7 +3717,7 @@
                     await waitFrames(2);
                 }
 
-                const collapsedParentsMap = {};
+                const collapsedParentsMap = Object.create(null);
                 const allCollapsedBtns = getExpandState(table).collapsed;
                 for (const btn of allCollapsedBtns) {
                     const tr = btn.closest('tr');
@@ -4731,6 +4765,8 @@ ${'<'}/script>
                 'priorityModels' in parsed ||
                 'filterEnabled' in parsed ||
                 'priorityEnabled' in parsed;
+            if (parsed.schema !== undefined && parsed.schema !== 'aa-leaderboard-helper-config') throw new Error('Unknown config schema');
+            if (parsed.version !== undefined && ![1, 2].includes(parsed.version)) throw new Error('Unsupported config version');
             if (!hasKnownKey) {
                 throw new Error('File JSON tidak berisi konfigurasi AA Leaderboard Helper.');
             }
@@ -4752,7 +4788,7 @@ ${'<'}/script>
                 saveFilterState();
             }
             if (parsed.filterPresets && typeof parsed.filterPresets === 'object' && !Array.isArray(parsed.filterPresets)) {
-                const normalizedPresets = {};
+                const normalizedPresets = Object.create(null);
                 for (const [name, rawPreset] of Object.entries(parsed.filterPresets)) {
                     const cleanName = cleanText(name);
                     if (cleanName && rawPreset && typeof rawPreset === 'object') {
@@ -5409,14 +5445,14 @@ ${'<'}/script>
 
             const table = getTable();
             const state = getExpandState(table);
-            const busy = Boolean(statusText);
+            const busy = isBusy || Boolean(statusText);
 
             [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
-            if (statusText) {
-                expandBtn.textContent = statusText;
+            if (busy) {
+                if (statusText) expandBtn.textContent = statusText;
                 return;
             }
 
@@ -5492,7 +5528,7 @@ ${'<'}/script>
                 removeAllSubstituteRows(table);
                 if (!customSortCol || !customSortDir) stampOriginalOrder(table);
 
-                await Promise.all([ensureDataHarvested(table), showZakki ? ensureCodingAgentsData() : Promise.resolve()]);
+                await Promise.all([ensureDataHarvested(table), showZakki && getActiveZakkiFields().some((f) => ['custom:aa-cai', 'custom:swe-atlas'].includes(f.id)) ? ensureCodingAgentsData() : Promise.resolve()]);
 
                 if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
