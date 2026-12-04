@@ -1,0 +1,157 @@
+'use strict';
+// Regression harness: actual production source is instrumented only in memory.
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+async function runRegressionSuite(source, env = {}) {
+    const passed = [], skipped = [];
+    function check(name, condition) { if (!condition) throw new Error('FAIL: ' + name); passed.push(name); }
+    const near = (a,b) => Number.isFinite(a) && Math.abs(a-b) < 1e-8;
+    new Function(source);
+    check('userscript compiles', true);
+    check('no literal control characters', !/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(source));
+    const marker = '        init();';
+    check('one test instrumentation anchor', source.split(marker).length === 2);
+    const hooks = [
+        'comparePriorityRanks','compareSortVals','compareSortKeys','formatReactValue','resolveDomNumeric',
+        'parseMinutesValue','parseGenericSortNum','formatCostPerTimeScore','computeFronTerIndex','computeFronTerPerCost',
+        'computeBinaryFormula','normalizeAnalysisPrefs','aggregateAgentScore','getAgentCount','createAgentScoreStore',
+        'addAgentScoreEntry','collectCodingAgentCandidateKeys','lookupAgentScoreEntry','hydrateAgentScoreStore',
+        'serializeAgentScoreStore','normalizeZakkiFieldsConfig','normalizeNumericRules','normalizeFilterState',
+        'matchesSpecialCase','evaluateRowFilter','matchesNumericRules','rowDataCache','buildCellForExport',
+        'runWithoutObserving','computeParetoFrontier','ensureCodingAgentsData','codingAgentIndexStore','sweAtlasScoreStore',
+        'extractNextRscText','extractJsonArraysByKey','fullSync','drainSyncQueue','absolutizeUrl','loadPresets','importUserConfigObject',
+        'setFilter: (v) => { filterState = normalizeFilterState(v); }',
+        'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
+        'setBusy: (v) => { isBusy = v; }','overrideSync: (fn) => { syncOnce = fn; }',
+        'agentState: () => ({loaded:codingAgentsLoaded,status:codingAgentsStatus,index:codingAgentIndexStore.exact.size,swe:sweAtlasScoreStore.exact.size})'
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    let api, html = '';
+    const storage = new Map();
+    const localStorage = {getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
+    class FakeAbortController { constructor(){ this.signal = {}; } abort(){} }
+    const load = new Function('expose','fetch','AbortController','setTimeout','clearTimeout','URL','console','localStorage',instrumented);
+    load((v)=>{api=v;},async()=>({ok:true,status:200,text:async()=>html}),env.AbortController||FakeAbortController,()=>1,()=>{},env.URL,{warn(){},error(){},log(){}},localStorage);
+    check('priority Infinity tie',api.comparePriorityRanks(Infinity,Infinity)===0);
+    check('pinned row precedes unpinned',api.comparePriorityRanks(0,Infinity)===-1);
+    check('descending without priorities',[45,85,65].sort((a,b)=>api.comparePriorityRanks(Infinity,Infinity)||api.compareSortVals(a,b,'desc')).join()==='85,65,45');
+    check('ascending without priorities',[45,85,65].sort((a,b)=>api.comparePriorityRanks(Infinity,Infinity)||api.compareSortVals(a,b,'asc')).join()==='45,65,85');
+    check('missing and NaN sort last',api.compareSortVals(null,1,'desc')===1&&api.compareSortVals(NaN,1,'asc')===1);
+    check('lexicographic secondary sort',api.compareSortKeys([70,1],[70,2],[{dir:'desc'},{dir:'asc'}])===-1);
+    check('unknown numeric field stays numeric',api.formatReactValue('unknown-latency',2.5,{}).num===2.5);
+    check('known fraction becomes percent',api.formatReactValue('frontiercode-2-0',.85,{}).num===85);
+    api.rowDataCache.set('Hidden|||High',{nativeCells:new Map([['fixture-percent',{num:.6,text:'0.6'}]])});
+    check('percent inferred only from visible evidence',near(api.resolveDomNumeric('85.5%','fixture-percent',{num:.854567,text:'0.854567'},true),85.4567));
+    check('inferred scaling applies to cached hidden variants',api.rowDataCache.get('Hidden|||High').nativeCells.get('fixture-percent').num===60);
+    check('minutes not millions',api.parseGenericSortNum('5m','timePerTask')===5);
+    check('90 seconds = 1.5 minutes',api.parseMinutesValue('90s')===1.5);
+    check('milliseconds to seconds',api.parseGenericSortNum('500ms','timeToFirstToken')===.5);
+    check('context window millions',api.parseGenericSortNum('1.5M','contextWindowTokens')===1500000);
+    check('invalid duration unavailable',api.parseMinutesValue('unknown')===null);
+    check('small nonzero cost visible',api.formatCostPerTimeScore(.04)==='$0.0400 / min');
+    check('default weights unchanged',api.computeFronTerIndex(80,60)===70);
+    check('weighted composite',api.computeFronTerIndex(80,60,.75)===75);
+    check('missing composite metric',api.computeFronTerIndex(null,60)===null);
+    check('zero cost ratio unavailable',api.computeFronTerPerCost(80,60,0)===null);
+    check('binary formula arithmetic',api.computeBinaryFormula(10,2,'*')===20);
+    check('binary formula division by zero',api.computeBinaryFormula(10,0,'/')===null);
+    check('formula recursion rejected',api.normalizeAnalysisPrefs({formula:{left:'custom:formula'}}).formula.left==='custom:cai');
+    const st=api.createAgentScoreStore();
+    api.addAgentScoreEntry(st,'Demo (High)','Agent A',80);
+    api.addAgentScoreEntry(st,'demo (high)','Agent B',40);
+    check('case-insensitive best aggregation',api.lookupAgentScoreEntry(st,'DEMO','HIGH').score===80);
+    check('unknown variant not attributed',api.lookupAgentScoreEntry(st,'Demo','Medium')===null);
+    check('variant-specific record does not create base alias',!api.collectCodingAgentCandidateKeys({display:{model:'Demo (High)'},model:{name:'Demo'}}).has('Demo'));
+    const hydrated=api.createAgentScoreStore();
+    api.hydrateAgentScoreStore(hydrated,{Demo:{score:80,bestAgents:['A']},demo:{score:40,bestAgents:['B']}});
+    check('hydration merges case aliases',api.lookupAgentScoreEntry(hydrated,'DEMO','__standalone__').score===80);
+    const entry={score:90,entries:[{agent:'A',score:90},{agent:'A',score:80},{agent:'B',score:60},{agent:'C',score:30}]};
+    check('best agent',api.aggregateAgentScore(entry,'best')===90);
+    check('mean per-agent best',api.aggregateAgentScore(entry,'mean')===60);
+    check('median per-agent best',api.aggregateAgentScore(entry,'median')===60);
+    check('specific agent case-insensitive',api.aggregateAgentScore(entry,'specific','b')===60);
+    check('untested specific agent unavailable',api.aggregateAgentScore(entry,'specific','missing')===null);
+    check('distinct agent count',api.getAgentCount(entry)===3);
+    check('duplicate field config removed',api.normalizeZakkiFieldsConfig({order:['custom:cai','custom:cai'],enabled:['custom:cai']}).order.filter(x=>x==='custom:cai').length===1);
+    check('reversed range rejected',api.normalizeNumericRules([{fieldId:'custom:cai',min:80,max:60}]).length===0);
+    check('malformed bound rejected',api.normalizeNumericRules([{fieldId:'custom:cai',min:'bad',max:60}]).length===0);
+    check('zero bound retained',api.normalizeNumericRules([{fieldId:'custom:cai',min:0}])[0].min===0);
+    api.rowDataCache.set('Demo|||High',{fc:80,tb41:60,nativeCells:new Map()});
+    check('numeric range accepts valid variant',api.matchesNumericRules('Demo','High',api.normalizeNumericRules([{fieldId:'custom:cai',min:65,max:75}])));
+    check('numeric filter excludes missing by default',!api.matchesNumericRules('Demo','Low',api.normalizeNumericRules([{fieldId:'custom:cai',min:65}])));
+    check('numeric filter may include missing',api.matchesNumericRules('Demo','Low',api.normalizeNumericRules([{fieldId:'custom:cai',min:65,includeMissing:true}])));
+    api.setFilter({specialCases:[{model:'Demo',variant:'High'}]});
+    check('High does not match Xhigh',!api.matchesSpecialCase('Demo',['Xhigh'],'Xhigh',new Set(['demo'])));
+    api.setFilter({specialCases:[{model:'Demo',variant:'Reasoning'}]});
+    check('Reasoning does not match Non-reasoning',!api.matchesSpecialCase('Demo',['Non-reasoning'],'Non-reasoning',new Set(['demo'])));
+    api.setFilter({creators:{mode:'custom',selected:['X']},variants:{mode:'custom',selected:['High']},manual:{items:[{name:'Demo'}],combinator:'or'}});
+    check('manual OR is union',api.evaluateRowFilter('Y',['Low'],'Demo',new Set(['demo']),'Low'));
+    api.setFilter({creators:{mode:'custom',selected:['X']},variants:{mode:'custom',selected:['High']},manual:{items:[{name:'Demo'}],combinator:'and'}});
+    check('manual AND requires facets',!api.evaluateRowFilter('Y',['Low'],'Demo',new Set(['demo']),'Low'));
+    api.setFilter({specialCases:[{model:'Demo',variant:'High'}],numericRules:[{fieldId:'custom:cai',min:90}]});
+    check('special case does not bypass numeric constraints',!api.evaluateRowFilter('X',['High'],'Demo',new Set(['demo']),'High'));
+    storage.set('aa_helper_v2_filter_presets','{"__proto__":{"creators":{"mode":"all"}}}');
+    const presets=api.loadPresets();
+    check('preset names cannot modify prototype',Object.getPrototypeOf(presets)===null&&Object.prototype.hasOwnProperty.call(presets,'__proto__'));
+    let rejected=false;
+    try{api.importUserConfigObject({schema:'aa-leaderboard-helper-config',version:999});}catch{rejected=true;}
+    check('future config version rejected before mutation',rejected);
+    const td=(id,num,txt)=>({textContent:txt,getAttribute:k=>k==='data-aa-zakki-col'?id:k==='data-aa-sort-val'&&num!==null?String(num):null});
+    check('XLSX raw index precision',api.buildCellForExport(td('custom:cai',85.4567,'85.5')).v===85.4567);
+    check('XLSX raw percent precision',near(api.buildCellForExport(td('custom:swe-atlas',85.4567,'85.5%')).v,.854567));
+    check('XLSX native context numeric',api.buildCellForExport(td(null,null,'1.5M'),{num:1500000},'contextWindowTokens').v===1500000);
+    api.setSyncing(true);api.runWithoutObserving(()=>{api.runWithoutObserving(()=>{});});
+    check('nested synchronization preserves lock',api.getSyncing()===true);api.setSyncing(false);
+    const frontier=api.computeParetoFrontier([{key:'A',quality:70,cost:1},{key:'B',quality:65,cost:1},{key:'C',quality:80,cost:2},{key:'D',quality:75,cost:3},{key:'E',quality:80,cost:2},{key:'F',quality:null,cost:0}]);
+    check('Pareto excludes dominated and incomplete rows, preserves ties',frontier.map(r=>r.key).join()==='A,C,E');
+    const payload=rows=>'self.__next_f.push('+JSON.stringify([1,JSON.stringify({rows})])+')';
+    const fixture={display:{model:'Demo (High)'},model:{name:'Demo'},indexScore:.8,agentName:'Agent A',evals:[{datasetIndexName:'swe-atlas-qna',mean:{reward:.7}}]};
+    html=payload([]);
+    await api.ensureCodingAgentsData(true);
+    check('empty RSC response is error',api.agentState().status==='error'&&!api.agentState().loaded);
+    html=payload([{...fixture,evals:[]}]);
+    await api.ensureCodingAgentsData(true);
+    check('partial benchmark payload is partial',api.agentState().status==='partial'&&!api.agentState().loaded);
+    html=payload([fixture]);
+    await api.ensureCodingAgentsData(true);
+    check('forced retry succeeds',api.agentState().status==='ready'&&api.agentState().loaded);
+    check('RSC fixture CAI score',api.lookupAgentScoreEntry(api.codingAgentIndexStore,'Demo','High').score===80);
+    check('RSC fixture SWE score',near(api.lookupAgentScoreEntry(api.sweAtlasScoreStore,'Demo','High').score,70));
+    html=payload([]);
+    await api.ensureCodingAgentsData(true);
+    check('failed refresh keeps previous data marked stale',api.agentState().status==='stale'&&api.agentState().index>0);
+    check('snapshot agent store scope',Object.keys(api.serializeAgentScoreStore(api.codingAgentIndexStore,new Set(['Unrelated']))).length===0);
+    let release, calls=0;
+    const gate=new Promise(resolve=>{release=resolve;});
+    api.overrideSync(async()=>{calls++;if(calls===1)await gate;});
+    const p1=api.fullSync();
+    await Promise.resolve();
+    const p2=api.fullSync();
+    let p2Done=false;p2.then(()=>{p2Done=true;});
+    await Promise.resolve();
+    check('queued sync waits for actual completion',!p2Done&&calls===1);
+    release();await Promise.all([p1,p2]);
+    check('queued sync processed',calls===2);
+    api.setBusy(true);
+    const p3=api.fullSync();await Promise.resolve();
+    check('busy export prevents new sync',calls===2);
+    api.setBusy(false);api.drainSyncQueue();await p3;
+    check('queued sync resumes after export',calls===3);
+    if(env.URL){
+        check('reject executable URL',api.absolutizeUrl('javascript:alert(1)','https://artificialanalysis.ai')==='');
+        check('relative URL resolves',api.absolutizeUrl('/models/test','https://artificialanalysis.ai')==='https://artificialanalysis.ai/models/test');
+        check('data HTML URL rejected',api.absolutizeUrl('data:text/html,hi','https://artificialanalysis.ai')==='');
+    }else skipped.push('3 WHATWG URL checks (Node/browser URL constructor unavailable in this isolate)');
+    return {passed,skipped};
+}
+
+test('AA Leaderboard Helper regression suite', async (t) => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const report = await runRegressionSuite(source, { URL, AbortController });
+    for (const name of report.passed) t.diagnostic('PASS: ' + name);
+    assert.equal(report.skipped.length, 0, report.skipped.join('; '));
+    t.diagnostic(report.passed.length + ' checks passed');
+});
