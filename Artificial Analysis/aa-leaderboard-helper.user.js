@@ -1081,7 +1081,13 @@
             const tolerance = Math.max(0.05, Math.abs(parsed) * 0.005);
             if (percent && !oldPercent) {
                 if (Math.abs(raw * 100 - parsed) <= tolerance) {
-                    observedPercentFields.add(colId);
+                    if (!observedPercentFields.has(colId)) {
+                        observedPercentFields.add(colId);
+                        for (const entry of rowDataCache.values()) {
+                            const cell = entry.nativeCells?.get(colId);
+                            if (cell && Number.isFinite(cell.num) && cell.num >= 0 && cell.num <= 1 && !/%$/.test(cell.text || '')) entry.nativeCells.set(colId, formatReactValue(colId, cell.num, {}));
+                        }
+                    }
                     return raw * 100;
                 }
                 return parsed;
@@ -1411,14 +1417,14 @@
                         const candidates = collectCodingAgentCandidateKeys(r);
                         if (candidates.size === 0) continue;
 
-                        if (typeof r.indexScore === 'number' && Number.isFinite(r.indexScore)) {
+                        if (typeof r.indexScore === 'number' && Number.isFinite(r.indexScore) && r.indexScore >= 0 && r.indexScore <= 1) {
                             const caiScore = r.indexScore * 100;
                             for (const c of candidates) addAgentScoreEntry(nextIndex, c, agent, caiScore);
                         }
 
                         const evalItem = Array.isArray(r.evals) ? r.evals.find((e) => e && e.datasetIndexName === 'swe-atlas-qna') : null;
                         const reward = evalItem && evalItem.mean ? evalItem.mean.reward : null;
-                        if (typeof reward === 'number' && Number.isFinite(reward)) {
+                        if (typeof reward === 'number' && Number.isFinite(reward) && reward >= 0 && reward <= 1) {
                             const sweScore = reward * 100;
                             for (const c of candidates) addAgentScoreEntry(nextSwe, c, agent, sweScore);
                         }
@@ -1603,9 +1609,10 @@
         }
 
         function readColumnValueFromReactRow(row, orig, colId) {
-            let val = typeof row.getValue === 'function' ? row.getValue(colId) : undefined;
+            let val;
+            try { if (typeof row.getValue === 'function') val = row.getValue(colId); } catch { /* use original record */ }
             if (val === undefined && colId === 'timePerTask' && typeof row.getValue === 'function') {
-                val = row.getValue('intelligenceIndexTimePerTask');
+                try { val = row.getValue('intelligenceIndexTimePerTask'); } catch { /* use original record */ }
             }
             if (val === undefined && orig) {
                 if (orig.scores && orig.scores[colId] !== undefined) val = orig.scores[colId];
@@ -1758,7 +1765,8 @@
                     if (leafScores[0]) {
                         const defEntry = rowDataCache.get(`${modelName}|||${leafScores[0].vName}`);
                         if (defEntry) {
-                            rowDataCache.set(`${modelName}|||__default__`, defEntry);
+                            const staticCells = new Map(Array.from(defEntry.nativeCells || []).filter(([id]) => sameForGroupCols.has(id)));
+                            rowDataCache.set(`${modelName}|||__default__`, {fc:null,tb:null,tb41:null,cost:null,time:null,avgTokS:null,hasIntel:false,nativeCells:staticCells});
                         }
                     }
 
@@ -2364,7 +2372,8 @@
             const { metricRow } = getHeaderRows(table);
             if (!metricRow) return null;
             const react = getReactTableInstance(table);
-            const active = react && typeof react.getState === 'function' ? react.getState()?.sorting?.[0] : null;
+            let active = null;
+            try { active = react && typeof react.getState === 'function' ? react.getState()?.sorting?.[0] : null; } catch { /* use DOM fallback */ }
             if (active && typeof active.id === 'string') {
                 const headers = getNativeMetricHeaders(table);
                 const domIdx = headers.findIndex((th) => (findColIdFromThFiber(th) || inferColIdFromHeaderName(cleanText(th.textContent))) === active.id);
@@ -3641,7 +3650,7 @@
 
             const readCellSortVal = (tr, fallbackParentTr) => {
                 if (isTextCol) {
-                    const info = getRowModelAndVariant(tr);
+                    const info = getRowModelAndVariant(fallbackParentTr || tr);
                     return info.modelName ? info.modelName.toLowerCase() : null;
                 }
                 const td =
@@ -3820,7 +3829,7 @@
             return tpl.innerHTML;
         }
 
-        function collectPageStylesHtml() {
+        function collectPageStylesHtml({ offline = false } = {}) {
             const styleBlocks = [];
             const linkTags = [];
 
@@ -3858,10 +3867,11 @@
                 }
                 .aa-export-banner a { color: #93c5fd; text-decoration: underline; }
                 .aa-export-table-wrap { overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
+                ${offline ? '.aa-export-table-wrap table { border-collapse: collapse; font-family: system-ui,sans-serif; font-size:12px; } .aa-export-table-wrap th,.aa-export-table-wrap td { padding:6px; border-bottom:1px solid #d1d5db; } .aa-export-table-wrap button { cursor:pointer; }' : ''}
             `;
 
             return [
-                ...linkTags,
+                ...(offline ? [] : linkTags),
                 `<style id="aa-exported-styles">\n${styleBlocks.join('\n').replace(/<\/style/gi, '<\\/style')}\n${customExportCss}\n</style>`,
             ].join('\n');
         }
@@ -3895,7 +3905,21 @@
             return out;
         }
 
-        async function exportToWebHtml({ includeConfig = true, includeAllModels = true } = {}) {
+        async function getOfflineSheetJsScriptTag() {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 15000);
+            try {
+                const response = await fetch('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js', { signal: controller.signal, credentials: 'omit' });
+                if (!response.ok) throw new Error('SheetJS download failed: HTTP ' + response.status);
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (bytes.length < 10000 || bytes.length > 5000000) throw new Error('Unexpected SheetJS package size');
+                let binary = '';
+                for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                return '<script src="data:application/javascript;base64,' + btoa(binary) + '">' + '<' + '/script>';
+            } finally { clearTimeout(timeout); }
+        }
+
+        async function exportToWebHtml({ includeConfig = true, includeAllModels = true, offline = false } = {}) {
             const table = getTable();
             if (!table) return;
 
@@ -3913,6 +3937,7 @@
             const superGroupsMeta = [];
             let allowedModels = null;
             let captureStarted = false;
+            let originalGroupSpans = [];
             isBusy = true;
             let previousSyncing = false;
 
@@ -3927,6 +3952,7 @@
                     allowedModels = new Set(getFilteredVisibleModelNames(table));
                     if (!allowedModels.size) throw new Error('No matching models to export');
                 }
+                const sheetJsTag = offline ? await getOfflineSheetJsScriptTag() : '<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js">' + '<' + '/script>';
                 captureStarted = true;
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
 
@@ -3938,6 +3964,7 @@
                 // 1. Ensure all super-groups are expanded for complete snapshot capture
                 const { superRow, metricRow } = getHeaderRows(table);
                 if (superRow && metricRow) {
+                    originalGroupSpans = Array.from(superRow.querySelectorAll('th')).map((th) => ({ span: th.colSpan, hasToggle: !!th.querySelector('button') }));
                     const superCount = superRow.querySelectorAll('th').length;
                     for (let gIdx = 0; gIdx < superCount; gIdx++) {
                         const currentSuperThs = Array.from(superRow.querySelectorAll('th'));
@@ -3971,7 +3998,7 @@
                         const beforeBtnHtml = absolutizeHtmlFragment(btn.innerHTML);
 
                         btn.click();
-                        await waitForCondition(() => getNativeMetricHeaders(table).length !== beforeHeaders.length, 15000, 50);
+                        if (!await waitForCondition(() => getNativeMetricHeaders(table).length !== beforeHeaders.length, 15000, 50)) throw new Error('Timed out expanding/collapsing native column group: ' + label);
                         await waitFrames(1);
 
                         const afterSuperTh = superRow.querySelectorAll('th')[gIdx];
@@ -3997,7 +4024,7 @@
                             const restoreBtn = afterSuperTh && afterSuperTh.querySelector('button');
                             if (restoreBtn) {
                                 restoreBtn.click();
-                                await waitForCondition(() => getNativeMetricHeaders(table).length === beforeHeaders.length, 15000, 50);
+                                if (!await waitForCondition(() => getNativeMetricHeaders(table).length === beforeHeaders.length, 15000, 50)) throw new Error('Timed out restoring native column group: ' + label);
                                 await waitFrames(1);
                             }
                             superGroupsMeta.push({
@@ -4060,11 +4087,11 @@
                         initiallyExpandedBtns.slice(i, i + CHUNK).forEach((b) => b.click());
                         await waitFrames(1);
                     }
-                    await waitForCondition(
+                    if (!await waitForCondition(
                         () => initiallyExpandedBtns.every((b) => b.getAttribute('aria-expanded') === 'false'),
                         4000,
                         25
-                    );
+                    )) throw new Error('Timed out collapsing model rows for snapshot');
                     await waitFrames(2);
                 }
 
@@ -4092,7 +4119,7 @@
                         updateFloatingUI(`Capturing ${Math.min(i + CHUNK, allCollapsedBtns.length)}/${allCollapsedBtns.length}...`);
                         await waitFrames(1);
                     }
-                    await waitForCondition(
+                    if (!await waitForCondition(
                         () =>
                             allCollapsedBtns.every((b) => {
                                 if (b.getAttribute('aria-expanded') !== 'true') return false;
@@ -4101,7 +4128,7 @@
                             }),
                         4000,
                         25
-                    );
+                    )) throw new Error('Timed out expanding model rows for snapshot');
                     await waitFrames(2);
                 }
 
@@ -4151,6 +4178,7 @@
                     });
                 }
                 absolutizeElementTreeUrls(tableClone);
+                if (offline) tableClone.querySelectorAll('img').forEach((img) => { img.removeAttribute('srcset'); if (!/^data:image\//i.test(img.getAttribute('src') || '')) img.removeAttribute('src'); });
 
                 // 5. Build standalone HTML document
                 const now = new Date();
@@ -4190,6 +4218,7 @@
                 };
 
                 const sourceUrl = includeConfig ? location.href : location.origin + location.pathname;
+                const offlinePolicy = offline ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data:; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">' : '';
                 const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
                 const safeConfigJson = JSON.stringify(exportConfig).replace(/</g, '\\u003c');
                 const fullHtml = `<!DOCTYPE html>
@@ -4197,9 +4226,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${offlinePolicy}
 <title>Artificial Analysis Models Leaderboard Snapshot (${displayStamp})</title>
-${collectPageStylesHtml()}
-<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js">${'<'}/script>
+${collectPageStylesHtml({ offline })}
+${sheetJsTag}
 </head>
 <body class="${escapeHtml(document.body.className || '')}">
 <div class="aa-export-banner">
@@ -4234,7 +4264,7 @@ ${'<'}/script>
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `artificialanalysis-leaderboard-${fileStamp}.html`;
+                a.download = `artificialanalysis-leaderboard-${offline ? 'offline-' : ''}${fileStamp}.html`;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
@@ -4245,34 +4275,15 @@ ${'<'}/script>
             } finally {
                 try {
                     if (captureStarted && table.isConnected) await restoreExpandedModels(table, new Set(origExpandedModels));
-                    const restoreCollapseBtns = captureStarted && table.isConnected ? getExpandButtons(table).filter((btn) => {
-                        const tr = btn.closest('tr');
-                        const model = tr ? getRowModelAndVariant(tr).modelName : '';
-                        return btn.getAttribute('aria-expanded') === 'true' && !origExpandedModels.includes(model);
-                    }) : [];
-                    const CHUNK = 45;
-                    for (let i = 0; i < restoreCollapseBtns.length; i += CHUNK) {
-                        restoreCollapseBtns.slice(i, i + CHUNK).forEach((b) => b.click());
-                        await waitFrames(1);
-                    }
-                    if (restoreCollapseBtns.length > 0) {
-                        await waitForCondition(() => restoreCollapseBtns.every((b) => b.getAttribute('aria-expanded') === 'false'), 3000, 25);
-                    }
-                    await waitFrames(2);
-
-                    const { superRow } = getHeaderRows(table);
-                    if (superRow) {
-                        for (const gMeta of superGroupsMeta) {
-                            if (gMeta.hasToggle && !gMeta.initiallyExpanded) {
-                                const sth = superRow.querySelectorAll('th')[gMeta.gIdx];
-                                const btn = sth && sth.querySelector('button');
-                                if (btn) {
-                                    const beforeLen = getNativeMetricHeaders(table).length;
-                                    btn.click();
-                                    await waitForCondition(() => getNativeMetricHeaders(table).length !== beforeLen, 15000, 50);
-                                    await waitFrames(1);
-                                }
-                            }
+                    if (captureStarted && table.isConnected && originalGroupSpans.length) {
+                        const { superRow } = getHeaderRows(table);
+                        for (let i = 0; superRow && i < originalGroupSpans.length; i++) {
+                            const initial = originalGroupSpans[i];
+                            const header = superRow.querySelectorAll('th')[i];
+                            const button = header?.querySelector('button');
+                            if (!initial.hasToggle || !button || header.colSpan === initial.span) continue;
+                            button.click();
+                            if (!await waitForCondition(() => superRow.querySelectorAll('th')[i]?.colSpan === initial.span, 5000, 50)) console.warn('[AA Helper] Native column group restore timed out', i);
                         }
                     }
                 } catch (restoreErr) {
@@ -5863,13 +5874,14 @@ ${'<'}/script>
                 <div class="aa-panel-scroll" style="padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;">
                     <label><input type="checkbox" id="aa-snapshot-config" checked> Include personal filters, presets and priority order</label>
                     <label><input type="checkbox" id="aa-snapshot-all" checked> Include all model groups (unchecked: groups passing current filter, including all their variants)</label>
-                    <div style="color:#9ca3af;font-size:11px;">HTML includes interactive benchmark data. External styles, icons and SheetJS can still require an internet connection. Review settings before sharing.</div>
+                    <label><input type="checkbox" id="aa-snapshot-offline"> Offline mode: embed SheetJS, inline accessible styles, block external asset requests</label>
+                    <div style="color:#9ca3af;font-size:11px;">Offline export requires internet while creating the file; remote logos/fonts may be omitted and appearance can differ. Lightweight export can load external assets. Review sharing settings first.</div>
                     <button type="button" id="aa-snapshot-run" style="${MINI_BTN};background:#2563eb;">Export HTML</button>
                 </div>`;
             panel.querySelector('#aa-panel-close').addEventListener('click', () => { activePanel = null; renderActivePanel(); updateFloatingUI(); });
             panel.querySelector('#aa-snapshot-run').addEventListener('click', () => {
                 if (isBusy) return;
-                const options = { includeConfig: panel.querySelector('#aa-snapshot-config').checked, includeAllModels: panel.querySelector('#aa-snapshot-all').checked };
+                const options = { includeConfig: panel.querySelector('#aa-snapshot-config').checked, includeAllModels: panel.querySelector('#aa-snapshot-all').checked, offline: panel.querySelector('#aa-snapshot-offline').checked };
                 activePanel = null;
                 renderActivePanel();
                 exportToWebHtml(options);
@@ -6233,7 +6245,7 @@ ${'<'}/script>
                         (tag === 'TEXTAREA' ||
                             tag === 'SELECT' ||
                             (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase())));
-                    if (!isInteractingInPanel) renderActivePanel();
+                    if (!isInteractingInPanel && activePanel !== 'snapshot-export') renderActivePanel();
                 }
                 updateFloatingUI();
             } catch (err) {
