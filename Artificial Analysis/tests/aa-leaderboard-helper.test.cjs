@@ -24,6 +24,7 @@ async function runRegressionSuite(source, env = {}) {
         'normalizeLicenseStatus','getModelLicenseStatus','normalizeLicenseFilter','groupStaticNativeCache','getManualModelChoices','setManualModelSelection','countActiveFilterSections','readLicenseDomCell',
         'runWithoutObserving','computeParetoFrontier','ensureCodingAgentsData','codingAgentIndexStore','sweAtlasScoreStore',
         'extractNextRscText','extractJsonArraysByKey','fullSync','drainSyncQueue','absolutizeUrl','loadPresets','importUserConfigObject',
+        'rememberReactParameters','getParameterSlug','parameterStore','parseParameterDetails','ensureOpenSourceParameterData','ensureParameterData','resolveSameOriginPath','resolveFieldCell','getFieldMeta',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
         'setBusy: (v) => { isBusy = v; }','overrideSync: (fn) => { syncOnce = fn; }',
@@ -31,11 +32,16 @@ async function runRegressionSuite(source, env = {}) {
     ];
     const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
     let api, html = '';
+    const mockRoutes = new Map();
     const storage = new Map();
     const localStorage = {getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
     class FakeAbortController { constructor(){ this.signal = {}; } abort(){} }
-    const load = new Function('expose','fetch','AbortController','setTimeout','clearTimeout','URL','console','localStorage',instrumented);
-    load((v)=>{api=v;},async()=>({ok:true,status:200,text:async()=>html}),env.AbortController||FakeAbortController,()=>1,()=>{},env.URL,{warn(){},error(){},log(){}},localStorage);
+    const mockFetch = async (url) => {
+        if (mockRoutes.has(url)) return mockRoutes.get(url)();
+        return { ok: true, status: 200, text: async () => html, json: async () => JSON.parse(html) };
+    };
+    const load = new Function('expose','fetch','AbortController','setTimeout','clearTimeout','URL','console','localStorage','crypto','DecompressionStream','Response',instrumented);
+    load((v)=>{api=v;},mockFetch,env.AbortController||FakeAbortController,(fn)=>{if(typeof fn==='function')fn();return 1;},()=>{},env.URL,{warn(){},error(){},log(){}},localStorage,env.crypto,env.DecompressionStream,env.Response);
     check('priority Infinity tie',api.comparePriorityRanks(Infinity,Infinity)===0);
     check('pinned row precedes unpinned',api.comparePriorityRanks(0,Infinity)===-1);
     check('descending without priorities',[45,85,65].sort((a,b)=>api.comparePriorityRanks(Infinity,Infinity)||api.compareSortVals(a,b,'desc')).join()==='85,65,45');
@@ -165,6 +171,77 @@ async function runRegressionSuite(source, env = {}) {
     check('legacy substring match remains available',api.normalizeFilterState({manual:{items:[{name:'keyword'}]}}).manual.items[0].matchMode===undefined);
     check('license config roundtrip',api.normalizeFilterState(JSON.parse(JSON.stringify({license:{mode:'open',combinator:'or'}}))).license.combinator==='or');
 
+    // All-filter AND/OR combinator regressions.
+    api.setFilter({creators:{mode:'custom',selected:['X'],combinator:'or'},variants:{mode:'custom',selected:['High'],combinator:'and'}});
+    check('creator OR variant',passes('Open Model','X','Low')&&passes('Open Model','Y','High')&&!passes('Open Model','Y','Low'));
+    api.setFilter({creators:{mode:'custom',selected:['X'],combinator:'and'},variants:{mode:'custom',selected:['High'],combinator:'or'}});
+    check('variant OR creator',passes('Open Model','X','Low')&&passes('Open Model','Y','High')&&!passes('Open Model','Y','Low'));
+    api.setFilter({variants:{mode:'custom',selected:['Reasoning','High'],matchMode:'and'}});
+    check('variant matchMode AND requires all selected tags',api.evaluateRowFilter('X',['Reasoning','High'],'Open Model',knownLic,'Reasoning, High')&&!api.evaluateRowFilter('X',['Reasoning','Low'],'Open Model',knownLic,'Reasoning, Low'));
+    api.setFilter({variants:{mode:'custom',selected:['Reasoning','High'],matchMode:'or'}});
+    check('variant matchMode OR matches any selected tag',api.evaluateRowFilter('X',['Reasoning','Low'],'Open Model',knownLic,'Reasoning, Low'));
+    api.rememberReactParameters({name:'MoE Model',release:{slug:'moe-model',name:'MoE Model'},parameters:35,inferenceParametersActiveBillions:3,isOpenWeights:true});
+    api.rowDataCache.set('MoE Model|||High',{fc:80,tb41:60,nativeCells:new Map([['isOpenWeights',api.formatReactValue('isOpenWeights',true,{})]])});
+    check('rememberReactParameters reads AA parameters and inferenceParametersActiveBillions',api.parameterStore.get('moe-model')?.total===35&&api.parameterStore.get('moe-model')?.active===3);
+    check('getParameterSlug resolves from React slug map without actions HTML',api.getParameterSlug('MoE Model','High')==='moe-model');
+    api.setFilter({numericRules:[{fieldId:'custom:total-parameters',max:10},{fieldId:'custom:active-parameters',max:10}],parameterCombinator:'and'});
+    check('parameterCombinator AND rejects 35B total / 3B active MoE',!api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({numericRules:[{fieldId:'custom:total-parameters',max:10},{fieldId:'custom:active-parameters',max:10}],parameterCombinator:'or'});
+    check('parameterCombinator OR accepts 35B total / 3B active MoE',api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({creators:{mode:'custom',selected:['Z']},numericRules:[{fieldId:'custom:total-parameters',max:40}],parameterLink:'or'});
+    check('parameterLink OR includes parameter match without creator match',api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({numericRules:[{fieldId:'custom:total-parameters',max:10}],parameterLink:'or'});
+    check('parameterLink OR alone does not match everything',!api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({numericRules:[{fieldId:'custom:cai',min:90},{fieldId:'custom:cai',max:75}],numericCombinator:'or'});
+    check('numericCombinator OR applies to non-parameter numeric rules',api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({numericRules:[{fieldId:'custom:cai',min:90},{fieldId:'custom:cai',max:75}],numericCombinator:'and'});
+    check('numericCombinator AND requires all non-parameter numeric rules',!api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({creators:{mode:'custom',selected:['Z']},numericRules:[{fieldId:'custom:cai',min:65}],numericLink:'or'});
+    check('numericLink OR includes numeric match without creator match',api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    api.setFilter({numericRules:[{fieldId:'custom:cai',min:90}],numericLink:'or'});
+    check('numericLink OR alone does not match everything',!api.evaluateRowFilter('X',['High'],'MoE Model',new Set(['moe model']),'High'));
+    check('normalizeFilterState defaults and roundtrips new combinators',api.normalizeFilterState({}).creators.combinator==='and'&&api.normalizeFilterState({creators:{combinator:'or'},variants:{combinator:'or',matchMode:'and'},parameterCombinator:'or',parameterLink:'or',numericCombinator:'or',numericLink:'or'}).variants.matchMode==='and');
+
+    // /models/open-source manifest & /models/<slug> RSC parameter ingestion regressions.
+    api.rememberReactParameters({name:'LB MoE Only Total',release:{slug:'lb-moe',name:'LB MoE Only Total'},parameters:685,isOpenWeights:true});
+    check('leaderboard metadata does not guess dense active=total before open-source fetch',api.parameterStore.get('lb-moe')?.total===685&&api.parameterStore.get('lb-moe')?.active===null);
+    const osRscHtml='self.__next_f.push('+JSON.stringify([1,JSON.stringify({initialModels:[{slug:'os-init',name:'OS Init',release:{slug:'os-init',name:'OS Init'},parameters:120,inferenceParametersActiveBillions:12}],manifest:{path:'/data/mock-os.json'}})])+')';
+    mockRoutes.set('/models/open-source',()=>({ok:true,status:200,text:async()=>osRscHtml}));
+    mockRoutes.set('/data/mock-os.json',()=>({ok:true,status:200,json:async()=>({models:[{slug:'dense-open',name:'Dense Open 27B',release:{slug:'dense-open',name:'Dense Open 27B'},parameters:27,inferenceParametersActiveBillions:null},{slug:'lb-moe',name:'LB MoE Only Total',release:{slug:'lb-moe',name:'LB MoE Only Total'},parameters:685,inferenceParametersActiveBillions:37}]})}));
+    const ingestedCount = await api.ensureOpenSourceParameterData(true);
+    check('/models/open-source ingests initialModels and manifest models',ingestedCount===3&&api.parameterStore.get('os-init')?.active===12&&api.parameterStore.get('lb-moe')?.active===37);
+    check('open-source dense model sets active equal to total',api.parameterStore.get('dense-open')?.total===27&&api.parameterStore.get('dense-open')?.active===27);
+    check('open-source name-to-slug fallback resolves parameter cell',api.resolveFieldCell(api.getFieldMeta('custom:active-parameters'),'Dense Open 27B','High').num===27);
+    check('cross-origin manifest URL rejected',api.resolveSameOriginPath('https://evil.example/manifest.json')===null);
+    const slugRsc='self.__next_f.push('+JSON.stringify([1,JSON.stringify({other:{slug:'other-model',parameters:999,inferenceParametersActiveBillions:99},target:{slug:'prop-moe',release:{slug:'prop-moe'},isOpenWeights:false,parameters:600,inferenceParametersActiveBillions:27},dense:{slug:'prop-dense-unknown',release:{slug:'prop-dense-unknown'},isOpenWeights:false,parameters:35,inferenceParametersActiveBillions:null}})])+')';
+    const propRes = api.parseParameterDetails(slugRsc,'prop-moe',false);
+    check('model page RSC ignores unrelated comparison models and parses target slug',propRes.total===600&&propRes.active===27);
+    const propUnknown = api.parseParameterDetails(slugRsc,'prop-dense-unknown',false);
+    check('proprietary model without active count keeps active null',propUnknown.total===35&&propUnknown.active===null);
+    api.rememberReactParameters({name:'Prop MoE',release:{slug:'prop-moe',name:'Prop MoE'},parameters:600,isOpenWeights:false});
+    api.rowDataCache.set('Prop MoE|||__standalone__',{fc:70,tb41:50,nativeCells:new Map([['isOpenWeights',api.formatReactValue('isOpenWeights',false,{})]])});
+    mockRoutes.set('/models/prop-moe',()=>({ok:true,status:200,text:async()=>slugRsc}));
+    await api.ensureParameterData();
+    check('fallback enriches proprietary model active parameters when total is known',api.parameterStore.get('prop-moe')?.active===27);
+    if (env.crypto?.subtle && env.CompressionStream && env.DecompressionStream && env.Response) {
+        const keyHex = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+        const keyBytes = new Uint8Array(keyHex.length / 2);
+        for (let i = 0; i < keyHex.length; i += 2) keyBytes[i / 2] = parseInt(keyHex.slice(i, i + 2), 16);
+        const iv = new Uint8Array(await env.crypto.subtle.digest('SHA-256', keyBytes.buffer)).slice(0, 12);
+        const aesKey = await env.crypto.subtle.importKey('raw', keyBytes.buffer, { name: 'AES-GCM' }, false, ['encrypt']);
+        const cs = new env.CompressionStream('gzip');
+        const cw = cs.writable.getWriter();
+        cw.write(new TextEncoder().encode(JSON.stringify({ models: [{ slug: 'enc-dense', name: 'Encrypted Dense 8B', release: { slug: 'enc-dense', name: 'Encrypted Dense 8B' }, parameters: 8, inferenceParametersActiveBillions: null }] })));
+        cw.close();
+        const gzBuf = await new env.Response(cs.readable).arrayBuffer();
+        const encBuf = await env.crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, aesKey, gzBuf);
+        const encHtml = 'self.__next_f.push(' + JSON.stringify([1, JSON.stringify({ manifest: { path: '/data/mock-os.txt', key: keyHex } })]) + ')';
+        mockRoutes.set('/models/open-source', () => ({ ok: true, status: 200, text: async () => encHtml }));
+        mockRoutes.set('/data/mock-os.txt', () => ({ ok: true, status: 200, arrayBuffer: async () => encBuf }));
+        const encIngested = await api.ensureOpenSourceParameterData(true);
+        check('AES-GCM + gzip /models/open-source manifest decodes and ingests', encIngested === 1 && api.parameterStore.get('enc-dense')?.total === 8 && api.parameterStore.get('enc-dense')?.active === 8);
+    } else skipped.push('1 AES-GCM + gzip manifest check (WebCrypto/CompressionStream unavailable in isolate)');
+
     const frontier=api.computeParetoFrontier([{key:'A',quality:70,cost:1},{key:'B',quality:65,cost:1},{key:'C',quality:80,cost:2},{key:'D',quality:75,cost:3},{key:'E',quality:80,cost:2},{key:'F',quality:null,cost:0}]);
     check('Pareto excludes dominated and incomplete rows, preserves ties',frontier.map(r=>r.key).join()==='A,C,E');
     const payload=rows=>'self.__next_f.push('+JSON.stringify([1,JSON.stringify({rows})])+')';
@@ -210,7 +287,7 @@ async function runRegressionSuite(source, env = {}) {
 
 test('AA Leaderboard Helper regression suite', async (t) => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
-    const report = await runRegressionSuite(source, { URL, AbortController });
+    const report = await runRegressionSuite(source, { URL, AbortController, crypto: globalThis.crypto, CompressionStream: globalThis.CompressionStream, DecompressionStream: globalThis.DecompressionStream, Response: globalThis.Response });
     for (const name of report.passed) t.diagnostic('PASS: ' + name);
     assert.equal(report.skipped.length, 0, report.skipped.join('; '));
     t.diagnostic(report.passed.length + ' checks passed');

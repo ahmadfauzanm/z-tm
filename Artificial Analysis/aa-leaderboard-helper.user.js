@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.3.3
-// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
+// @version      2.3.4
+// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -157,8 +157,8 @@
 
         const PARAMETER_FIELDS = new Set(['custom:total-parameters', 'custom:active-parameters']);
         CUSTOM_FIELDS.push(
-            { id: 'custom:total-parameters', kind: 'custom', label: 'Total Parameters', subLabel: 'B', tooltip: 'Total model parameters in billions (B); sourced from AA model specifications. Unknown is not zero.', minWidth: '135px', bold: false },
-            { id: 'custom:active-parameters', kind: 'custom', label: 'Active Parameters', subLabel: 'B', tooltip: 'Parameters active per token in billions (B); sourced from AA model specifications. Dense equality is used only when architecture is explicit.', minWidth: '135px', bold: false },
+            { id: 'custom:total-parameters', kind: 'custom', label: 'Total Parameters', subLabel: 'B', tooltip: 'Total model parameters in billions (B); sourced from AA /models/open-source, leaderboard metadata, and model pages. Unknown is not zero.', minWidth: '135px', bold: false },
+            { id: 'custom:active-parameters', kind: 'custom', label: 'Active Parameters', subLabel: 'B', tooltip: 'Parameters active per token in billions (B); sourced from AA /models/open-source and model specifications. For open-weights dense models without a separate active count, active equals total.', minWidth: '135px', bold: false },
             { id: 'custom:agent-count', kind: 'custom', label: 'Coding Agent Count', subLabel: '', tooltip: 'Number of distinct agents with a Coding Agent Index score', minWidth: '125px', bold: false },
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
@@ -453,8 +453,8 @@
 
         function createDefaultFilterState() {
             return {
-                creators: { mode: 'all', selected: [] },
-                variants: { mode: 'all', selected: [] },
+                creators: { mode: 'all', selected: [], combinator: 'and' },
+                variants: { mode: 'all', selected: [], combinator: 'and', matchMode: 'or' },
                 license: { mode: 'all', combinator: 'and' },
                 manual: {
                     includeMode: 'include', // 'include' | 'exclude'
@@ -462,7 +462,11 @@
                     items: [], // Array<{ name: string, enabled: boolean }>
                 },
                 specialCases: [], // Array<{ model: string, variant: string, enabled: boolean }>
-                numericRules: [], // AND constraints on canonical numeric values
+                numericRules: [], // Numeric & parameter rules
+                parameterCombinator: 'and', // 'and' | 'or' between Total & Active parameter rules
+                parameterLink: 'and', // 'and' | 'or' linking parameter filter with other filters
+                numericCombinator: 'and', // 'and' | 'or' between non-parameter numeric rules
+                numericLink: 'and', // 'and' | 'or' linking numeric ranges with other filters
             };
         }
 
@@ -493,10 +497,13 @@
                 creators: {
                     mode: raw.creators?.mode === 'custom' ? 'custom' : 'all',
                     selected: Array.isArray(raw.creators?.selected) ? [...new Set(raw.creators.selected.filter((v) => typeof v === 'string'))] : [],
+                    combinator: raw.creators?.combinator === 'or' ? 'or' : 'and',
                 },
                 variants: {
                     mode: raw.variants?.mode === 'custom' ? 'custom' : 'all',
                     selected: Array.isArray(raw.variants?.selected) ? [...new Set(raw.variants.selected.filter((v) => typeof v === 'string'))] : [],
+                    combinator: raw.variants?.combinator === 'or' ? 'or' : 'and',
+                    matchMode: raw.variants?.matchMode === 'and' ? 'and' : 'or',
                 },
                 license: normalizeLicenseFilter(raw.license),
                 manual: {
@@ -509,6 +516,10 @@
                         : [],
                 },
                 numericRules: normalizeNumericRules(raw.numericRules),
+                parameterCombinator: raw.parameterCombinator === 'or' ? 'or' : 'and',
+                parameterLink: raw.parameterLink === 'or' ? 'or' : 'and',
+                numericCombinator: raw.numericCombinator === 'or' ? 'or' : 'and',
+                numericLink: raw.numericLink === 'or' ? 'or' : 'and',
                 specialCases: Array.isArray(raw.specialCases)
                     ? raw.specialCases
                           .filter((it) => it && typeof it.model === 'string' && it.model.trim())
@@ -581,18 +592,29 @@
         const discoveredVariants = new Set(BASE_VARIANT_ORDER);
         const discoveredModels = new Set();
         const sanitizedHtmlCache = new Map();
-        const parameterCacheKey = 'aa_helper_v2_parameter_cache_v1';
+        const parameterCacheKey = 'aa_helper_v2_parameter_cache_v2';
         const parameterStore = new Map();
         const parameterRetryAt = new Map();
+        const modelSlugMap = new Map(); // modelName or modelName|||variant -> slug
+        const openSourceSlugByName = new Map(); // lowercase model name -> slug
         let parameterPromise = null;
         let parameterPausedUntil = 0;
+        let openSourceParamsLoaded = false;
+        let openSourceParamsPromise = null;
+        let openSourceParamsFetchedAt = 0;
+        let openSourceParamsRetryAt = 0;
+        if (IS_EXPORTED_SNAPSHOT && cfg.initialModelSlugs && typeof cfg.initialModelSlugs === 'object') {
+            for (const [k, slug] of Object.entries(cfg.initialModelSlugs)) {
+                if (typeof slug === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(slug)) modelSlugMap.set(k, slug);
+            }
+        }
         try {
             const saved = IS_EXPORTED_SNAPSHOT ? cfg.initialModelParameters : JSON.parse(safeGetStorage(parameterCacheKey) || '{}');
             for (const [slug, value] of Object.entries(saved || {})) {
                 if (!/^[a-z0-9][a-z0-9._-]*$/i.test(slug) || !value || !Number.isFinite(value.fetchedAt)) continue;
                 const total = positiveParameter(value.total);
                 const active = positiveParameter(value.active);
-                parameterStore.set(slug, { total, active: total !== null && active > total ? null : active, fetchedAt: value.fetchedAt, source: typeof value.source === 'string' ? value.source : 'AA model specifications' });
+                parameterStore.set(slug, { total, active: total !== null && active !== null && active > total ? null : active, fetchedAt: value.fetchedAt, source: typeof value.source === 'string' ? value.source : 'AA model specifications' });
             }
         } catch { /* corrupt storage: start with an empty cache */ }
 
@@ -885,6 +907,7 @@
             rowDataCache.clear();
             groupStaticNativeCache.clear();
             reactCreatorByModel.clear();
+            modelSlugMap.clear();
             variantSnapshotCache.clear();
             discoveredCreators.clear();
             discoveredModels.clear();
@@ -1324,6 +1347,28 @@
         // Extracts Coding Agent Index (v2.1 composite) & SWE-Atlas-QnA-AA
         // ---------------------------------------------------------------------
 
+        function findBalancedJsonEnd(text, startIdx, openCh = '[', closeCh = ']') {
+            let inStr = false;
+            let escaped = false;
+            let depth = 0;
+            for (let i = startIdx; i < text.length; i++) {
+                const ch = text[i];
+                if (inStr) {
+                    if (escaped) escaped = false;
+                    else if (ch === '\\') escaped = true;
+                    else if (ch === '"') inStr = false;
+                } else if (ch === '"') {
+                    inStr = true;
+                } else if (ch === openCh) {
+                    depth++;
+                } else if (ch === closeCh) {
+                    depth--;
+                    if (depth === 0) return i + 1;
+                }
+            }
+            return -1;
+        }
+
         function extractNextRscText(htmlText) {
             const marker = 'self.__next_f.push(';
             const chunks = [];
@@ -1332,28 +1377,7 @@
                 const start = htmlText.indexOf(marker, pos);
                 if (start === -1) break;
                 const arrStart = start + marker.length;
-                let inStr = false;
-                let escaped = false;
-                let depth = 0;
-                let end = -1;
-                for (let i = arrStart; i < htmlText.length; i++) {
-                    const ch = htmlText[i];
-                    if (inStr) {
-                        if (escaped) escaped = false;
-                        else if (ch === '\\') escaped = true;
-                        else if (ch === '"') inStr = false;
-                    } else if (ch === '"') {
-                        inStr = true;
-                    } else if (ch === '[') {
-                        depth++;
-                    } else if (ch === ']') {
-                        depth--;
-                        if (depth === 0) {
-                            end = i + 1;
-                            break;
-                        }
-                    }
-                }
+                const end = findBalancedJsonEnd(htmlText, arrStart, '[', ']');
                 if (end === -1) break;
                 try {
                     const parsed = JSON.parse(htmlText.slice(arrStart, end));
@@ -1366,6 +1390,34 @@
                 pos = end;
             }
             return chunks.join('');
+        }
+
+        function extractJsonValuesByKey(text, keyName, openCh = '[', closeCh = ']') {
+            const needle = `"${keyName}":${openCh}`;
+            const values = [];
+            let pos = 0;
+            while (pos < text.length) {
+                const idx = text.indexOf(needle, pos);
+                if (idx === -1) break;
+                const valStart = idx + needle.length - 1;
+                const end = findBalancedJsonEnd(text, valStart, openCh, closeCh);
+                if (end === -1) break;
+                try {
+                    values.push(JSON.parse(text.slice(valStart, end)));
+                } catch {
+                    // ignore unparseable JSON value
+                }
+                pos = end;
+            }
+            return values;
+        }
+
+        function extractJsonArraysByKey(text, keyName) {
+            return extractJsonValuesByKey(text, keyName, '[', ']').filter(Array.isArray);
+        }
+
+        function extractJsonObjectsByKey(text, keyName) {
+            return extractJsonValuesByKey(text, keyName, '{', '}').filter((v) => v && typeof v === 'object' && !Array.isArray(v));
         }
 
         // Model parameter metadata: canonical unit is billions (B).
@@ -1392,83 +1444,228 @@
             return match ? match[1] : null;
         }
 
+        function isValidModelSlug(slug) {
+            return typeof slug === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(slug);
+        }
+
+        function recordModelSlug(modelName, variantName, slug) {
+            if (!isValidModelSlug(slug)) return;
+            const cleanModel = cleanText(modelName);
+            if (!cleanModel) return;
+            if (!modelSlugMap.has(cleanModel)) modelSlugMap.set(cleanModel, slug);
+            if (variantName) {
+                const cleanVar = cleanText(variantName);
+                if (cleanVar) modelSlugMap.set(cleanModel + '|||' + cleanVar, slug);
+            }
+        }
+
         function getParameterSlug(modelName, variantName) {
             const own = rowDataCache.get(modelName + '|||' + variantName)?.nativeCells?.get('actions');
             const shared = groupStaticNativeCache.get(modelName)?.get('actions');
             const fallback = rowDataCache.get(modelName + '|||__default__')?.nativeCells?.get('actions');
-            return parameterSlugFromHtml(own?.html) || parameterSlugFromHtml(shared?.html) || parameterSlugFromHtml(fallback?.html);
+            return (
+                parameterSlugFromHtml(own?.html) ||
+                parameterSlugFromHtml(shared?.html) ||
+                parameterSlugFromHtml(fallback?.html) ||
+                modelSlugMap.get(modelName + '|||' + variantName) ||
+                modelSlugMap.get(modelName) ||
+                openSourceSlugByName.get(cleanText(modelName).toLowerCase()) ||
+                null
+            );
+        }
+
+        const PARAMETER_SOURCE_PRIORITY = {
+            'AA leaderboard metadata': 1,
+            'AA model specifications': 2,
+            'AA open-source specifications': 3,
+        };
+
+        function storeParameterRecord(slug, total, active, source = 'AA model specifications', { fetchedAt = Date.now(), forceOverwrite = false } = {}) {
+            if (!isValidModelSlug(slug)) return false;
+            const nextTotalIn = positiveParameter(total);
+            const nextActiveIn = positiveParameter(active);
+            const previous = parameterStore.get(slug);
+            const nextTotal = nextTotalIn ?? previous?.total ?? null;
+            let nextActive = nextActiveIn ?? (forceOverwrite ? null : (previous?.active ?? null));
+            if (nextTotal !== null && nextActive !== null && nextActive > nextTotal) nextActive = null;
+            if (nextTotal === null && nextActive === null && source === 'AA leaderboard metadata') return false;
+            const prevPrio = PARAMETER_SOURCE_PRIORITY[previous?.source] || 0;
+            const nextPrio = PARAMETER_SOURCE_PRIORITY[source] || 0;
+            const nextSource = nextPrio >= prevPrio ? source : previous.source;
+            if (previous && previous.total === nextTotal && previous.active === nextActive && previous.source === nextSource && !forceOverwrite) {
+                return false;
+            }
+            parameterStore.set(slug, { total: nextTotal, active: nextActive, fetchedAt, source: nextSource });
+            return true;
+        }
+
+        function pickExplicitParameter(record, kind) {
+            if (!record || typeof record !== 'object') return null;
+            if (kind === 'total') {
+                return (
+                    positiveParameter(record.parameters) ??
+                    positiveParameter(record.totalParametersInBillions) ??
+                    positiveParameter(record.totalParametersBillions) ??
+                    parseParameterBillions(record.totalParameters) ??
+                    parseParameterBillions(record.parameters?.total)
+                );
+            }
+            return (
+                positiveParameter(record.inferenceParametersActiveBillions) ??
+                positiveParameter(record.activeParametersInBillions) ??
+                positiveParameter(record.activeParametersBillions) ??
+                parseParameterBillions(record.activeParameters) ??
+                parseParameterBillions(record.parameters?.active)
+            );
         }
 
         function rememberReactParameters(orig) {
             const slug = orig?.release?.slug || orig?.slug;
-            if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(slug)) return;
-            function pick(record, kind) {
-                if (!record || typeof record !== 'object') return null;
-                return positiveParameter(record[kind + 'ParametersInBillions']) ??
-                    positiveParameter(record[kind + 'ParametersBillions']) ??
-                    parseParameterBillions(record[kind + 'Parameters']) ??
-                    parseParameterBillions(record.parameters?.[kind]);
+            const modelName = cleanText((orig?.release && orig.release.name) || orig?.shortName || orig?.name || '');
+            const suffix = orig?.suffix ? cleanText(orig.suffix) : '';
+            if (modelName && isValidModelSlug(slug)) {
+                recordModelSlug(modelName, suffix || '__standalone__', slug);
             }
-            const total = pick(orig.release, 'total') ?? pick(orig, 'total');
-            const active = pick(orig.release, 'active') ?? pick(orig, 'active');
+            if (!isValidModelSlug(slug)) return;
+            const total = pickExplicitParameter(orig?.release, 'total') ?? pickExplicitParameter(orig, 'total');
+            const active = pickExplicitParameter(orig?.release, 'active') ?? pickExplicitParameter(orig, 'active');
             if (total === null && active === null) return;
-            const previous = parameterStore.get(slug);
-            const nextTotal = total ?? previous?.total ?? null;
-            let nextActive = active ?? previous?.active ?? null;
-            if (nextTotal !== null && nextActive > nextTotal) nextActive = null;
-            if (previous && previous.total === nextTotal && previous.active === nextActive) return;
-            parameterStore.set(slug, { total: nextTotal, active: nextActive, fetchedAt: Date.now(), source: 'AA leaderboard metadata' });
+            storeParameterRecord(slug, total, active, 'AA leaderboard metadata');
         }
 
-        function parseParameterDetails(html) {
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            const found = { total: new Set(), active: new Set() };
-            let dense = false;
-            let sawSpecification = false;
-            function collect(label, value) {
-                const key = cleanText(label).toLowerCase().replace(/:$/, '');
-                if (key === 'total parameters' || key === 'active parameters') {
-                    sawSpecification = true;
-                    const number = parseParameterBillions(value);
-                    if (number !== null) found[key.split(' ')[0]].add(number);
-                } else if (key === 'architecture' || key === 'model architecture') {
-                    if (/^dense(?:\s+(?:model|transformer|architecture))?$/i.test(cleanText(value))) dense = true;
+        function ingestOpenSourceModels(models, sourceLabel = 'AA open-source specifications') {
+            if (!Array.isArray(models)) return 0;
+            const now = Date.now();
+            let count = 0;
+            for (const m of models) {
+                if (!m || typeof m !== 'object') continue;
+                const total = pickExplicitParameter(m, 'total') ?? pickExplicitParameter(m.release, 'total');
+                let active = pickExplicitParameter(m, 'active') ?? pickExplicitParameter(m.release, 'active');
+                // /models/open-source lists open-weights models; AA's own charts treat null active parameters as dense (active = total).
+                if (total !== null && active === null) active = total;
+                if (total === null && active === null) continue;
+                const slugs = new Set([m.release?.slug, m.slug].filter(isValidModelSlug));
+                if (!slugs.size) continue;
+                const primarySlug = isValidModelSlug(m.release?.slug) ? m.release.slug : m.slug;
+                for (const name of [m.release?.name, m.shortName, m.name]) {
+                    const clean = cleanText(name);
+                    if (clean) openSourceSlugByName.set(clean.toLowerCase(), primarySlug);
                 }
+                for (const slug of slugs) {
+                    storeParameterRecord(slug, total, active, sourceLabel, { fetchedAt: now, forceOverwrite: true });
+                }
+                count++;
             }
-            for (const row of doc.querySelectorAll('tr')) {
-                const cells = row.querySelectorAll(':scope > th, :scope > td');
-                if (cells.length === 2) collect(cells[0].textContent, cells[1].textContent);
-            }
-            for (const label of doc.querySelectorAll('dt')) {
-                if (label.nextElementSibling?.tagName === 'DD') collect(label.textContent, label.nextElementSibling.textContent);
-            }
-            // Support CSS-grid specifications as well as traditional tables.
-            for (const label of doc.querySelectorAll('div, span, p, label, strong')) {
-                if (label.children.length || !/^(?:total parameters|active parameters|model architecture|architecture):?$/i.test(cleanText(label.textContent))) continue;
-                let node = label;
-                for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
-                    if (cleanText(node.textContent) !== cleanText(label.textContent)) break;
-                    if (node.nextElementSibling) {
-                        collect(label.textContent, node.nextElementSibling.textContent);
-                        break;
+            return count;
+        }
+
+        function extractModelParamsFromRsc(rscText, targetSlug = null) {
+            if (typeof rscText !== 'string' || !rscText.includes('"parameters":')) return null;
+            const stack = [];
+            let inStr = false;
+            let escaped = false;
+            for (let i = 0; i < rscText.length; i++) {
+                const ch = rscText[i];
+                if (inStr) {
+                    if (escaped) escaped = false;
+                    else if (ch === '\\') escaped = true;
+                    else if (ch === '"') inStr = false;
+                    continue;
+                }
+                if (ch === '"') {
+                    inStr = true;
+                } else if (ch === '{') {
+                    stack.push(i);
+                } else if (ch === '}' && stack.length > 0) {
+                    const objStart = stack.pop();
+                    const slice = rscText.slice(objStart, i + 1);
+                    if (!slice.includes('"parameters":')) continue;
+                    if (targetSlug && !slice.includes(`"${targetSlug}"`)) continue;
+                    try {
+                        const obj = JSON.parse(slice);
+                        if (!obj || typeof obj !== 'object') continue;
+                        const matchesSlug = !targetSlug || obj.slug === targetSlug || obj.release?.slug === targetSlug;
+                        if (!matchesSlug) continue;
+                        const total = pickExplicitParameter(obj, 'total');
+                        const active = pickExplicitParameter(obj, 'active');
+                        const isOpen = typeof obj.isOpenWeights === 'boolean' ? obj.isOpenWeights : null;
+                        if (total !== null || active !== null || Object.prototype.hasOwnProperty.call(obj, 'parameters')) {
+                            return { total, active, isOpen, sawRsc: true };
+                        }
+                    } catch {
+                        // ignore partial/nested object parse failure
                     }
                 }
             }
-            const total = found.total.size === 1 ? [...found.total][0] : null;
-            let active = found.active.size === 1 ? [...found.active][0] : null;
-            if (active === null && found.active.size === 0 && dense) active = total;
-            if (total !== null && active > total) active = null;
+            return null;
+        }
+
+        function parseParameterDetails(html, targetSlug = null, isOpenWeightsHint = false) {
+            const found = { total: new Set(), active: new Set() };
+            let dense = false;
+            let sawSpecification = false;
+            const rscResult = extractModelParamsFromRsc(extractNextRscText(html), targetSlug);
+            if (rscResult?.sawRsc) sawSpecification = true;
+
+            if (typeof DOMParser !== 'undefined') {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                function collect(label, value) {
+                    const key = cleanText(label).toLowerCase().replace(/:$/, '');
+                    if (key === 'total parameters' || key === 'active parameters') {
+                        sawSpecification = true;
+                        const number = parseParameterBillions(value);
+                        if (number !== null) found[key.split(' ')[0]].add(number);
+                    } else if (key === 'architecture' || key === 'model architecture') {
+                        if (/^dense(?:\s+(?:model|transformer|architecture))?$/i.test(cleanText(value))) dense = true;
+                    }
+                }
+                for (const row of doc.querySelectorAll('tr')) {
+                    const cells = row.querySelectorAll(':scope > th, :scope > td');
+                    if (cells.length === 2) collect(cells[0].textContent, cells[1].textContent);
+                }
+                for (const label of doc.querySelectorAll('dt')) {
+                    if (label.nextElementSibling?.tagName === 'DD') collect(label.textContent, label.nextElementSibling.textContent);
+                }
+                // Support CSS-grid specifications as well as traditional tables.
+                for (const label of doc.querySelectorAll('div, span, p, label, strong')) {
+                    if (label.children.length || !/^(?:total parameters|active parameters|model architecture|architecture):?$/i.test(cleanText(label.textContent))) continue;
+                    let node = label;
+                    for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
+                        if (cleanText(node.textContent) !== cleanText(label.textContent)) break;
+                        if (node.nextElementSibling) {
+                            collect(label.textContent, node.nextElementSibling.textContent);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            const htmlTotal = found.total.size === 1 ? [...found.total][0] : null;
+            const htmlActive = found.active.size === 1 ? [...found.active][0] : null;
+            const total = rscResult?.total ?? htmlTotal;
+            let active = rscResult?.active ?? htmlActive;
+            const isOpen = rscResult?.isOpen === true || (rscResult?.isOpen !== false && isOpenWeightsHint);
+            if (active === null && found.active.size === 0 && total !== null && (dense || isOpen)) {
+                active = total;
+            }
+            if (total !== null && active !== null && active > total) active = null;
             return { total, active, sawSpecification };
         }
 
         function serializeModelParameters(allowedModels = null) {
             const allowedSlugs = new Set();
-            if (allowedModels) for (const key of rowDataCache.keys()) {
-                const sep = key.lastIndexOf('|||');
-                const model = key.slice(0, sep);
-                if (!allowedModels.has(model)) continue;
-                const slug = getParameterSlug(model, key.slice(sep + 3));
-                if (slug) allowedSlugs.add(slug);
+            if (allowedModels) {
+                for (const key of rowDataCache.keys()) {
+                    const sep = key.lastIndexOf('|||');
+                    const model = key.slice(0, sep);
+                    if (!allowedModels.has(model)) continue;
+                    const slug = getParameterSlug(model, key.slice(sep + 3));
+                    if (slug) allowedSlugs.add(slug);
+                }
+                for (const model of allowedModels) {
+                    const slug = getParameterSlug(model, '__default__');
+                    if (slug) allowedSlugs.add(slug);
+                }
             }
             const out = Object.create(null);
             for (const [slug, value] of parameterStore) {
@@ -1477,34 +1674,164 @@
             return out;
         }
 
-        function parameterNeedsRefresh(slug) {
-            if ((parameterRetryAt.get(slug) || 0) > Date.now()) return false;
-            const value = parameterStore.get(slug);
-            if (!value) return true;
-            const ttl = value.total !== null && value.active !== null ? 7 * 86400000 : 86400000;
-            return Date.now() - value.fetchedAt >= ttl || (value.source === 'AA leaderboard metadata' && (value.total === null || value.active === null));
+        function serializeModelSlugs(allowedModels = null) {
+            const out = Object.create(null);
+            for (const [k, slug] of modelSlugMap) {
+                const sep = k.lastIndexOf('|||');
+                const model = sep >= 0 ? k.slice(0, sep) : k;
+                if (!allowedModels || allowedModels.has(model)) out[k] = slug;
+            }
+            for (const model of allowedModels || discoveredModels) {
+                if (!out[model]) {
+                    const slug = openSourceSlugByName.get(cleanText(model).toLowerCase());
+                    if (slug) out[model] = slug;
+                }
+            }
+            return out;
         }
 
-        function ensureParameterData() {
+        function parameterNeedsRefresh(slug, isOpen = false) {
+            if ((parameterRetryAt.get(slug) || 0) > Date.now()) return false;
+            const value = parameterStore.get(slug);
+            if (!value) return isOpen;
+            const ttl = value.total !== null && value.active !== null ? 7 * 86400000 : 86400000;
+            if (Date.now() - value.fetchedAt >= ttl) return true;
+            if (value.source === 'AA leaderboard metadata') {
+                return isOpen ? (value.total === null || value.active === null) : (value.total !== null && value.active === null);
+            }
+            return false;
+        }
+
+        function handleParameterRateLimit(response) {
+            if (response.status !== 429 && response.status !== 503 && response.status !== 403) return false;
+            const retry = response.headers?.get?.('Retry-After');
+            const seconds = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : retry ? Date.parse(retry) - Date.now() : 0;
+            parameterPausedUntil = Date.now() + Math.max(60000, Number.isFinite(seconds) ? seconds : 0);
+            return true;
+        }
+
+        function resolveSameOriginPath(rawPath) {
+            if (typeof rawPath !== 'string') return null;
+            const trimmed = rawPath.trim();
+            if (!trimmed || trimmed.startsWith('//')) return null;
+            const base = typeof location !== 'undefined' && location.origin && location.origin !== 'null' ? location.origin : 'https://artificialanalysis.ai';
+            const abs = absolutizeUrl(trimmed, base, 'href');
+            if (!abs) return null;
+            try {
+                const u = new URL(abs);
+                const b = new URL(base);
+                if (u.origin !== b.origin) return null;
+                return u.pathname + u.search;
+            } catch {
+                return trimmed.startsWith('/') ? trimmed : null;
+            }
+        }
+
+        async function decodeOpenSourceManifest(manifest, signal) {
+            if (!manifest || typeof manifest.path !== 'string') return null;
+            const pathUrl = resolveSameOriginPath(manifest.path);
+            if (!pathUrl) return null;
+            const res = await fetch(pathUrl, { credentials: 'same-origin', signal });
+            if (handleParameterRateLimit(res) || !res.ok) return null;
+            if (typeof manifest.key === 'string' && /^[0-9a-f]+$/i.test(manifest.key) && manifest.key.length % 2 === 0) {
+                const subtle = typeof crypto !== 'undefined' ? crypto.subtle : null;
+                if (!subtle || typeof DecompressionStream === 'undefined') return null;
+                const buf = await res.arrayBuffer();
+                const keyBytes = new Uint8Array(manifest.key.length / 2);
+                for (let i = 0; i < manifest.key.length; i += 2) keyBytes[i / 2] = parseInt(manifest.key.slice(i, i + 2), 16);
+                const iv = new Uint8Array(await subtle.digest('SHA-256', keyBytes.buffer)).slice(0, 12);
+                const key = await subtle.importKey('raw', keyBytes.buffer, { name: 'AES-GCM' }, false, ['decrypt']);
+                const decrypted = await subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, buf);
+                const ds = new DecompressionStream('gzip');
+                const writer = ds.writable.getWriter();
+                writer.write(new Uint8Array(decrypted));
+                writer.close();
+                return JSON.parse(await new Response(ds.readable).text());
+            }
+            return res.json();
+        }
+
+        function ensureOpenSourceParameterData(forceRefresh = false) {
+            if (IS_EXPORTED_SNAPSHOT || Date.now() < parameterPausedUntil) return Promise.resolve(0);
+            const fresh = openSourceParamsLoaded && (Date.now() - openSourceParamsFetchedAt < 6 * 3600000);
+            if (!forceRefresh && (fresh || Date.now() < openSourceParamsRetryAt)) return Promise.resolve(0);
+            if (openSourceParamsPromise) return openSourceParamsPromise;
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 15000);
+            openSourceParamsPromise = (async () => {
+                try {
+                    const response = await fetch('/models/open-source', { credentials: 'same-origin', signal: controller.signal });
+                    if (handleParameterRateLimit(response)) return 0;
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    const rscText = extractNextRscText(await response.text());
+                    let ingested = 0;
+                    for (const arr of extractJsonArraysByKey(rscText, 'initialModels')) {
+                        ingested += ingestOpenSourceModels(arr, 'AA open-source specifications');
+                    }
+                    const manifests = extractJsonObjectsByKey(rscText, 'manifest').filter((m) => typeof m.path === 'string');
+                    for (const manifest of manifests) {
+                        try {
+                            const data = await decodeOpenSourceManifest(manifest, controller.signal);
+                            if (data && Array.isArray(data.models)) {
+                                ingested += ingestOpenSourceModels(data.models, 'AA open-source specifications');
+                            }
+                        } catch (err) {
+                            console.warn('[AA Helper] Open-source manifest decode failed:', err);
+                        }
+                    }
+                    if (ingested > 0) {
+                        openSourceParamsLoaded = true;
+                        openSourceParamsFetchedAt = Date.now();
+                        safeSetStorage(parameterCacheKey, JSON.stringify(serializeModelParameters()));
+                    } else {
+                        openSourceParamsRetryAt = Date.now() + 15 * 60000;
+                    }
+                    return ingested;
+                } catch (err) {
+                    openSourceParamsRetryAt = Date.now() + 15 * 60000;
+                    console.warn('[AA Helper] Open-source parameter fetch failed:', err);
+                    return 0;
+                } finally {
+                    clearTimeout(timeout);
+                    openSourceParamsPromise = null;
+                }
+            })();
+            return openSourceParamsPromise;
+        }
+
+        function ensureParameterData(forceRefresh = false) {
             if (IS_EXPORTED_SNAPSHOT || Date.now() < parameterPausedUntil) return null;
             if (parameterPromise) return parameterPromise;
-            const slugs = new Set();
-            for (const key of rowDataCache.keys()) {
-                const sep = key.lastIndexOf('|||');
-                const model = key.slice(0, sep);
-                const variant = key.slice(sep + 3);
-                if (getModelLicenseStatus(model, variant) !== 'open') continue;
-                const slug = getParameterSlug(model, variant);
-                if (slug && parameterNeedsRefresh(slug)) slugs.add(slug);
-            }
-            if (!slugs.size) return null;
-            const queue = [...slugs];
-            let cursor = 0, completed = 0;
-            let lastStarted = 0;
-            // A single worker and at least 500ms between requests; stop on rate limiting.
+            const needsOpenSource = forceRefresh || !openSourceParamsLoaded || (Date.now() - openSourceParamsFetchedAt >= 6 * 3600000);
+            const collectPendingSlugs = () => {
+                const pending = new Map();
+                for (const key of rowDataCache.keys()) {
+                    const sep = key.lastIndexOf('|||');
+                    const model = key.slice(0, sep);
+                    const variant = key.slice(sep + 3);
+                    const isOpen = getModelLicenseStatus(model, variant) === 'open';
+                    const slug = getParameterSlug(model, variant);
+                    if (slug && parameterNeedsRefresh(slug, isOpen)) {
+                        pending.set(slug, Boolean(pending.get(slug) || isOpen));
+                    }
+                }
+                return pending;
+            };
+            const initialPending = collectPendingSlugs();
+            if (!needsOpenSource && !initialPending.size) return null;
+
             parameterPromise = Promise.resolve().then(async () => {
+                if (needsOpenSource) {
+                    const count = await ensureOpenSourceParameterData(forceRefresh);
+                    if (count > 0 && !isBusy) fullSync();
+                }
+                const queue = Array.from(collectPendingSlugs().entries());
+                if (!queue.length) return;
+                let cursor = 0, completed = 0;
+                let lastStarted = 0;
+                // A single worker and at least 500ms between requests; stop on rate limiting.
                 while (cursor < queue.length && Date.now() >= parameterPausedUntil) {
-                    const slug = queue[cursor++];
+                    const [slug, isOpen] = queue[cursor++];
                     const delay = Math.max(0, 500 - (Date.now() - lastStarted));
                     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
                     lastStarted = Date.now();
@@ -1512,20 +1839,11 @@
                     const timeout = setTimeout(() => controller.abort(), 12000);
                     try {
                         const response = await fetch('/models/' + encodeURIComponent(slug), { credentials: 'same-origin', signal: controller.signal });
-                        if (response.status === 429 || response.status === 503 || response.status === 403) {
-                            const retry = response.headers.get('Retry-After');
-                            const seconds = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : retry ? Date.parse(retry) - Date.now() : 0;
-                            parameterPausedUntil = Date.now() + Math.max(60000, Number.isFinite(seconds) ? seconds : 0);
-                            break;
-                        }
+                        if (handleParameterRateLimit(response)) break;
                         if (!response.ok) throw new Error('HTTP ' + response.status);
-                        const result = parseParameterDetails(await response.text());
+                        const result = parseParameterDetails(await response.text(), slug, isOpen);
                         if (!result.sawSpecification) throw new Error('AA model specifications not found');
-                        const previous = parameterStore.get(slug);
-                        const total = result.total ?? previous?.total ?? null;
-                        let active = result.active ?? previous?.active ?? null;
-                        if (total !== null && active > total) active = null;
-                        parameterStore.set(slug, { total, active, fetchedAt: Date.now(), source: 'AA model specifications' });
+                        storeParameterRecord(slug, result.total, result.active, 'AA model specifications');
                         completed++;
                         if (completed % 10 === 0) {
                             safeSetStorage(parameterCacheKey, JSON.stringify(serializeModelParameters()));
@@ -1555,52 +1873,12 @@
                 [analysisPrefs.qualityField, analysisPrefs.costField].some(requiresParameterData);
         }
 
-        function requestParameterData() {
+        function requestParameterData(openSourceOnly = false) {
             if (parameterPromise) return;
-            const pending = ensureParameterData();
-            if (pending) pending.then(() => fullSync()).catch((err) => console.warn('[AA Helper] Parameter data:', err));
-        }
-
-        function extractJsonArraysByKey(text, keyName) {
-            const needle = `"${keyName}":[`;
-            const arrays = [];
-            let pos = 0;
-            while (pos < text.length) {
-                const idx = text.indexOf(needle, pos);
-                if (idx === -1) break;
-                const arrStart = idx + needle.length - 1;
-                let inStr = false;
-                let escaped = false;
-                let depth = 0;
-                let end = -1;
-                for (let i = arrStart; i < text.length; i++) {
-                    const ch = text[i];
-                    if (inStr) {
-                        if (escaped) escaped = false;
-                        else if (ch === '\\') escaped = true;
-                        else if (ch === '"') inStr = false;
-                    } else if (ch === '"') {
-                        inStr = true;
-                    } else if (ch === '[') {
-                        depth++;
-                    } else if (ch === ']') {
-                        depth--;
-                        if (depth === 0) {
-                            end = i + 1;
-                            break;
-                        }
-                    }
-                }
-                if (end === -1) break;
-                try {
-                    const parsed = JSON.parse(text.slice(arrStart, end));
-                    if (Array.isArray(parsed)) arrays.push(parsed);
-                } catch {
-                    // ignore unparseable array
-                }
-                pos = end;
-            }
-            return arrays;
+            const pending = openSourceOnly
+                ? (!openSourceParamsLoaded && Date.now() >= openSourceParamsRetryAt && Date.now() >= parameterPausedUntil ? ensureOpenSourceParameterData(false) : null)
+                : ensureParameterData();
+            if (pending) pending.then((res) => { if (!openSourceOnly || res > 0) fullSync(); }).catch((err) => console.warn('[AA Helper] Parameter data:', err));
         }
 
         function addAgentScoreEntry(store, key, agent, score) {
@@ -3149,18 +3427,46 @@
             return false;
         }
 
-        function matchesNumericRules(modelName, variantName, rules = filterState.numericRules) {
-            return rules.every((rule) => {
-                if (!rule.enabled) return true;
-                const field = getFieldMeta(rule.fieldId);
-                const value = field ? resolveFieldCell(field, modelName, variantName).num : null;
-                if (!Number.isFinite(value)) return rule.includeMissing;
-                return (rule.min === null || value >= rule.min) && (rule.max === null || value <= rule.max);
-            });
+        function matchesNumericRule(modelName, variantName, rule) {
+            if (!rule || !rule.enabled) return true;
+            const field = getFieldMeta(rule.fieldId);
+            const value = field ? resolveFieldCell(field, modelName, variantName).num : null;
+            if (!Number.isFinite(value)) return rule.includeMissing;
+            return (rule.min === null || value >= rule.min) && (rule.max === null || value <= rule.max);
+        }
+
+        function matchesNumericRules(modelName, variantName, rules = filterState.numericRules, combinator = 'and') {
+            const active = rules.filter((rule) => rule && rule.enabled);
+            if (active.length === 0) return true;
+            return combinator === 'or'
+                ? active.some((rule) => matchesNumericRule(modelName, variantName, rule))
+                : active.every((rule) => matchesNumericRule(modelName, variantName, rule));
+        }
+
+        function getSplitNumericRules() {
+            const paramRules = [];
+            const otherNumericRules = [];
+            for (const rule of filterState.numericRules) {
+                if (!rule || !rule.enabled) continue;
+                if (PARAMETER_FIELDS.has(rule.fieldId)) paramRules.push(rule);
+                else otherNumericRules.push(rule);
+            }
+            return { paramRules, otherNumericRules };
+        }
+
+        function matchesHardNumericConstraints(modelName, variantName) {
+            const { paramRules, otherNumericRules } = getSplitNumericRules();
+            if (paramRules.length > 0 && filterState.parameterLink === 'and' && !matchesNumericRules(modelName, variantName, paramRules, filterState.parameterCombinator)) {
+                return false;
+            }
+            if (otherNumericRules.length > 0 && filterState.numericLink === 'and' && !matchesNumericRules(modelName, variantName, otherNumericRules, filterState.numericCombinator)) {
+                return false;
+            }
+            return true;
         }
 
         function evaluateRowFilter(creator, variantCats, modelName, knownLowerSet, variantName = '') {
-            if (!matchesNumericRules(modelName, variantName)) return false;
+            if (!matchesHardNumericConstraints(modelName, variantName)) return false;
             if (matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet)) return true;
 
             const creatorActive = filterState.creators.mode === 'custom';
@@ -3171,18 +3477,39 @@
 
             const facetActive = creatorActive || variantActive;
             const creatorPass = !creatorActive || filterState.creators.selected.includes(creator);
-            const variantPass = !variantActive || variantCats.some((c) => filterState.variants.selected.includes(c));
-            let pass = creatorPass && variantPass;
+            const variantPass = !variantActive || (
+                filterState.variants.matchMode === 'and'
+                    ? filterState.variants.selected.length > 0 && filterState.variants.selected.every((v) => variantCats.includes(v))
+                    : variantCats.some((c) => filterState.variants.selected.includes(c))
+            );
+            let pass = (creatorActive && variantActive && (filterState.creators.combinator === 'or' || filterState.variants.combinator === 'or'))
+                ? (creatorPass || variantPass)
+                : (creatorPass && variantPass);
+            let hasOtherPositive = facetActive;
+
             if (manualIncludeActive) {
-                pass = !facetActive ? manualHit : filterState.manual.combinator === 'and' ? pass && manualHit : pass || manualHit;
+                pass = !hasOtherPositive ? manualHit : filterState.manual.combinator === 'and' ? pass && manualHit : pass || manualHit;
+                hasOtherPositive = true;
             }
 
             // License links to the positive filters as a group, not to the exclusion list.
             const license = filterState.license;
             if (license.mode !== 'all') {
                 const licensePass = getModelLicenseStatus(modelName, variantName) === license.mode;
-                const otherActive = facetActive || manualIncludeActive;
-                pass = !otherActive ? licensePass : license.combinator === 'or' ? pass || licensePass : pass && licensePass;
+                pass = !hasOtherPositive ? licensePass : license.combinator === 'or' ? pass || licensePass : pass && licensePass;
+                hasOtherPositive = true;
+            }
+
+            const { paramRules, otherNumericRules } = getSplitNumericRules();
+            if (paramRules.length > 0 && filterState.parameterLink === 'or') {
+                const paramPass = matchesNumericRules(modelName, variantName, paramRules, filterState.parameterCombinator);
+                pass = !hasOtherPositive ? paramPass : pass || paramPass;
+                hasOtherPositive = true;
+            }
+            if (otherNumericRules.length > 0 && filterState.numericLink === 'or') {
+                const numericPass = matchesNumericRules(modelName, variantName, otherNumericRules, filterState.numericCombinator);
+                pass = !hasOtherPositive ? numericPass : pass || numericPass;
+                hasOtherPositive = true;
             }
 
             return pass && (!manualExcludeActive || !manualHit);
@@ -3194,7 +3521,9 @@
             if (filterState.license.mode !== 'all') count++;
             if (filterState.manual.items.some((it) => it.enabled)) count++;
             if (filterState.specialCases.some((it) => it.enabled)) count++;
-            if (filterState.numericRules.some((it) => it.enabled)) count++;
+            const { paramRules, otherNumericRules } = getSplitNumericRules();
+            if (paramRules.length > 0) count++;
+            if (otherNumericRules.length > 0) count++;
             return count;
         }
 
@@ -3495,7 +3824,7 @@
                             let matchVariant = null;
                             if (snap && (IS_EXPORTED_SNAPSHOT || snap.colSig === colSig)) {
                                 matchVariant =
-                                    snap.variants.find((v) => matchesNumericRules(modelName, v.variantName) && matchesSpecialCase(modelName, v.cats, v.variantName, knownLowerSet)) ||
+                                    snap.variants.find((v) => matchesHardNumericConstraints(modelName, v.variantName) && matchesSpecialCase(modelName, v.cats, v.variantName, knownLowerSet)) ||
                                     snap.variants.find((v) => evaluateRowFilter(creator, v.cats, modelName, knownLowerSet, v.variantName));
                             }
                             if (matchVariant) {
@@ -4517,6 +4846,7 @@
                     initialCodingAgentIndexScores: serializeAgentScoreStore(codingAgentIndexStore, allowedModels),
                     initialSweAtlasScores: serializeAgentScoreStore(sweAtlasScoreStore, allowedModels),
                     initialModelParameters: serializeModelParameters(allowedModels),
+                    initialModelSlugs: serializeModelSlugs(allowedModels),
                     initialFilterState: includeConfig ? normalizeFilterState(filterState) : createDefaultFilterState(),
                     initialPresets: includeConfig ? loadPresets() : {},
                     initialActivePreset: includeConfig ? activePresetName : '',
@@ -5017,6 +5347,12 @@ ${'<'}/script>
             return rule ? [...others, rule] : null;
         }
 
+        function renderCombinatorButton(id, label, value, title) {
+            const val = value === 'or' ? 'OR' : 'AND';
+            const bg = val === 'OR' ? '#0f766e' : '#1d4ed8';
+            return `<button type="button" id="${escapeHtml(id)}" style="${MINI_BTN};background:${bg};" title="${escapeHtml(title)}">${escapeHtml(label)}: ${val}</button>`;
+        }
+
         function renderParameterFilterSection() {
             const rows = [...PARAMETER_FIELDS].map((fieldId) => {
                 const label = getFieldMeta(fieldId).label;
@@ -5033,13 +5369,27 @@ ${'<'}/script>
                 </div>`;
             }).join('');
             return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                <div style="font-weight:700;margin-bottom:6px;">Model Parameter Filters (AND)</div>
-                <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">Units: billions (B); 1T = 1000 B. Inclusive bounds. Leave either bound empty for no limit. Missing values are excluded unless Include N/A is checked. Apply replaces existing rules for that parameter only.${parameterPromise ? ' Loading AA parameter data; results update progressively.' : ''}</div>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                    <span style="font-weight:700;">Model Parameter Filters</span>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                        ${renderCombinatorButton('aa-fp-param-comb', 'Param Rules', filterState.parameterCombinator, 'AND = wajib cocok Total & Active Parameters; OR = cukup salah satu Total atau Active Parameters')}
+                        ${renderCombinatorButton('aa-fp-param-link', 'Param Link', filterState.parameterLink, 'AND = wajib lolos filter parameter; OR = gabungkan (OR) dengan filter lain')}
+                    </div>
+                </div>
+                <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">Units: billions (B); 1T = 1000 B. Sourced from /models/open-source &amp; AA specs. Inclusive bounds. Leave either bound empty for no limit. Missing values are excluded unless Include N/A is checked.${parameterPromise ? ' Loading AA parameter data; results update progressively.' : ''}</div>
                 <div style="display:flex;flex-direction:column;gap:10px;">${rows}</div>
             </div>`;
         }
 
         function bindParameterFilterControls(panel, refresh) {
+            panel.querySelector('#aa-fp-param-comb')?.addEventListener('click', () => {
+                filterState.parameterCombinator = filterState.parameterCombinator === 'or' ? 'and' : 'or';
+                refresh();
+            });
+            panel.querySelector('#aa-fp-param-link')?.addEventListener('click', () => {
+                filterState.parameterLink = filterState.parameterLink === 'or' ? 'and' : 'or';
+                refresh();
+            });
             for (const row of panel.querySelectorAll('[data-aa-param-field]')) {
                 const fieldId = row.getAttribute('data-aa-param-field');
                 const minInput = row.querySelector('.aa-param-min');
@@ -5074,8 +5424,14 @@ ${'<'}/script>
                 return '<label style="display:flex;gap:6px;align-items:center;"><input class="aa-num-enabled" data-index="' + i + '" type="checkbox" ' + (rule.enabled ? 'checked' : '') + '><span style="flex:1;">' + escapeHtml(label) + '</span><button type="button" class="aa-num-delete" data-index="' + i + '" style="' + MINI_BTN + '">×</button></label>';
             }).join('');
             return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                <div style="font-weight:700;margin-bottom:6px;">Numeric ranges (AND)</div>
-                <div style="font-size:11px;color:#9ca3af;margin-bottom:6px;">Canonical units: percentages use 0–100, currency USD, time minutes or seconds as labeled. Special cases do not bypass numeric ranges.</div>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                    <span style="font-weight:700;">Numeric ranges</span>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                        ${renderCombinatorButton('aa-fp-num-comb', 'Numeric Rules', filterState.numericCombinator, 'AND = wajib lolos semua aturan numeric; OR = cukup salah satu aturan numeric')}
+                        ${renderCombinatorButton('aa-fp-num-link', 'Numeric Link', filterState.numericLink, 'AND = wajib lolos numeric ranges; OR = gabungkan (OR) dengan filter lain')}
+                    </div>
+                </div>
+                <div style="font-size:11px;color:#9ca3af;margin-bottom:6px;">Canonical units: percentages use 0–100, currency USD, time minutes or seconds as labeled. When Numeric Link is AND, Special Cases do not bypass numeric ranges.</div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
                     <select id="aa-num-field" style="${INPUT_CSS};flex:1;min-width:145px;">${options}</select>
                     <input id="aa-num-min" type="number" step="any" placeholder="Min" style="${INPUT_CSS};width:84px;">
@@ -5089,6 +5445,14 @@ ${'<'}/script>
         }
 
         function bindNumericFilterControls(panel, refresh) {
+            panel.querySelector('#aa-fp-num-comb')?.addEventListener('click', () => {
+                filterState.numericCombinator = filterState.numericCombinator === 'or' ? 'and' : 'or';
+                refresh();
+            });
+            panel.querySelector('#aa-fp-num-link')?.addEventListener('click', () => {
+                filterState.numericLink = filterState.numericLink === 'or' ? 'and' : 'or';
+                refresh();
+            });
             panel.querySelector('#aa-num-add').addEventListener('click', () => {
                 const fieldId = panel.querySelector('#aa-num-field').value;
                 const minInput = panel.querySelector('#aa-num-min');
@@ -5111,12 +5475,12 @@ ${'<'}/script>
             return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
                 <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
                     <strong>License</strong>
-                    <button type="button" id="aa-fp-license-link" style="${MINI_BTN};background:#1d4ed8;" title="AND = restrict positive filters to this license. OR = also include models with this license.">License Link: ${license.combinator.toUpperCase()}</button>
+                    ${renderCombinatorButton('aa-fp-license-link', 'License Link', license.combinator, 'AND = restrict positive filters to this license. OR = also include models with this license.')}
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px 14px;">
                     ${options.map(([id,label]) => '<label style="display:flex;align-items:center;gap:4px;"><input type="radio" name="aa-fp-license" value="' + id + '"' + (license.mode === id ? ' checked' : '') + '> ' + label + '</label>').join('')}
                 </div>
-                <div style="font-size:11px;color:#9ca3af;margin-top:6px;">Uses the leaderboard License column (open weights, not necessarily open-source). AND/OR links to Creator + Variant + Manual Include. Numeric ranges and Manual Exclude still apply; Special Cases remain always-show overrides.</div>
+                <div style="font-size:11px;color:#9ca3af;margin-top:6px;">Uses the leaderboard License column (open weights, not necessarily open-source). AND/OR links to Creator + Variant + Manual Include. Hard AND numeric ranges and Manual Exclude still apply; Special Cases remain always-show overrides.</div>
             </div>`;
         }
 
@@ -5256,7 +5620,8 @@ ${'<'}/script>
                     <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
                         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
                             <span style="font-weight:700;">1. Creator (${selectedCreatorsCount}/${allCreators.length})</span>
-                            <div style="display:flex;align-items:center;gap:6px;">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                                ${renderCombinatorButton('aa-fp-creator-link', 'Creator Link', filterState.creators.combinator, 'AND = wajib cocok Creator & Variant; OR = cocok Creator ATAU Variant (saat keduanya aktif)')}
                                 <input id="aa-fp-creator-search" type="text" placeholder="Search creator..." value="${escapeHtml(
                                     creatorSearchTerm
                                 )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
@@ -5281,7 +5646,9 @@ ${'<'}/script>
                     <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
                         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
                             <span style="font-weight:700;">2. Variant / Effort (${selectedVariantsCount}/${allVariants.length})</span>
-                            <div style="display:flex;align-items:center;gap:6px;">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                                ${renderCombinatorButton('aa-fp-variant-match', 'Variant Match', filterState.variants.matchMode, 'OR = cocok salah satu tag variant (misal Reasoning ATAU High); AND = wajib cocok semua tag yang dipilih (misal Reasoning DAN High)')}
+                                ${renderCombinatorButton('aa-fp-variant-link', 'Variant Link', filterState.variants.combinator, 'AND = wajib cocok Creator & Variant; OR = cocok Creator ATAU Variant (saat keduanya aktif)')}
                                 <button type="button" id="aa-fp-variant-all" style="${MINI_BTN}">Select All</button>
                                 <button type="button" id="aa-fp-variant-none" style="${MINI_BTN}">Unselect All</button>
                             </div>
@@ -5307,7 +5674,7 @@ ${'<'}/script>
                                 <button type="button" id="aa-fp-manual-mode" style="${MINI_BTN};background:${
                                     filterState.manual.includeMode === 'include' ? '#065f46' : '#9a3412'
                                 };">${filterState.manual.includeMode === 'include' ? 'Mode: Include' : 'Mode: Exclude'}</button>
-                                <button type="button" id="aa-fp-manual-comb" style="${MINI_BTN};background:#1d4ed8;" title="Cara gabung Manual Name (Include) dengan filter Creator & Variant: OR = tambah ke hasil Creator+Variant; AND = wajib cocok semua">Manual Link: ${filterState.manual.combinator.toUpperCase()}</button>
+                                ${renderCombinatorButton('aa-fp-manual-comb', 'Manual Link', filterState.manual.combinator, 'Cara gabung Manual Name (Include) dengan filter Creator & Variant: OR = tambah ke hasil Creator+Variant; AND = wajib cocok semua')}
                                 <button type="button" id="aa-fp-manual-all" style="${MINI_BTN}">Select All Results</button>
                                 <button type="button" id="aa-fp-manual-none" style="${MINI_BTN}">Unselect All Results</button>
                                 <button type="button" id="aa-fp-manual-clear" style="${MINI_BTN};background:#7f1d1d;">Clear All</button>
@@ -5334,7 +5701,7 @@ ${'<'}/script>
                     <!-- 4. Special Cases -->
                     <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px;">
                         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-                            <span style="font-weight:700;color:#fcd34d;">4. Special Cases — Always Show (${specialEnabledCount}/${filterState.specialCases.length})</span>
+                            <span style="font-weight:700;color:#fcd34d;">4. Special Cases — Always Show (OR Override) (${specialEnabledCount}/${filterState.specialCases.length})</span>
                             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                                 <button type="button" id="aa-fp-special-all" style="${MINI_BTN}">Select All</button>
                                 <button type="button" id="aa-fp-special-none" style="${MINI_BTN}">Unselect All</button>
@@ -5464,12 +5831,16 @@ ${'<'}/script>
                 }
             });
 
+            panel.querySelector('#aa-fp-creator-link').addEventListener('click', () => {
+                filterState.creators.combinator = filterState.creators.combinator === 'or' ? 'and' : 'or';
+                refreshFilters();
+            });
             panel.querySelector('#aa-fp-creator-all').addEventListener('click', () => {
-                filterState.creators = { mode: 'all', selected: [] };
+                filterState.creators = { ...filterState.creators, mode: 'all', selected: [] };
                 refreshFilters();
             });
             panel.querySelector('#aa-fp-creator-none').addEventListener('click', () => {
-                filterState.creators = { mode: 'custom', selected: [] };
+                filterState.creators = { ...filterState.creators, mode: 'custom', selected: [] };
                 refreshFilters();
             });
             panel.querySelectorAll('.aa-fp-creator-cb').forEach((cb) => {
@@ -5480,20 +5851,28 @@ ${'<'}/script>
                     else currentSet.delete(cb.value);
                     const allList = getSortedCreators();
                     if (allList.length > 0 && allList.every((c) => currentSet.has(c))) {
-                        filterState.creators = { mode: 'all', selected: [] };
+                        filterState.creators = { ...filterState.creators, mode: 'all', selected: [] };
                     } else {
-                        filterState.creators = { mode: 'custom', selected: Array.from(currentSet) };
+                        filterState.creators = { ...filterState.creators, mode: 'custom', selected: Array.from(currentSet) };
                     }
                     refreshFilters();
                 });
             });
 
+            panel.querySelector('#aa-fp-variant-match').addEventListener('click', () => {
+                filterState.variants.matchMode = filterState.variants.matchMode === 'and' ? 'or' : 'and';
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-variant-link').addEventListener('click', () => {
+                filterState.variants.combinator = filterState.variants.combinator === 'or' ? 'and' : 'or';
+                refreshFilters();
+            });
             panel.querySelector('#aa-fp-variant-all').addEventListener('click', () => {
-                filterState.variants = { mode: 'all', selected: [] };
+                filterState.variants = { ...filterState.variants, mode: 'all', selected: [] };
                 refreshFilters();
             });
             panel.querySelector('#aa-fp-variant-none').addEventListener('click', () => {
-                filterState.variants = { mode: 'custom', selected: [] };
+                filterState.variants = { ...filterState.variants, mode: 'custom', selected: [] };
                 refreshFilters();
             });
             panel.querySelectorAll('.aa-fp-variant-cb').forEach((cb) => {
@@ -5504,9 +5883,9 @@ ${'<'}/script>
                     else currentSet.delete(cb.value);
                     const allList = getSortedVariants();
                     if (allList.length > 0 && allList.every((v) => currentSet.has(v))) {
-                        filterState.variants = { mode: 'all', selected: [] };
+                        filterState.variants = { ...filterState.variants, mode: 'all', selected: [] };
                     } else {
-                        filterState.variants = { mode: 'custom', selected: Array.from(currentSet) };
+                        filterState.variants = { ...filterState.variants, mode: 'custom', selected: Array.from(currentSet) };
                     }
                     refreshFilters();
                 });
@@ -6474,6 +6853,7 @@ ${'<'}/script>
                 if (activePanel === 'filters') {
                     const table = getTable();
                     if (table) scanTableFilterMetadata(table);
+                    requestParameterData(!parameterDataNeeded());
                 }
                 renderActivePanel();
                 updateFloatingUI();
@@ -6503,7 +6883,10 @@ ${'<'}/script>
             const analysisBtn = mkBtn('aa-helper-analysis-btn', 'Model Analysis: Pareto, comparison, formula, metrics and baseline (Alt+Shift+A)', () => {
                 if (isBusy) return;
                 activePanel = activePanel === 'analysis' ? null : 'analysis';
-                if (activePanel === 'analysis') requestCodingAgentsData();
+                if (activePanel === 'analysis') {
+                    requestCodingAgentsData();
+                    if (parameterDataNeeded()) requestParameterData();
+                }
                 renderActivePanel(); updateFloatingUI();
             });
             analysisBtn.textContent = 'Analysis';
@@ -6852,7 +7235,7 @@ ${'<'}/script>
                     if (['a','f','e'].includes(key)) {
                         e.preventDefault();
                         if (key === 'e') toggleExpandAll();
-                        else { activePanel = activePanel === (key === 'a' ? 'analysis' : 'filters') ? null : (key === 'a' ? 'analysis' : 'filters'); if (activePanel === 'analysis') requestCodingAgentsData(); renderActivePanel(); updateFloatingUI(); }
+                        else { activePanel = activePanel === (key === 'a' ? 'analysis' : 'filters') ? null : (key === 'a' ? 'analysis' : 'filters'); if (activePanel === 'analysis') { requestCodingAgentsData(); if (parameterDataNeeded()) requestParameterData(); } else if (activePanel === 'filters') { requestParameterData(!parameterDataNeeded()); } renderActivePanel(); updateFloatingUI(); }
                     }
                 }
                 if (e.key === 'Escape' && activePanel && !isBusy) {
