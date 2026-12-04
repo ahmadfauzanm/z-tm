@@ -566,6 +566,9 @@
         let codingAgentsLoaded = false;
         let codingAgentsPromise = null;
         let codingAgentsLastFailAt = 0;
+        let codingAgentsLastSuccessAt = 0;
+        let codingAgentsStatus = IS_EXPORTED_SNAPSHOT ? 'snapshot' : 'idle';
+        let codingAgentsError = '';
 
         if (IS_EXPORTED_SNAPSHOT) {
             hydrateAgentScoreStore(codingAgentIndexStore, cfg.initialCodingAgentIndexScores);
@@ -870,7 +873,13 @@
 
         function waitFrames(count = 1) {
             return new Promise((resolve) => {
-                const step = (n) => (n <= 0 ? resolve() : requestAnimationFrame(() => step(n - 1)));
+                const step = (n) => {
+                    if (n <= 0) return resolve();
+                    let completed = false;
+                    const next = () => { if (!completed) { completed = true; clearTimeout(timer); step(n - 1); } };
+                    const timer = setTimeout(next, 100);
+                    requestAnimationFrame(next);
+                };
                 step(count);
             });
         }
@@ -1227,6 +1236,8 @@
             if (codingAgentsPromise) return codingAgentsPromise;
             if (!forceRetry && codingAgentsLastFailAt > 0 && Date.now() - codingAgentsLastFailAt < 15000) return;
 
+            codingAgentsStatus = 'loading';
+            codingAgentsError = '';
             codingAgentsPromise = (async () => {
                 const controller = new AbortController();
                 const timeout = setTimeout(() => controller.abort(), 15000);
@@ -1286,8 +1297,12 @@
                     }
                     codingAgentsLoaded = !!(nextIndex.exact.size && nextSwe.exact.size);
                     codingAgentsLastFailAt = codingAgentsLoaded ? 0 : Date.now();
+                    codingAgentsLastSuccessAt = Date.now();
+                    codingAgentsStatus = codingAgentsLoaded ? 'ready' : 'partial';
                 } catch (err) {
                     codingAgentsLoaded = false;
+                    codingAgentsStatus = codingAgentsLastSuccessAt ? 'stale' : 'error';
+                    codingAgentsError = String(err?.message || err);
                     codingAgentsLastFailAt = Date.now();
                     console.warn('[AA Helper v2] Failed to fetch /agents/coding-agents data:', err);
                 } finally {
@@ -1741,6 +1756,7 @@
             const intelBtn = intelTh && intelTh.querySelector('button');
             if (!intelBtn) return;
 
+            const previousSyncing = isSyncing;
             isSyncing = true;
             try {
                 const beforeLen = getNativeMetricHeaders(table).length;
@@ -1752,10 +1768,13 @@
                     intelBtn.click();
                     await waitForCondition(() => getNativeMetricHeaders(table).length === beforeLen, 10000, 50);
                     await waitFrames(1);
+                } else if (getNativeMetricHeaders(table).length !== beforeLen) {
+                    intelBtn.click();
+                    await waitForCondition(() => getNativeMetricHeaders(table).length === beforeLen, 10000, 50);
                 }
             } finally {
                 if (tableObserver) tableObserver.takeRecords();
-                isSyncing = false;
+                isSyncing = previousSyncing;
             }
         }
 
@@ -2422,6 +2441,7 @@
                 return true;
             }
 
+            const previousSyncing = isSyncing;
             isSyncing = true;
             const restoreSortLater = (customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0);
             if (restoreSortLater) restoreOriginalDomOrder(table, true);
@@ -2431,14 +2451,15 @@
                 const CHUNK = 35;
                 for (let i = 0; i < targets.length; i += CHUNK) {
                     const slice = targets.slice(i, i + CHUNK);
-                    slice.forEach((btn) => btn.click());
+                    slice.forEach((btn) => { if (btn.isConnected && (btn.getAttribute('aria-expanded') === 'true') !== shouldExpand) btn.click(); });
                     updateFloatingUI(`${shouldExpand ? 'Expanding' : 'Collapsing'} ${Math.min(i + CHUNK, targets.length)}/${targets.length}...`);
                     await waitFrames(2);
                 }
-                await waitFrames(3);
+                if (!await waitForCondition(() => table.isConnected && getExpandButtons(table).every((btn) => (btn.getAttribute('aria-expanded') === 'true') === shouldExpand), 5000, 50)) throw new Error('Timed out changing model expansion state');
+                await waitFrames(1);
             } finally {
                 if (tableObserver) tableObserver.takeRecords();
-                isSyncing = false;
+                isSyncing = previousSyncing;
             }
 
             if (!skipSync) await fullSync();
@@ -2483,9 +2504,16 @@
 
             isBusy = true;
             try {
-                await setAllRowsExpanded(table, shouldExpand);
+                updateFloatingUI(shouldExpand ? 'Expanding...' : 'Collapsing...');
+                if (activeSyncPromise) await activeSyncPromise;
+                if (getTable() !== table) throw new Error('Leaderboard changed');
+                await setAllRowsExpanded(table, shouldExpand, { skipSync: true });
+            } catch (err) {
+                console.error('[AA Helper] Expand/collapse failed:', err);
+                alert(err.message || String(err));
             } finally {
                 isBusy = false;
+                await fullSync();
                 updateFloatingUI();
             }
         }
@@ -2677,13 +2705,15 @@
 
             if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) restoreOriginalDomOrder(table, true);
 
+            const previousSyncing = isSyncing;
             isSyncing = true;
+            const expandedNames = new Set(getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName));
             try {
                 const CHUNK = 30;
                 for (let i = 0; i < missingBtns.length; i += CHUNK) {
                     const slice = missingBtns.slice(i, i + CHUNK);
-                    slice.forEach((b) => b.click());
-                    await waitForCondition(
+                    slice.forEach((b) => { if (b.isConnected && b.getAttribute('aria-expanded') === 'false') b.click(); });
+                    const expandedOk = await waitForCondition(
                         () =>
                             slice.every((b) => {
                                 if (b.getAttribute('aria-expanded') !== 'true') return false;
@@ -2693,19 +2723,20 @@
                         4000,
                         25
                     );
+                    if (!expandedOk) console.warn('[AA Helper] Some variants could not be expanded');
                     await waitFrames(1);
                 }
                 harvestFromVisibleDom(table);
                 harvestVariantSnapshotsFromVisibleDom(table);
-                for (let i = 0; i < missingBtns.length; i += CHUNK) {
-                    const slice = missingBtns.slice(i, i + CHUNK);
-                    slice.forEach((b) => b.click());
-                    await waitForCondition(() => slice.every((b) => b.getAttribute('aria-expanded') === 'false'), 4000, 25);
-                    await waitFrames(1);
-                }
             } finally {
-                if (tableObserver) tableObserver.takeRecords();
-                isSyncing = false;
+                try {
+                    if (table.isConnected) await restoreExpandedModels(table, expandedNames);
+                } catch (err) {
+                    console.warn('[AA Helper] Variant capture restore failed:', err);
+                } finally {
+                    if (tableObserver) tableObserver.takeRecords();
+                    isSyncing = previousSyncing;
+                }
             }
         }
 
@@ -3003,10 +3034,13 @@
             const table = getTable();
             if (!table) return;
 
-            const previousExpanded = new Set(getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName));
+            let previousExpanded = null;
             isBusy = true;
             try {
                 updateFloatingUI('Preparing XLSX...');
+                if (activeSyncPromise) await activeSyncPromise;
+                if (getTable() !== table) throw new Error('Leaderboard changed');
+                previousExpanded = new Set(getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName));
                 const expandState = getExpandState(table);
                 if (allVariants && expandState.collapsed.length > 0) {
                     updateFloatingUI('Expanding all rows...');
@@ -3152,7 +3186,7 @@
                 alert(`Gagal export XLSX: ${err?.message || err}`);
             } finally {
                 try {
-                    if (allVariants) await restoreExpandedModels(table, previousExpanded);
+                    if (allVariants && previousExpanded && table.isConnected) await restoreExpandedModels(table, previousExpanded);
                 } catch (err) {
                     console.warn('[AA Helper] Could not restore expanded rows:', err);
                 } finally {
@@ -3605,7 +3639,7 @@
             const prevHideNative = hideNative;
             const prevCustomSortCol = customSortCol;
             const prevCustomSortDir = customSortDir;
-            const origExpandedModels = getExpandState(table).expanded
+            let origExpandedModels = getExpandState(table).expanded
                 .map((b) => {
                     const tr = b.closest('tr');
                     return tr ? getRowModelAndVariant(tr).modelName : '';
@@ -3614,10 +3648,14 @@
 
             const superGroupsMeta = [];
             isBusy = true;
-            isSyncing = true;
+            const previousSyncing = isSyncing;
 
             try {
                 updateFloatingUI('Preparing Web...');
+                if (activeSyncPromise) await activeSyncPromise;
+                if (getTable() !== table) throw new Error('Leaderboard changed');
+                origExpandedModels = getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName).filter(Boolean);
+                isSyncing = true;
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
 
                 removeAllSubstituteRows(table);
@@ -3956,11 +3994,12 @@ ${'<'}/script>
                 }
 
                 if (tableObserver) tableObserver.takeRecords();
-                isSyncing = false;
+                isSyncing = previousSyncing;
                 isBusy = false;
                 customSortCol = prevCustomSortCol;
                 customSortDir = prevCustomSortDir;
                 await fullSync();
+                updateFloatingUI();
             }
         }
 
@@ -5443,6 +5482,13 @@ ${'<'}/script>
             });
             exportViewBtn.textContent = 'Export View .xlsx';
 
+            const agentStatusBtn = mkBtn('aa-helper-agent-status-btn', 'Status Coding Agent data; click to refresh', async () => {
+                if (isBusy || IS_EXPORTED_SNAPSHOT || codingAgentsPromise) return;
+                const pending = ensureCodingAgentsData(true);
+                updateFloatingUI();
+                await pending;
+                await fullSync();
+            });
             const configBtn = mkBtn('aa-helper-config-btn', 'Extract / Upload Config (.json) untuk sinkronisasi antar device', () => {
                 configPanelStatus = null;
                 activePanel = activePanel === 'config' ? null : 'config';
@@ -5468,6 +5514,7 @@ ${'<'}/script>
                 });
                 buttons.push(exportWebBtn);
             }
+            if (!IS_EXPORTED_SNAPSHOT) buttons.push(agentStatusBtn);
             buttons.push(configBtn);
 
             bar.append(...buttons);
@@ -5488,16 +5535,24 @@ ${'<'}/script>
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
             const exportViewBtn = document.getElementById('aa-helper-export-view-btn');
             const configBtn = document.getElementById('aa-helper-config-btn');
+            const agentStatusBtn = document.getElementById('aa-helper-agent-status-btn');
             if (!expandBtn || !zakkiBtn || !nativeBtn || !fieldsBtn || !filterBtn || !exportBtn) return;
 
             const table = getTable();
             const state = getExpandState(table);
             const busy = isBusy || Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportViewBtn, exportWebBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
+            const panel = document.getElementById('aa-helper-panel');
+            if (panel) panel.inert = busy;
+            if (agentStatusBtn) {
+                agentStatusBtn.textContent = 'Agent: ' + codingAgentsStatus;
+                agentStatusBtn.disabled = busy || codingAgentsStatus === 'loading';
+                agentStatusBtn.title = 'Coding Agents: ' + codingAgentsStatus + (codingAgentsLastSuccessAt ? '\nLast success: ' + new Date(codingAgentsLastSuccessAt).toLocaleString() : '') + (codingAgentsError ? '\n' + codingAgentsError : '') + '\nClick to refresh';
+            }
             if (busy) {
                 if (statusText) expandBtn.textContent = statusText;
                 return;
@@ -5560,31 +5615,51 @@ ${'<'}/script>
         // Sync & Lifecycle
         // ---------------------------------------------------------------------
 
-        let isFullSyncRunning = false;
+        let activeSyncPromise = null;
         let pendingFullSync = false;
+        const syncWaiters = [];
 
-        async function fullSync() {
-            if (isFullSyncRunning) {
-                pendingFullSync = true;
-                return;
-            }
+        function fullSync() {
+            pendingFullSync = true;
+            const completion = new Promise((resolve) => syncWaiters.push(resolve));
+            drainSyncQueue();
+            return completion;
+        }
+
+        function drainSyncQueue() {
+            if (activeSyncPromise || isBusy || !pendingFullSync) return;
+            activeSyncPromise = Promise.resolve().then(async () => {
+                while (pendingFullSync && !isBusy) {
+                    pendingFullSync = false;
+                    const waiters = syncWaiters.splice(0);
+                    try { await syncOnce(); }
+                    finally { waiters.forEach((resolve) => resolve()); }
+                }
+            }).catch((err) => console.error('[AA Helper] Sync queue:', err)).finally(() => {
+                activeSyncPromise = null;
+                drainSyncQueue();
+            });
+        }
+
+        async function syncOnce() {
             const table = getTable();
             if (!table || !isReactHydrated(table)) return;
 
-            isFullSyncRunning = true;
             try {
                 removeAllSubstituteRows(table);
                 if (!customSortCol || !customSortDir) stampOriginalOrder(table);
 
-                await Promise.all([ensureDataHarvested(table), showZakki && getActiveZakkiFields().some((f) => ['custom:aa-cai', 'custom:swe-atlas'].includes(f.id)) ? ensureCodingAgentsData() : Promise.resolve()]);
+                await ensureDataHarvested(table);
+                if (getTable() !== table || !table.isConnected) return;
+                if (showZakki && getActiveZakkiFields().some((f) => ['custom:aa-cai', 'custom:swe-atlas'].includes(f.id))) requestCodingAgentsData();
 
                 if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
                 } else {
-                    harvestFromReactTable(table, { populateSnapshots: false });
                     harvestVariantSnapshotsFromVisibleDom(table);
                 }
 
+                if (getTable() !== table || !table.isConnected) return;
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
 
@@ -5612,13 +5687,12 @@ ${'<'}/script>
                 updateFloatingUI();
             } catch (err) {
                 console.error('[AA Helper v2] fullSync error:', err);
-            } finally {
-                isFullSyncRunning = false;
-                if (pendingFullSync) {
-                    pendingFullSync = false;
-                    fullSync();
-                }
             }
+        }
+
+        function requestCodingAgentsData() {
+            if (IS_EXPORTED_SNAPSHOT || codingAgentsLoaded || codingAgentsPromise || (codingAgentsLastFailAt && Date.now() - codingAgentsLastFailAt < 15000)) return;
+            ensureCodingAgentsData().then(() => { updateFloatingUI(); fullSync(); });
         }
 
         function scheduleSync() {
@@ -5644,6 +5718,7 @@ ${'<'}/script>
             table.addEventListener(
                 'click',
                 (e) => {
+                    if (isBusy && e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); return; }
                     if (isSyncing) return;
 
                     const th = e.target.closest('thead tr:nth-child(2) th');
