@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.3.1
-// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
+// @version      2.3.2
+// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -155,7 +155,10 @@
             },
         ];
 
+        const PARAMETER_FIELDS = new Set(['custom:total-parameters', 'custom:active-parameters']);
         CUSTOM_FIELDS.push(
+            { id: 'custom:total-parameters', kind: 'custom', label: 'Total Parameters', subLabel: 'B', tooltip: 'Total model parameters in billions (B); sourced from AA model specifications. Unknown is not zero.', minWidth: '135px', bold: false },
+            { id: 'custom:active-parameters', kind: 'custom', label: 'Active Parameters', subLabel: 'B', tooltip: 'Parameters active per token in billions (B); sourced from AA model specifications. Dense equality is used only when architecture is explicit.', minWidth: '135px', bold: false },
             { id: 'custom:agent-count', kind: 'custom', label: 'Coding Agent Count', subLabel: '', tooltip: 'Number of distinct agents with a Coding Agent Index score', minWidth: '125px', bold: false },
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
@@ -578,6 +581,20 @@
         const discoveredVariants = new Set(BASE_VARIANT_ORDER);
         const discoveredModels = new Set();
         const sanitizedHtmlCache = new Map();
+        const parameterCacheKey = 'aa_helper_v2_parameter_cache_v1';
+        const parameterStore = new Map();
+        const parameterRetryAt = new Map();
+        let parameterPromise = null;
+        let parameterPausedUntil = 0;
+        try {
+            const saved = IS_EXPORTED_SNAPSHOT ? cfg.initialModelParameters : JSON.parse(safeGetStorage(parameterCacheKey) || '{}');
+            for (const [slug, value] of Object.entries(saved || {})) {
+                if (!/^[a-z0-9][a-z0-9._-]*$/i.test(slug) || !value || !Number.isFinite(value.fetchedAt)) continue;
+                const total = positiveParameter(value.total);
+                const active = positiveParameter(value.active);
+                parameterStore.set(slug, { total, active: total !== null && active > total ? null : active, fetchedAt: value.fetchedAt, source: typeof value.source === 'string' ? value.source : 'AA model specifications' });
+            }
+        } catch { /* corrupt storage: start with an empty cache */ }
 
         function createAgentScoreStore() {
             return { exact: new Map(), lower: new Map() };
@@ -1351,6 +1368,199 @@
             return chunks.join('');
         }
 
+        // Model parameter metadata: canonical unit is billions (B).
+        // Use only explicit units or explicitly unit-labelled properties; never guess from model names.
+        function positiveParameter(value) {
+            return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+        }
+
+        function parseParameterBillions(value) {
+            if (typeof value !== 'string') return null;
+            const match = cleanText(value).match(/^(\d+(?:,\d{3})*(?:\.\d+)?)\s*(trillion|billion|million|[TBM])\b/i);
+            if (!match) return null;
+            const unit = match[2].toLowerCase()[0];
+            return positiveParameter(Number(match[1].replace(/,/g, '')) * (unit === 't' ? 1000 : unit === 'm' ? 0.001 : 1));
+        }
+
+        function formatParameterBillions(value) {
+            return positiveParameter(value) === null ? '--' : value.toLocaleString('en-US', { maximumFractionDigits: 6 }) + ' B';
+        }
+
+        function parameterSlugFromHtml(html) {
+            if (typeof html !== 'string') return null;
+            const match = html.match(/href\s*=\s*["'](?:https:\/\/artificialanalysis\.ai)?\/models\/([a-z0-9][a-z0-9._-]*)(?:\/)?(?:[?#][^"']*)?["']/i);
+            return match ? match[1] : null;
+        }
+
+        function getParameterSlug(modelName, variantName) {
+            const own = rowDataCache.get(modelName + '|||' + variantName)?.nativeCells?.get('actions');
+            const shared = groupStaticNativeCache.get(modelName)?.get('actions');
+            const fallback = rowDataCache.get(modelName + '|||__default__')?.nativeCells?.get('actions');
+            return parameterSlugFromHtml(own?.html) || parameterSlugFromHtml(shared?.html) || parameterSlugFromHtml(fallback?.html);
+        }
+
+        function rememberReactParameters(orig) {
+            const slug = orig?.release?.slug || orig?.slug;
+            if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/i.test(slug)) return;
+            function pick(record, kind) {
+                if (!record || typeof record !== 'object') return null;
+                return positiveParameter(record[kind + 'ParametersInBillions']) ??
+                    positiveParameter(record[kind + 'ParametersBillions']) ??
+                    parseParameterBillions(record[kind + 'Parameters']) ??
+                    parseParameterBillions(record.parameters?.[kind]);
+            }
+            const total = pick(orig.release, 'total') ?? pick(orig, 'total');
+            const active = pick(orig.release, 'active') ?? pick(orig, 'active');
+            if (total === null && active === null) return;
+            const previous = parameterStore.get(slug);
+            const nextTotal = total ?? previous?.total ?? null;
+            let nextActive = active ?? previous?.active ?? null;
+            if (nextTotal !== null && nextActive > nextTotal) nextActive = null;
+            if (previous && previous.total === nextTotal && previous.active === nextActive) return;
+            parameterStore.set(slug, { total: nextTotal, active: nextActive, fetchedAt: Date.now(), source: 'AA leaderboard metadata' });
+        }
+
+        function parseParameterDetails(html) {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const found = { total: new Set(), active: new Set() };
+            let dense = false;
+            let sawSpecification = false;
+            function collect(label, value) {
+                const key = cleanText(label).toLowerCase().replace(/:$/, '');
+                if (key === 'total parameters' || key === 'active parameters') {
+                    sawSpecification = true;
+                    const number = parseParameterBillions(value);
+                    if (number !== null) found[key.split(' ')[0]].add(number);
+                } else if (key === 'architecture' || key === 'model architecture') {
+                    if (/^dense(?:\s+(?:model|transformer|architecture))?$/i.test(cleanText(value))) dense = true;
+                }
+            }
+            for (const row of doc.querySelectorAll('tr')) {
+                const cells = row.querySelectorAll(':scope > th, :scope > td');
+                if (cells.length === 2) collect(cells[0].textContent, cells[1].textContent);
+            }
+            for (const label of doc.querySelectorAll('dt')) {
+                if (label.nextElementSibling?.tagName === 'DD') collect(label.textContent, label.nextElementSibling.textContent);
+            }
+            // Support CSS-grid specifications as well as traditional tables.
+            for (const label of doc.querySelectorAll('div, span, p, label, strong')) {
+                if (label.children.length || !/^(?:total parameters|active parameters|model architecture|architecture):?$/i.test(cleanText(label.textContent))) continue;
+                let node = label;
+                for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
+                    if (cleanText(node.textContent) !== cleanText(label.textContent)) break;
+                    if (node.nextElementSibling) {
+                        collect(label.textContent, node.nextElementSibling.textContent);
+                        break;
+                    }
+                }
+            }
+            const total = found.total.size === 1 ? [...found.total][0] : null;
+            let active = found.active.size === 1 ? [...found.active][0] : null;
+            if (active === null && found.active.size === 0 && dense) active = total;
+            if (total !== null && active > total) active = null;
+            return { total, active, sawSpecification };
+        }
+
+        function serializeModelParameters(allowedModels = null) {
+            const allowedSlugs = new Set();
+            if (allowedModels) for (const key of rowDataCache.keys()) {
+                const sep = key.lastIndexOf('|||');
+                const model = key.slice(0, sep);
+                if (!allowedModels.has(model)) continue;
+                const slug = getParameterSlug(model, key.slice(sep + 3));
+                if (slug) allowedSlugs.add(slug);
+            }
+            const out = Object.create(null);
+            for (const [slug, value] of parameterStore) {
+                if (!allowedModels || allowedSlugs.has(slug)) out[slug] = value;
+            }
+            return out;
+        }
+
+        function parameterNeedsRefresh(slug) {
+            if ((parameterRetryAt.get(slug) || 0) > Date.now()) return false;
+            const value = parameterStore.get(slug);
+            if (!value) return true;
+            const ttl = value.total !== null && value.active !== null ? 7 * 86400000 : 86400000;
+            return Date.now() - value.fetchedAt >= ttl || (value.source === 'AA leaderboard metadata' && (value.total === null || value.active === null));
+        }
+
+        function ensureParameterData() {
+            if (IS_EXPORTED_SNAPSHOT || Date.now() < parameterPausedUntil) return null;
+            if (parameterPromise) return parameterPromise;
+            const slugs = new Set();
+            for (const key of rowDataCache.keys()) {
+                const sep = key.lastIndexOf('|||');
+                const model = key.slice(0, sep);
+                const variant = key.slice(sep + 3);
+                if (getModelLicenseStatus(model, variant) !== 'open') continue;
+                const slug = getParameterSlug(model, variant);
+                if (slug && parameterNeedsRefresh(slug)) slugs.add(slug);
+            }
+            if (!slugs.size) return null;
+            const queue = [...slugs];
+            let cursor = 0, completed = 0;
+            let lastStarted = 0;
+            // A single worker and at least 500ms between requests; stop on rate limiting.
+            parameterPromise = Promise.resolve().then(async () => {
+                while (cursor < queue.length && Date.now() >= parameterPausedUntil) {
+                    const slug = queue[cursor++];
+                    const delay = Math.max(0, 500 - (Date.now() - lastStarted));
+                    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+                    lastStarted = Date.now();
+                    const controller = new AbortController();
+                    const timeout = setTimeout(() => controller.abort(), 12000);
+                    try {
+                        const response = await fetch('/models/' + encodeURIComponent(slug), { credentials: 'same-origin', signal: controller.signal });
+                        if (response.status === 429 || response.status === 503 || response.status === 403) {
+                            const retry = response.headers.get('Retry-After');
+                            const seconds = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : retry ? Date.parse(retry) - Date.now() : 0;
+                            parameterPausedUntil = Date.now() + Math.max(60000, Number.isFinite(seconds) ? seconds : 0);
+                            break;
+                        }
+                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        const result = parseParameterDetails(await response.text());
+                        if (!result.sawSpecification) throw new Error('AA model specifications not found');
+                        const previous = parameterStore.get(slug);
+                        const total = result.total ?? previous?.total ?? null;
+                        let active = result.active ?? previous?.active ?? null;
+                        if (total !== null && active > total) active = null;
+                        parameterStore.set(slug, { total, active, fetchedAt: Date.now(), source: 'AA model specifications' });
+                        completed++;
+                        if (completed % 10 === 0) {
+                            safeSetStorage(parameterCacheKey, JSON.stringify(serializeModelParameters()));
+                            if (!isBusy) fullSync();
+                        }
+                    } catch (err) {
+                        parameterRetryAt.set(slug, Date.now() + 15 * 60000);
+                        console.warn('[AA Helper] Parameter fetch failed for ' + slug + ':', err);
+                    } finally {
+                        clearTimeout(timeout);
+                    }
+                }
+            }).finally(() => {
+                safeSetStorage(parameterCacheKey, JSON.stringify(serializeModelParameters()));
+                parameterPromise = null;
+            });
+            return parameterPromise;
+        }
+
+        function requiresParameterData(fieldId) {
+            return PARAMETER_FIELDS.has(fieldId) || (fieldId === 'custom:formula' && [analysisPrefs.formula.left, analysisPrefs.formula.right].some((id) => PARAMETER_FIELDS.has(id)));
+        }
+
+        function parameterDataNeeded() {
+            return (showZakki && getActiveZakkiFields().some((f) => requiresParameterData(f.id))) ||
+                (filterEnabled && filterState.numericRules.some((r) => r.enabled && requiresParameterData(r.fieldId))) ||
+                [analysisPrefs.qualityField, analysisPrefs.costField].some(requiresParameterData);
+        }
+
+        function requestParameterData() {
+            if (parameterPromise) return;
+            const pending = ensureParameterData();
+            if (pending) pending.then(() => fullSync()).catch((err) => console.warn('[AA Helper] Parameter data:', err));
+        }
+
         function extractJsonArraysByKey(text, keyName) {
             const needle = `"${keyName}":[`;
             const arrays = [];
@@ -1782,6 +1992,7 @@
                     const modelName = cleanText((orig.release && orig.release.name) || orig.shortName || orig.name || '');
                     if (!modelName) continue;
 
+                    rememberReactParameters(orig);
                     const suffix = orig.suffix ? cleanText(orig.suffix) : '';
                     if (suffix) {
                         const key = `${modelName}|||${suffix}`;
@@ -2105,6 +2316,15 @@
                         const text = formatWholeNumber(val);
                         return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
                     }
+                    case 'custom:total-parameters':
+                    case 'custom:active-parameters': {
+                        const slug = getParameterSlug(modelName, variantName);
+                        const record = slug ? parameterStore.get(slug) : null;
+                        const val = positiveParameter(fieldMeta.id === 'custom:total-parameters' ? record?.total : record?.active);
+                        const text = formatParameterBillions(val);
+                        const title = record ? record.source + ' /models/' + slug + ' (billions)' : slug && parameterPromise ? 'Loading AA model specifications' : 'No verified parameter data';
+                        return { text, html: '<div class="text-center">' + escapeHtml(text) + '</div>', num: val, title };
+                    }
                     case 'custom:agent-count': {
                         const count = getAgentCount(lookupAgentScoreEntry(codingAgentIndexStore, modelName, variantName));
                         const text = formatWholeNumber(count);
@@ -2284,7 +2504,7 @@
                     } else {
                         td.removeAttribute(ATTRS.sortVal);
                     }
-                    const source = f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
+                    const source = PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
                     td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
                 }
                 anchorAfter = td;
@@ -3369,7 +3589,8 @@
             const display = buildExcelCell(td.textContent);
             if (!Number.isFinite(num)) return display;
             let fmt = display.z || '0.########';
-            if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
+            if (PARAMETER_FIELDS.has(zakkiCol)) fmt = '#,##0.######" B"';
+            else if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
             else if (zakkiCol === 'custom:cost-per-time') fmt = Math.abs(num) < 0.1 ? '$#,##0.0000" / min"' : '$#,##0.00" / min"';
             else if (zakkiCol === 'custom:avg-tok-min' || zakkiCol === 'custom:total-tok-out' || zakkiCol === 'native:contextWindowTokens' || nativeColId === 'contextWindowTokens') fmt = '#,##0';
             else if (['timePerTask','intelligenceIndexTimePerTask','timeToFirstAnswerToken','timeToFirstToken'].includes(nativeColId || zakkiCol?.slice(7))) fmt = '0.00';
@@ -3398,6 +3619,7 @@
                 }
 
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
+                if (parameterDataNeeded()) await ensureParameterData();
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
                 if (customSortCol && customSortDir) applyCustomSort(table);
@@ -4042,6 +4264,7 @@
                 const sheetJsTag = offline ? await getOfflineSheetJsScriptTag() : '<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js">' + '<' + '/script>';
                 captureStarted = true;
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
+                if (parameterDataNeeded()) await ensureParameterData();
 
                 removeAllSubstituteRows(table);
                 restoreOriginalDomOrder(table, true);
@@ -4293,6 +4516,7 @@
                     initialRowData: serializeRowDataForSnapshot(allowedModels),
                     initialCodingAgentIndexScores: serializeAgentScoreStore(codingAgentIndexStore, allowedModels),
                     initialSweAtlasScores: serializeAgentScoreStore(sweAtlasScoreStore, allowedModels),
+                    initialModelParameters: serializeModelParameters(allowedModels),
                     initialFilterState: includeConfig ? normalizeFilterState(filterState) : createDefaultFilterState(),
                     initialPresets: includeConfig ? loadPresets() : {},
                     initialActivePreset: includeConfig ? activePresetName : '',
@@ -6385,6 +6609,7 @@ ${'<'}/script>
                 await ensureDataHarvested(table);
                 if (getTable() !== table || !table.isConnected) return;
                 if ((showZakki && getActiveZakkiFields().some((f) => requiresAgentData(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && requiresAgentData(r.fieldId)))) requestCodingAgentsData();
+                if (parameterDataNeeded()) requestParameterData();
 
                 if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
