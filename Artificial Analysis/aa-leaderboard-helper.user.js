@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.3.2
+// @version      2.3.3
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -4994,8 +4994,80 @@ ${'<'}/script>
             return [...CUSTOM_FIELDS, ...getAllAvailableNativeFields()].filter((field) => !['native:actions', 'native:isOpenWeights'].includes(field.id));
         }
 
+        // Parameter quick filters share the existing numericRules store and evaluator.
+        // Existing presets with multiple parameter rules are displayed as their AND intersection.
+        function getParameterRange(rules, fieldId) {
+            const active = rules.filter((rule) => rule.fieldId === fieldId && rule.enabled);
+            const mins = active.map((rule) => rule.min).filter(Number.isFinite);
+            const maxs = active.map((rule) => rule.max).filter(Number.isFinite);
+            return {
+                min: mins.length ? Math.max(...mins) : null,
+                max: maxs.length ? Math.min(...maxs) : null,
+                includeMissing: active.length > 0 && active.every((rule) => rule.includeMissing),
+            };
+        }
+
+        function setParameterRange(rules, fieldId, min, max, includeMissing) {
+            if (!PARAMETER_FIELDS.has(fieldId)) return null;
+            if ([min, max].some((v) => v !== null && (!Number.isFinite(v) || v < 0))) return null;
+            if (min !== null && max !== null && min > max) return null;
+            const others = rules.filter((rule) => rule.fieldId !== fieldId);
+            if (min === null && max === null) return others;
+            const rule = normalizeNumericRules([{ fieldId, min, max, includeMissing }])[0];
+            return rule ? [...others, rule] : null;
+        }
+
+        function renderParameterFilterSection() {
+            const rows = [...PARAMETER_FIELDS].map((fieldId) => {
+                const label = getFieldMeta(fieldId).label;
+                const range = getParameterRange(filterState.numericRules, fieldId);
+                return `<div data-aa-param-field="${escapeHtml(fieldId)}" style="display:flex;flex-direction:column;gap:5px;">
+                    <span style="font-weight:600;">${escapeHtml(label)} (B)</span>
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                        <label style="display:flex;gap:4px;align-items:center;">Min <input class="aa-param-min" aria-label="${escapeHtml(label)} minimum (B)" type="number" min="0" step="any" placeholder="No min" value="${range.min ?? ''}" style="${INPUT_CSS};width:86px;"></label>
+                        <label style="display:flex;gap:4px;align-items:center;">Max <input class="aa-param-max" aria-label="${escapeHtml(label)} maximum (B)" type="number" min="0" step="any" placeholder="No max" value="${range.max ?? ''}" style="${INPUT_CSS};width:86px;"></label>
+                        <label><input class="aa-param-missing" type="checkbox" ${range.includeMissing ? 'checked' : ''}> Include N/A</label>
+                        <button type="button" class="aa-param-apply" style="${MINI_BTN};background:#2563eb;">Apply</button>
+                        <button type="button" class="aa-param-clear" style="${MINI_BTN}">Clear</button>
+                    </div>
+                </div>`;
+            }).join('');
+            return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                <div style="font-weight:700;margin-bottom:6px;">Model Parameter Filters (AND)</div>
+                <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">Units: billions (B); 1T = 1000 B. Inclusive bounds. Leave either bound empty for no limit. Missing values are excluded unless Include N/A is checked. Apply replaces existing rules for that parameter only.${parameterPromise ? ' Loading AA parameter data; results update progressively.' : ''}</div>
+                <div style="display:flex;flex-direction:column;gap:10px;">${rows}</div>
+            </div>`;
+        }
+
+        function bindParameterFilterControls(panel, refresh) {
+            for (const row of panel.querySelectorAll('[data-aa-param-field]')) {
+                const fieldId = row.getAttribute('data-aa-param-field');
+                const minInput = row.querySelector('.aa-param-min');
+                const maxInput = row.querySelector('.aa-param-max');
+                const apply = () => {
+                    const min = minInput.value === '' ? null : minInput.valueAsNumber;
+                    const max = maxInput.value === '' ? null : maxInput.valueAsNumber;
+                    const next = setParameterRange(filterState.numericRules, fieldId, min, max, row.querySelector('.aa-param-missing').checked);
+                    if (!minInput.validity.valid || !maxInput.validity.valid || !next) {
+                        alert('Enter non-negative parameter bounds in billions (min ≤ max).');
+                        return;
+                    }
+                    filterState.numericRules = next;
+                    refresh();
+                };
+                row.querySelector('.aa-param-apply').addEventListener('click', apply);
+                row.querySelector('.aa-param-clear').addEventListener('click', () => {
+                    filterState.numericRules = setParameterRange(filterState.numericRules, fieldId, null, null, false);
+                    refresh();
+                });
+                for (const input of [minInput, maxInput]) input.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter') { event.preventDefault(); apply(); }
+                });
+            }
+        }
+
         function renderNumericFilterSection() {
-            const options = getNumericFieldOptions().map((f) => '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.label) + '</option>').join('');
+            const options = getNumericFieldOptions().filter((f) => !PARAMETER_FIELDS.has(f.id)).map((f) => '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.label) + '</option>').join('');
             const rules = filterState.numericRules.map((rule, i) => {
                 const field = getFieldMeta(rule.fieldId);
                 const label = (field?.label || rule.fieldId) + ': ' + (rule.min ?? '−∞') + ' – ' + (rule.max ?? '∞') + (rule.includeMissing ? ' (incl. N/A)' : '');
@@ -5010,7 +5082,7 @@ ${'<'}/script>
                     <input id="aa-num-max" type="number" step="any" placeholder="Max" style="${INPUT_CSS};width:84px;">
                     <label><input id="aa-num-missing" type="checkbox"> Include N/A</label>
                     <button type="button" id="aa-num-add" style="${MINI_BTN}">Add</button>
-                    <button type="button" id="aa-num-clear" style="${MINI_BTN}">Clear</button>
+                    <button type="button" id="aa-num-clear" style="${MINI_BTN}">Clear all numeric</button>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;">${rules || '<span style="color:#9ca3af;">No numeric constraints</span>'}</div>
             </div>`;
@@ -5177,6 +5249,7 @@ ${'<'}/script>
                         </div>
                     </div>
 
+                    ${renderParameterFilterSection()}
                     ${renderNumericFilterSection()}
                     ${renderLicenseFilterSection()}
                     <!-- 1. Creator -->
@@ -5316,6 +5389,7 @@ ${'<'}/script>
                 saveFilterState();
                 fullSync();
             };
+            bindParameterFilterControls(panel, refreshFilters);
             bindNumericFilterControls(panel, refreshFilters);
             panel.querySelectorAll('input[name="aa-fp-license"]').forEach((el) => el.addEventListener('change', () => {
                 if (!el.checked) return;
