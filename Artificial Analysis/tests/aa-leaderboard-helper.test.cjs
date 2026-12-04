@@ -21,6 +21,7 @@ async function runRegressionSuite(source, env = {}) {
         'addAgentScoreEntry','collectCodingAgentCandidateKeys','lookupAgentScoreEntry','hydrateAgentScoreStore',
         'serializeAgentScoreStore','normalizeZakkiFieldsConfig','normalizeNumericRules','normalizeFilterState',
         'matchesSpecialCase','evaluateRowFilter','matchesNumericRules','rowDataCache','buildCellForExport',
+        'normalizeLicenseStatus','getModelLicenseStatus','normalizeLicenseFilter','groupStaticNativeCache','getManualModelChoices','setManualModelSelection','countActiveFilterSections','readLicenseDomCell',
         'runWithoutObserving','computeParetoFrontier','ensureCodingAgentsData','codingAgentIndexStore','sweAtlasScoreStore',
         'extractNextRscText','extractJsonArraysByKey','fullSync','drainSyncQueue','absolutizeUrl','loadPresets','importUserConfigObject',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
@@ -105,6 +106,65 @@ async function runRegressionSuite(source, env = {}) {
     check('XLSX native context numeric',api.buildCellForExport(td(null,null,'1.5M'),{num:1500000},'contextWindowTokens').v===1500000);
     api.setSyncing(true);api.runWithoutObserving(()=>{api.runWithoutObserving(()=>{});});
     check('nested synchronization preserves lock',api.getSyncing()===true);api.setSyncing(false);
+
+    // License and checkbox filtering regressions.
+    check('legacy config defaults to inactive License AND', api.normalizeFilterState({manual:{items:[]}}).license.mode==='all' && api.normalizeFilterState({}).license.combinator==='and');
+    check('open boolean', api.normalizeLicenseStatus(true)==='open');
+    check('closed boolean', api.normalizeLicenseStatus(false)==='proprietary');
+    check('string false is not truthy Open', api.formatReactValue('isOpenWeights','false',{}).text==='Proprietary');
+    check('string proprietary is not truthy Open', api.formatReactValue('isOpenWeights','Proprietary',{}).num===0);
+    check('open weights label recognized', api.normalizeLicenseStatus('Open Weights')==='open');
+    check('non-open label recognized', api.normalizeLicenseStatus('Non-open')==='proprietary');
+    check('unknown is not proprietary', api.normalizeLicenseStatus(null)==='unknown' && api.normalizeLicenseStatus('OpenAI')==='unknown' && api.formatReactValue('isOpenWeights','N/A',{}).num===null);
+    const licenseMock = (text, title=null) => ({textContent:text,getAttribute:k=>k==='title'?title:null,querySelectorAll:()=>[]});
+    check('DOM license title fallback', api.readLicenseDomCell(licenseMock('', 'Open Weights')).num===1);
+    check('DOM conflicting license rejected', api.readLicenseDomCell(licenseMock('Open', 'Proprietary'))===null);
+    const makeLicense = (value) => ({nativeCells:new Map([['isOpenWeights',api.formatReactValue('isOpenWeights',value,{})]])});
+    api.rowDataCache.set('Open Model|||High',makeLicense(true));
+    api.rowDataCache.set('Closed Model|||High',makeLicense(false));
+    api.rowDataCache.set('Unknown Model|||High',makeLicense(null));
+    api.groupStaticNativeCache.set('Shared Model',makeLicense(true).nativeCells);
+    check('group license fallback',api.getModelLicenseStatus('Shared Model','Low')==='open');
+    api.rowDataCache.set('Shared Model|||Low',makeLicense(false));
+    check('exact variant license wins',api.getModelLicenseStatus('Shared Model','Low')==='proprietary');
+    const knownLic = new Set(['open model','closed model','unknown model','shared model']);
+    const passes = (name,creator='Y',variant='High') => api.evaluateRowFilter(creator,[variant],name,knownLic,variant);
+    api.setFilter({license:{mode:'open',combinator:'and'}});
+    check('Open only',passes('Open Model')&&!passes('Closed Model')&&!passes('Unknown Model'));
+    api.setFilter({license:{mode:'proprietary',combinator:'or'}});
+    check('license alone with OR does not match everything',!passes('Open Model')&&passes('Closed Model')&&!passes('Unknown Model'));
+    api.setFilter({license:{mode:'unknown'}});
+    check('Unknown only',passes('Unknown Model')&&!passes('Open Model')&&!passes('Closed Model'));
+    api.setFilter({creators:{mode:'custom',selected:['X']},license:{mode:'open',combinator:'and'}});
+    check('creator AND Open',passes('Open Model','X')&&!passes('Open Model','Y')&&!passes('Closed Model','X'));
+    api.setFilter({creators:{mode:'custom',selected:['X']},license:{mode:'open',combinator:'or'}});
+    check('creator OR Open',passes('Open Model','Y')&&passes('Closed Model','X')&&!passes('Closed Model','Y'));
+    api.setFilter({manual:{items:[{name:'Closed Model'}],combinator:'or'},license:{mode:'open',combinator:'or'}});
+    check('manual Include OR Open',passes('Open Model')&&passes('Closed Model')&&!passes('Unknown Model'));
+    api.setFilter({manual:{items:[{name:'Open Model'}],includeMode:'exclude'},license:{mode:'open',combinator:'or'}});
+    check('manual exclusion not bypassed by license OR',!passes('Open Model')&&!passes('Closed Model'));
+    api.setFilter({license:{mode:'open',combinator:'or'},numericRules:[{fieldId:'custom:cai',min:90}]});
+    check('numeric rule remains hard constraint',!passes('Open Model'));
+    api.setFilter({license:{mode:'open'},specialCases:[{model:'Closed Model',variant:'__any__'}]});
+    check('existing Special Cases always-show behavior',passes('Closed Model'));
+    check('license counts as active filter',api.countActiveFilterSections()===2);
+    api.setFilter({license:{mode:'all'}});
+    check('All leaves models unrestricted',passes('Open Model')&&passes('Closed Model')&&passes('Unknown Model'));
+    let items=[{name:'Legacy keyword',enabled:true},{name:'alpha',enabled:false}];
+    const models=['Alpha','Alpha Large','Beta','Gemma'];
+    let choices=api.getManualModelChoices(models,items,'alpha');
+    check('checkbox search finds matching models',choices.map(x=>x.name).join()==='Alpha,Alpha Large');
+    items=api.setManualModelSelection(items,choices,true);
+    check('bulk selection checks all search results without duplicates',items.filter(x=>x.name.toLowerCase()==='alpha').length===1&&items.some(x=>x.name==='Alpha Large'&&x.enabled)&&items.find(x=>x.name==='alpha').matchMode==='exact');
+    check('bulk selection leaves saved keyword enabled',items.some(x=>x.name==='Legacy keyword'&&x.enabled));
+    items=api.setManualModelSelection(items,api.getManualModelChoices(models,items,'alpha'),false);
+    check('unselect results leaves outside selections intact',items.find(x=>x.name==='Legacy keyword').enabled&&!items.find(x=>x.name==='alpha').enabled&&!items.find(x=>x.name==='Alpha Large').enabled);
+    check('selected-only view',api.getManualModelChoices(models,items,'',true).map(x=>x.name).join()==='Legacy keyword');
+    api.setFilter({manual:{items:[{name:'Alpha',enabled:true,matchMode:'exact'}]}});
+    check('checkbox selection exact even when catalog changes',api.evaluateRowFilter('X',[],'Alpha',new Set(),'High')&&!api.evaluateRowFilter('X',[],'Alpha Large',new Set(),'High'));
+    check('legacy substring match remains available',api.normalizeFilterState({manual:{items:[{name:'keyword'}]}}).manual.items[0].matchMode===undefined);
+    check('license config roundtrip',api.normalizeFilterState(JSON.parse(JSON.stringify({license:{mode:'open',combinator:'or'}}))).license.combinator==='or');
+
     const frontier=api.computeParetoFrontier([{key:'A',quality:70,cost:1},{key:'B',quality:65,cost:1},{key:'C',quality:80,cost:2},{key:'D',quality:75,cost:3},{key:'E',quality:80,cost:2},{key:'F',quality:null,cost:0}]);
     check('Pareto excludes dominated and incomplete rows, preserves ties',frontier.map(r=>r.key).join()==='A,C,E');
     const payload=rows=>'self.__next_f.push('+JSON.stringify([1,JSON.stringify({rows})])+')';

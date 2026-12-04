@@ -1,6 +1,12 @@
-# Artificial Analysis Leaderboard Helper — 2.3.0
+# Artificial Analysis Leaderboard Helper — 2.3.1
 
 This branch is a stability and analytics update of 2.2.5. The installable artifact remains `aa-leaderboard-helper.user.js`; no additional runtime framework is required.
+
+## 2.3.1 — License and manual selection
+
+- Filters → License: All, Open (open weights), Proprietary (non-open), or Unknown. License Link AND restricts the positive filter result; OR adds matching licenses to the Creator/Variant/Manual Include result. Manual Exclude and numeric ranges remain constraints; Special Cases retain always-show behavior (subject to numeric rules).
+- Manual Model Name now lists the complete discovered model catalog with checkboxes, searchable by name, a selected-only view, Select All Results, Unselect All Results, and Clear All. Checkboxes use exact model names. Saved legacy names/keywords remain available; optional custom keywords can still be entered by pressing Enter. Selections and License settings persist in presets, config exports and HTML snapshots.
+- License classification uses `isOpenWeights` and distinguishes unknown values from proprietary models. Open weights does not necessarily mean an OSI-approved open-source license.
 
 ## Important changes
 

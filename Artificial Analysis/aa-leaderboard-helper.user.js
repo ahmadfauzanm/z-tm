@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.3.0
+// @version      2.3.1
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -452,6 +452,7 @@
             return {
                 creators: { mode: 'all', selected: [] },
                 variants: { mode: 'all', selected: [] },
+                license: { mode: 'all', combinator: 'and' },
                 manual: {
                     includeMode: 'include', // 'include' | 'exclude'
                     combinator: 'or', // 'or' | 'and' (links manual include with Creator+Variant)
@@ -475,6 +476,13 @@
             })).filter((rule) => (rule.min !== null || rule.max !== null) && (rule.min === null || rule.max === null || rule.min <= rule.max));
         }
 
+        function normalizeLicenseFilter(raw) {
+            return {
+                mode: ['open', 'proprietary', 'unknown'].includes(raw?.mode) ? raw.mode : 'all',
+                combinator: raw?.combinator === 'or' ? 'or' : 'and',
+            };
+        }
+
         function normalizeFilterState(raw) {
             const def = createDefaultFilterState();
             if (!raw || typeof raw !== 'object') return def;
@@ -487,13 +495,14 @@
                     mode: raw.variants?.mode === 'custom' ? 'custom' : 'all',
                     selected: Array.isArray(raw.variants?.selected) ? [...new Set(raw.variants.selected.filter((v) => typeof v === 'string'))] : [],
                 },
+                license: normalizeLicenseFilter(raw.license),
                 manual: {
                     includeMode: raw.manual?.includeMode === 'exclude' ? 'exclude' : 'include',
                     combinator: raw.manual?.combinator === 'and' ? 'and' : 'or',
                     items: Array.isArray(raw.manual?.items)
                         ? raw.manual.items
                               .filter((it) => it && typeof it.name === 'string' && it.name.trim())
-                              .map((it) => ({ name: it.name.trim(), enabled: it.enabled !== false }))
+                              .map((it) => ({ name: it.name.trim(), enabled: it.enabled !== false, ...(it.matchMode === 'exact' ? { matchMode: 'exact' } : {}) }))
                         : [],
                 },
                 numericRules: normalizeNumericRules(raw.numericRules),
@@ -726,6 +735,8 @@
         let lastCoreColumns = '';
         let activePanel = null; // null | 'fields' | 'filters' | 'priority' | 'config'
         let creatorSearchTerm = '';
+        let manualSearchTerm = '';
+        let manualSelectedOnly = false;
         let nativeFieldSearchTerm = '';
         let prioritySearchTerm = '';
         let filterCounts = { visible: 0, total: 0 };
@@ -1194,6 +1205,44 @@
         ]);
         const observedPercentFields = new Set();
 
+        function normalizeLicenseStatus(value) {
+            if (value === true || value === 1) return 'open';
+            if (value === false || value === 0) return 'proprietary';
+            if (typeof value !== 'string') return 'unknown';
+            const label = value.trim().toLowerCase().replace(/[_‐‑–—-]+/g, ' ').replace(/\s+/g, ' ');
+            if (['open', 'open weight', 'open weights', 'open source', 'open model', 'true', '1'].includes(label)) return 'open';
+            if (['proprietary', 'closed', 'closed source', 'closed weight', 'closed weights', 'non open', 'non open weight', 'non open weights', 'not open', 'not open weights', 'false', '0'].includes(label)) return 'proprietary';
+            return 'unknown';
+        }
+
+        function licenseCellStatus(cell) {
+            if (!cell) return 'unknown';
+            const textStatus = normalizeLicenseStatus(cell.text);
+            return textStatus !== 'unknown' ? textStatus : normalizeLicenseStatus(cell.num);
+        }
+
+        function readLicenseDomCell(td) {
+            if (!td) return null;
+            const candidates = [td.textContent, td.getAttribute('title'), td.getAttribute('aria-label')];
+            for (const node of td.querySelectorAll('[title], [aria-label], img[alt]')) {
+                candidates.push(node.getAttribute('title'), node.getAttribute('aria-label'), node.getAttribute('alt'));
+            }
+            const statuses = new Set(candidates.map(normalizeLicenseStatus).filter((status) => status !== 'unknown'));
+            if (statuses.size !== 1) return null;
+            return formatReactValue('isOpenWeights', statuses.has('open'), {});
+        }
+
+        function getModelLicenseStatus(modelName, variantName) {
+            const exact = rowDataCache.get(modelName + '|||' + variantName)?.nativeCells?.get('isOpenWeights');
+            const status = licenseCellStatus(exact);
+            if (status !== 'unknown') return status;
+            // License is a shared model column; use a verified parent value if a variant has no license cell.
+            const parent = groupStaticNativeCache.get(modelName)?.get('isOpenWeights');
+            const fallback = rowDataCache.get(modelName + '|||__default__')?.nativeCells?.get('isOpenWeights');
+            const sharedStatus = licenseCellStatus(parent);
+            return sharedStatus !== 'unknown' ? sharedStatus : licenseCellStatus(fallback);
+        }
+
         function formatReactValue(colId, val, orig) {
             if (colId === 'actions') {
                 const slug = orig && ((orig.release && orig.release.slug) || orig.slug);
@@ -1226,8 +1275,9 @@
             } else if (colId === 'contextWindowTokens') {
                 text = typeof val === 'number' ? formatContextTokens(val) : String(val);
             } else if (colId === 'isOpenWeights') {
-                text = val ? 'Open' : 'Proprietary';
-                num = val ? 1 : 0;
+                const status = normalizeLicenseStatus(val);
+                text = status === 'open' ? 'Open' : status === 'proprietary' ? 'Proprietary' : '--';
+                num = status === 'open' ? 1 : status === 'proprietary' ? 0 : null;
             } else if (colId === 'omniscience-accuracy' || colId === 'omniscience-non-hallucination') {
                 if (typeof val === 'number') {
                     num = val * 100;
@@ -1844,6 +1894,7 @@
             const costEntry = colIdAtIdx.find((c) => c.colId === 'intelligenceIndexCostPerTask');
             const timeEntry = colIdAtIdx.find((c) => c.colId === 'timePerTask' || c.colId === 'intelligenceIndexTimePerTask');
             const speedEntry = colIdAtIdx.find((c) => c.colId === 'outputSpeed');
+            const licenseEntry = colIdAtIdx.find((c) => c.colId === 'isOpenWeights');
 
             let currentParentName = '';
             let currentParentTds = null;
@@ -1853,6 +1904,15 @@
                 if (!info.isChild) {
                     currentParentName = info.modelName;
                     currentParentTds = nativeTds;
+                    if (licenseEntry) {
+                        // Expanded parent rows may omit metrics but retain trailing shared cells.
+                        const licenseIdx = nativeTds.length === nativeHeaders.length ? licenseEntry.idx : nativeTds.length - (nativeHeaders.length - licenseEntry.idx);
+                        const licenseCell = readLicenseDomCell(licenseIdx > 0 ? nativeTds[licenseIdx] : null);
+                        if (licenseCell) {
+                            if (!groupStaticNativeCache.has(info.modelName)) groupStaticNativeCache.set(info.modelName, new Map());
+                            groupStaticNativeCache.get(info.modelName).set('isOpenWeights', licenseCell);
+                        }
+                    }
                     if (isExpandedParentRow(tr)) continue;
                 }
 
@@ -1862,6 +1922,16 @@
 
                 for (const colMeta of colIdAtIdx) {
                     if (!colMeta.colId || colMeta.colId === 'release') continue;
+                    if (colMeta.colId === 'isOpenWeights') {
+                        const prior = nativeCells.get('isOpenWeights');
+                        if (preferReact && licenseCellStatus(prior) !== 'unknown') continue;
+                        const shared = groupStaticNativeCache.get(info.modelName)?.get('isOpenWeights');
+                        const own = nativeTds.length === nativeHeaders.length ? readLicenseDomCell(nativeTds[colMeta.idx]) : null;
+                        const license = own || shared;
+                        if (license) nativeCells.set('isOpenWeights', license);
+                        else if (!prior) nativeCells.set('isOpenWeights', formatReactValue('isOpenWeights', null, {}));
+                        continue;
+                    }
                     const td = nativeTds[colMeta.idx] || (info.isChild && currentParentTds ? currentParentTds[colMeta.idx] : null);
                     if (!td) continue;
                     const txt = cleanText(td.textContent);
@@ -1878,7 +1948,7 @@
                             num: resolveDomNumeric(txt, colMeta.colId, nativeCells.get(colMeta.colId), preferReact),
                         };
                         nativeCells.set(colMeta.colId, cell);
-                        if (colMeta.colId === 'contextWindowTokens' || colMeta.colId === 'isOpenWeights') {
+                        if (colMeta.colId === 'contextWindowTokens') {
                             if (!groupStaticNativeCache.has(info.modelName)) groupStaticNativeCache.set(info.modelName, new Map());
                             groupStaticNativeCache.get(info.modelName).set(colMeta.colId, cell);
                         }
@@ -2836,11 +2906,11 @@
         }
 
         function matchesManualNameList(modelName, knownLowerSet) {
-            const enabled = filterState.manual.items.filter((it) => it.enabled).map((it) => it.name);
+            const enabled = filterState.manual.items.filter((it) => it.enabled);
             if (enabled.length === 0) return null;
-            return enabled.some((needle) => matchesModelNeedle(modelName, needle, knownLowerSet));
+            const lower = (modelName || '').toLowerCase();
+            return enabled.some((item) => item.matchMode === 'exact' ? lower === item.name.toLowerCase() : matchesModelNeedle(modelName, item.name, knownLowerSet));
         }
-
         function matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet) {
             const rules = filterState.specialCases.filter((it) => it.enabled);
             if (rules.length === 0) return false;
@@ -2876,26 +2946,32 @@
             const creatorActive = filterState.creators.mode === 'custom';
             const variantActive = filterState.variants.mode === 'custom';
             const manualHit = matchesManualNameList(modelName, knownLowerSet);
-            const manualActive = manualHit !== null;
+            const manualIncludeActive = manualHit !== null && filterState.manual.includeMode === 'include';
+            const manualExcludeActive = manualHit !== null && filterState.manual.includeMode === 'exclude';
 
-            if (!creatorActive && !variantActive && !manualActive) return true;
-
+            const facetActive = creatorActive || variantActive;
             const creatorPass = !creatorActive || filterState.creators.selected.includes(creator);
             const variantPass = !variantActive || variantCats.some((c) => filterState.variants.selected.includes(c));
-            const manualPass = manualActive ? (filterState.manual.includeMode === 'include' ? manualHit : !manualHit) : true;
+            let pass = creatorPass && variantPass;
+            if (manualIncludeActive) {
+                pass = !facetActive ? manualHit : filterState.manual.combinator === 'and' ? pass && manualHit : pass || manualHit;
+            }
 
-            // Creator and Variant ALWAYS intersect cleanly (AND)
-            const facetPass = creatorPass && variantPass;
-            if (!manualActive) return facetPass;
-            if (filterState.manual.includeMode === 'exclude') return facetPass && manualPass;
-            if (filterState.manual.combinator === 'and') return facetPass && manualPass;
-            return creatorActive || variantActive ? facetPass || manualPass : manualPass;
+            // License links to the positive filters as a group, not to the exclusion list.
+            const license = filterState.license;
+            if (license.mode !== 'all') {
+                const licensePass = getModelLicenseStatus(modelName, variantName) === license.mode;
+                const otherActive = facetActive || manualIncludeActive;
+                pass = !otherActive ? licensePass : license.combinator === 'or' ? pass || licensePass : pass && licensePass;
+            }
+
+            return pass && (!manualExcludeActive || !manualHit);
         }
-
         function countActiveFilterSections() {
             let count = 0;
             if (filterState.creators.mode === 'custom') count++;
             if (filterState.variants.mode === 'custom') count++;
+            if (filterState.license.mode !== 'all') count++;
             if (filterState.manual.items.some((it) => it.enabled)) count++;
             if (filterState.specialCases.some((it) => it.enabled)) count++;
             if (filterState.numericRules.some((it) => it.enabled)) count++;
@@ -4733,11 +4809,92 @@ ${'<'}/script>
             panel.querySelectorAll('.aa-num-delete').forEach((el) => el.addEventListener('click', () => { filterState.numericRules.splice(Number(el.dataset.index), 1); refresh(); }));
         }
 
+        function renderLicenseFilterSection() {
+            const license = filterState.license;
+            const options = [['all', 'All licenses'], ['open', 'Open (open weights)'], ['proprietary', 'Proprietary (non-open)'], ['unknown', 'Unknown / N/A']];
+            return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+                    <strong>License</strong>
+                    <button type="button" id="aa-fp-license-link" style="${MINI_BTN};background:#1d4ed8;" title="AND = restrict positive filters to this license. OR = also include models with this license.">License Link: ${license.combinator.toUpperCase()}</button>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px 14px;">
+                    ${options.map(([id,label]) => '<label style="display:flex;align-items:center;gap:4px;"><input type="radio" name="aa-fp-license" value="' + id + '"' + (license.mode === id ? ' checked' : '') + '> ' + label + '</label>').join('')}
+                </div>
+                <div style="font-size:11px;color:#9ca3af;margin-top:6px;">Uses the leaderboard License column (open weights, not necessarily open-source). AND/OR links to Creator + Variant + Manual Include. Numeric ranges and Manual Exclude still apply; Special Cases remain always-show overrides.</div>
+            </div>`;
+        }
+
+        function getManualModelChoices(models, items, query = '', selectedOnly = false) {
+            const byName = new Map();
+            for (const name of models) {
+                if (typeof name !== 'string' || !name.trim()) continue;
+                const key = name.toLowerCase();
+                if (!byName.has(key)) byName.set(key, {name, known:true, enabled:false});
+            }
+            for (const item of items) {
+                if (!item || typeof item.name !== 'string') continue;
+                const key = item.name.toLowerCase();
+                const existing = byName.get(key);
+                byName.set(key, {name:existing?.name || item.name, known:existing?.known || false, enabled:Boolean(existing?.enabled || item.enabled), saved:true, matchMode:item.matchMode});
+            }
+            const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            return Array.from(byName.values()).filter((item) => (!selectedOnly || item.enabled) && words.every((word) => item.name.toLowerCase().includes(word))).sort((a,b) => a.name.localeCompare(b.name, undefined, {sensitivity:'base'}));
+        }
+
+        function setManualModelSelection(items, choices, enabled) {
+            const result = items.map((item) => ({...item}));
+            const index = new Map();
+            result.forEach((item,i) => { const key = item.name.toLowerCase(); if (!index.has(key)) index.set(key,[]); index.get(key).push(i); });
+            for (const choice of choices) {
+                const key = choice.name.toLowerCase();
+                const positions = index.get(key);
+                if (positions) {
+                    for (const i of positions) {
+                        result[i].enabled = enabled;
+                        if (enabled && choice.known) result[i].matchMode = 'exact';
+                    }
+                } else if (enabled) {
+                    index.set(key,[result.length]);
+                    result.push({name:choice.name,enabled:true,...(choice.known ? {matchMode:'exact'} : {})});
+                }
+            }
+            return result;
+        }
+
+        function manualModelChoices() {
+            return getManualModelChoices(getSortedModels(), filterState.manual.items, manualSearchTerm, manualSelectedOnly);
+        }
+
+        function renderManualModelChoices(choices) {
+            if (!choices.length) return '<span style="font-size:11px;color:#9ca3af;">No matching models.</span>';
+            return choices.map((choice) => '<label style="display:flex;align-items:flex-start;gap:5px;min-width:0;overflow-wrap:anywhere;padding:2px 0;"><input class="aa-fp-manual-cb" type="checkbox" value="' + escapeHtml(choice.name) + '"' + (choice.enabled ? ' checked' : '') + '><span>' + escapeHtml(choice.name) + (!choice.known ? ' <span style="color:#9ca3af;font-size:10px;">(saved name/keyword)</span>' : '') + '</span></label>').join('');
+        }
+
+        function updateManualSelectionUI(panel, refreshList = true) {
+            const choices = manualModelChoices();
+            const list = panel.querySelector('.aa-fp-manual-list');
+            const scroll = list.scrollTop;
+            if (refreshList) {
+                list.innerHTML = renderManualModelChoices(choices);
+                list.scrollTop = scroll;
+            } else {
+                const enabled = new Set(filterState.manual.items.filter((item) => item.enabled).map((item) => item.name.toLowerCase()));
+                list.querySelectorAll('.aa-fp-manual-cb').forEach((cb) => {cb.checked = enabled.has(cb.value.toLowerCase());});
+            }
+            const total = getManualModelChoices(getSortedModels(), filterState.manual.items).length;
+            const selected = getManualModelChoices(getSortedModels(), filterState.manual.items, '', true).length;
+            panel.querySelector('#aa-fp-manual-count').textContent = selected + '/' + total + ' selected';
+            panel.querySelector('#aa-fp-manual-result-count').textContent = choices.length + ' matching results';
+        }
+
         function renderFilterPanel(panel) {
             const prevBody = panel.querySelector('.aa-panel-scroll');
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
             const prevCreatorList = panel.querySelector('.aa-fp-creator-list');
             const prevCreatorTop = prevCreatorList ? prevCreatorList.scrollTop : 0;
+            const prevManualList = panel.querySelector('.aa-fp-manual-list');
+            const prevManualTop = prevManualList ? prevManualList.scrollTop : 0;
+            const focusedManual = prevManualList && prevManualList.contains(document.activeElement) ? document.activeElement.value : null;
 
             const presets = loadPresets();
             const presetNames = Object.keys(presets).sort((a, b) => a.localeCompare(b));
@@ -4757,7 +4914,7 @@ ${'<'}/script>
                     : allVariants.filter((v) => filterState.variants.selected.includes(v)).length;
 
             const allModels = getSortedModels();
-            const manualEnabledCount = filterState.manual.items.filter((i) => i.enabled).length;
+            const manualChoices = manualModelChoices();
             const specialEnabledCount = filterState.specialCases.filter((i) => i.enabled).length;
 
             panel.innerHTML = `
@@ -4797,6 +4954,7 @@ ${'<'}/script>
                     </div>
 
                     ${renderNumericFilterSection()}
+                    ${renderLicenseFilterSection()}
                     <!-- 1. Creator -->
                     <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
                         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
@@ -4847,40 +5005,33 @@ ${'<'}/script>
                     <!-- 3. Manual Model Name List -->
                     <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
                         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;">3. Manual Model Name (${manualEnabledCount}/${filterState.manual.items.length})</span>
+                            <span style="font-weight:700;">3. Manual Model Name (<span id="aa-fp-manual-count"></span>)</span>
                             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                                 <button type="button" id="aa-fp-manual-mode" style="${MINI_BTN};background:${
                                     filterState.manual.includeMode === 'include' ? '#065f46' : '#9a3412'
                                 };">${filterState.manual.includeMode === 'include' ? 'Mode: Include' : 'Mode: Exclude'}</button>
                                 <button type="button" id="aa-fp-manual-comb" style="${MINI_BTN};background:#1d4ed8;" title="Cara gabung Manual Name (Include) dengan filter Creator & Variant: OR = tambah ke hasil Creator+Variant; AND = wajib cocok semua">Manual Link: ${filterState.manual.combinator.toUpperCase()}</button>
-                                <button type="button" id="aa-fp-manual-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-fp-manual-none" style="${MINI_BTN}">Unselect All</button>
-                                <button type="button" id="aa-fp-manual-clear" style="${MINI_BTN};background:#7f1d1d;">Clear</button>
+                                <button type="button" id="aa-fp-manual-all" style="${MINI_BTN}">Select All Results</button>
+                                <button type="button" id="aa-fp-manual-none" style="${MINI_BTN}">Unselect All Results</button>
+                                <button type="button" id="aa-fp-manual-clear" style="${MINI_BTN};background:#7f1d1d;">Clear All</button>
                             </div>
                         </div>
-                        <div style="display:flex;gap:6px;margin-bottom:8px;">
-                            <input id="aa-fp-manual-input" list="aa-fp-model-datalist" type="text" placeholder="Type/paste model name (comma-separated supported)..." style="${INPUT_CSS};flex:1;" />
-                            <datalist id="aa-fp-model-datalist">
-                                ${allModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                            </datalist>
-                            <button type="button" id="aa-fp-manual-add" style="${MINI_BTN};background:#059669;border-color:#10b981;padding:4px 12px;">Add</button>
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+                            <input id="aa-fp-manual-search" type="search" placeholder="Search model names..." value="${escapeHtml(manualSearchTerm)}" style="${INPUT_CSS};flex:1;min-width:140px;">
+                            <label style="white-space:nowrap;"><input id="aa-fp-manual-selected-only" type="checkbox" ${manualSelectedOnly ? 'checked' : ''}> Selected only</label>
                         </div>
-                        <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
-                            ${
-                                filterState.manual.items.length === 0
-                                    ? '<span style="color:#9ca3af;font-size:11px;">No manual model names added (inactive).</span>'
-                                    : filterState.manual.items
-                                          .map(
-                                              (it, idx) => `
-                                        <span style="display:inline-flex;align-items:center;gap:5px;background:#111827;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:2px 8px;">
-                                            <input type="checkbox" class="aa-fp-manual-cb" data-idx="${idx}" ${it.enabled ? 'checked' : ''} />
-                                            <span>${escapeHtml(it.name)}</span>
-                                            <button type="button" class="aa-fp-manual-del" data-idx="${idx}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 2px;">×</button>
-                                        </span>`
-                                          )
-                                          .join('')
-                            }
+                        <div id="aa-fp-manual-result-count" style="color:#9ca3af;font-size:11px;margin-bottom:6px;"></div>
+                        <div class="aa-fp-manual-list" style="max-height:235px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px 8px;">
+                            ${renderManualModelChoices(manualChoices)}
                         </div>
+                        <div style="font-size:11px;color:#9ca3af;margin-top:6px;">Check or uncheck models directly. Bulk actions apply only to the current search results; Clear All removes every manual selection.</div>
+                        <details style="margin-top:6px;">
+                            <summary style="cursor:pointer;color:#9ca3af;">Optional: add custom names / legacy keywords</summary>
+                            <input id="aa-fp-manual-keyword" type="text" placeholder="Paste names or keywords, press Enter" style="${INPUT_CSS};box-sizing:border-box;width:100%;margin-top:5px;">
+                        </details>
+                        <datalist id="aa-fp-model-datalist">
+                            ${allModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                        </datalist>
                     </div>
 
                     <!-- 4. Special Cases -->
@@ -4929,12 +5080,28 @@ ${'<'}/script>
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
             const nextCreatorList = panel.querySelector('.aa-fp-creator-list');
             if (nextCreatorList && prevCreatorTop > 0) nextCreatorList.scrollTop = prevCreatorTop;
+            const nextManualList = panel.querySelector('.aa-fp-manual-list');
+            nextManualList.scrollTop = prevManualTop;
+            updateManualSelectionUI(panel, false);
+            if (focusedManual !== null) {
+                const checkbox = Array.from(nextManualList.querySelectorAll('.aa-fp-manual-cb')).find((el) => el.value === focusedManual);
+                if (checkbox) checkbox.focus({preventScroll:true});
+            }
 
             const refreshFilters = () => {
                 saveFilterState();
                 fullSync();
             };
             bindNumericFilterControls(panel, refreshFilters);
+            panel.querySelectorAll('input[name="aa-fp-license"]').forEach((el) => el.addEventListener('change', () => {
+                if (!el.checked) return;
+                filterState.license = normalizeLicenseFilter({...filterState.license, mode:el.value});
+                refreshFilters();
+            }));
+            panel.querySelector('#aa-fp-license-link').addEventListener('click', () => {
+                filterState.license.combinator = filterState.license.combinator === 'and' ? 'or' : 'and';
+                refreshFilters();
+            });
 
             panel.querySelector('#aa-panel-close').addEventListener('click', () => {
                 activePanel = null;
@@ -4944,6 +5111,8 @@ ${'<'}/script>
 
             panel.querySelector('#aa-fp-reset-all').addEventListener('click', () => {
                 filterState = createDefaultFilterState();
+                manualSearchTerm = '';
+                manualSelectedOnly = false;
                 saveActivePresetName('');
                 refreshFilters();
             });
@@ -5053,61 +5222,42 @@ ${'<'}/script>
                 filterState.manual.combinator = filterState.manual.combinator === 'or' ? 'and' : 'or';
                 refreshFilters();
             });
-            panel.querySelector('#aa-fp-manual-all').addEventListener('click', () => {
-                filterState.manual.items.forEach((it) => {
-                    it.enabled = true;
-                });
-                refreshFilters();
-            });
-            panel.querySelector('#aa-fp-manual-none').addEventListener('click', () => {
-                filterState.manual.items.forEach((it) => {
-                    it.enabled = false;
-                });
-                refreshFilters();
-            });
-            panel.querySelector('#aa-fp-manual-clear').addEventListener('click', () => {
-                filterState.manual.items = [];
-                refreshFilters();
-            });
-
-            const addManual = () => {
-                const raw = panel.querySelector('#aa-fp-manual-input').value;
-                const parts = raw.split(/[\n,]+/).map((s) => cleanText(s)).filter(Boolean);
-                if (parts.length === 0) return;
-                const existingLower = new Set(filterState.manual.items.map((it) => it.name.toLowerCase()));
-                for (const p of parts) {
-                    if (!existingLower.has(p.toLowerCase())) {
-                        filterState.manual.items.push({ name: p, enabled: true });
-                        existingLower.add(p.toLowerCase());
-                    }
-                }
+            const updateManual = (choices, enabled) => {
+                filterState.manual.items = setManualModelSelection(filterState.manual.items, choices, enabled);
+                updateManualSelectionUI(panel, manualSelectedOnly);
                 refreshFilters();
             };
-
-            panel.querySelector('#aa-fp-manual-add').addEventListener('click', addManual);
-            panel.querySelector('#aa-fp-manual-input').addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addManual();
-                }
+            panel.querySelector('#aa-fp-manual-search').addEventListener('input', (e) => {
+                manualSearchTerm = e.target.value;
+                panel.querySelector('.aa-fp-manual-list').scrollTop = 0;
+                updateManualSelectionUI(panel);
             });
-            panel.querySelectorAll('.aa-fp-manual-cb').forEach((cb) => {
-                cb.addEventListener('change', () => {
-                    const idx = parseInt(cb.dataset.idx, 10);
-                    if (filterState.manual.items[idx]) {
-                        filterState.manual.items[idx].enabled = cb.checked;
-                        refreshFilters();
-                    }
-                });
+            panel.querySelector('#aa-fp-manual-selected-only').addEventListener('change', (e) => {
+                manualSelectedOnly = e.target.checked;
+                updateManualSelectionUI(panel);
             });
-            panel.querySelectorAll('.aa-fp-manual-del').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                    const idx = parseInt(btn.dataset.idx, 10);
-                    if (!Number.isNaN(idx)) {
-                        filterState.manual.items.splice(idx, 1);
-                        refreshFilters();
-                    }
-                });
+            panel.querySelector('#aa-fp-manual-all').addEventListener('click', () => updateManual(manualModelChoices(), true));
+            panel.querySelector('#aa-fp-manual-none').addEventListener('click', () => updateManual(manualModelChoices(), false));
+            panel.querySelector('#aa-fp-manual-clear').addEventListener('click', () => {
+                filterState.manual.items = [];
+                updateManualSelectionUI(panel);
+                refreshFilters();
+            });
+            panel.querySelector('.aa-fp-manual-list').addEventListener('change', (e) => {
+                if (!e.target.matches('.aa-fp-manual-cb')) return;
+                const choice = manualModelChoices().find((item) => item.name === e.target.value);
+                if (choice) updateManual([choice], e.target.checked);
+            });
+            panel.querySelector('#aa-fp-manual-keyword').addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                const known = new Map(getSortedModels().map((name) => [name.toLowerCase(),name]));
+                const names = e.target.value.split(/[\n,]+/).map(cleanText).filter(Boolean).map((name) => ({name:known.get(name.toLowerCase()) || name,known:known.has(name.toLowerCase())}));
+                if (!names.length) return;
+                e.target.value = '';
+                filterState.manual.items = setManualModelSelection(filterState.manual.items, names, true);
+                updateManualSelectionUI(panel);
+                refreshFilters();
             });
 
             panel.querySelector('#aa-fp-special-all').addEventListener('click', () => {
@@ -6236,7 +6386,7 @@ ${'<'}/script>
                 if (getTable() !== table || !table.isConnected) return;
                 if ((showZakki && getActiveZakkiFields().some((f) => requiresAgentData(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && requiresAgentData(r.fieldId)))) requestCodingAgentsData();
 
-                if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
+                if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
                 } else {
                     harvestVariantSnapshotsFromVisibleDom(table);
