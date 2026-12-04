@@ -906,12 +906,20 @@
         }
 
         function parseMinutesValue(text) {
-            const cleaned = cleanText(text).replace(/\u2212/g, '-');
-            if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
-            const num = parseFloat(cleaned.replace(/,/g, '').replace(/m$/i, ''));
-            return Number.isFinite(num) ? num : null;
+            return parseDurationValue(text, 'minute');
         }
 
+        function parseDurationValue(text, unit) {
+            const cleaned = cleanText(text).replace(/\u2212/g, '-');
+            const match = cleaned.match(/^(-?[\d,]+(?:\.\d+)?)\s*(ms|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)?$/i);
+            if (!match) return null;
+            const value = Number(match[1].replace(/,/g, ''));
+            if (!Number.isFinite(value) || value < 0) return null;
+            const suffix = (match[2] || '').toLowerCase();
+            if (!suffix) return value;
+            const seconds = suffix === 'ms' ? value / 1000 : suffix.startsWith('h') ? value * 3600 : suffix.startsWith('m') ? value * 60 : value;
+            return unit === 'minute' ? seconds / 60 : seconds;
+        }
         function parseNumberValue(text) {
             const cleaned = cleanText(text).replace(/\u2212/g, '-');
             if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
@@ -919,7 +927,9 @@
             return Number.isFinite(num) ? num : null;
         }
 
-        function parseGenericSortNum(text) {
+        function parseGenericSortNum(text, colId = '') {
+            if (colId === 'timePerTask' || colId === 'intelligenceIndexTimePerTask') return parseDurationValue(text, 'minute');
+            if (colId === 'timeToFirstToken' || colId === 'timeToFirstAnswerToken') return parseDurationValue(text, 'second');
             const cleaned = cleanText(text).replace(/\u2212/g, '-');
             if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
             const m = cleaned.match(/^\$?\s*(-?[\d,]+(?:\.\d+)?)\s*([kKmMbB])?(?:%|s|m|x|\/s)?$/);
@@ -1071,7 +1081,7 @@
                 text = String(val);
             } else {
                 text = String(val);
-                num = parseGenericSortNum(text);
+                num = parseGenericSortNum(text, colId);
             }
 
             return {
@@ -1436,9 +1446,9 @@
             const timeRaw = readColumnValueFromReactRow(row, orig, 'timePerTask');
             const time = typeof timeRaw === 'number' && Number.isFinite(timeRaw) ? timeRaw : null;
             const speedRaw = readColumnValueFromReactRow(row, orig, 'outputSpeed');
-            const avgTokS = typeof speedRaw === 'number' && Number.isFinite(speedRaw) ? speedRaw : prev ? prev.avgTokS : undefined;
+            const avgTokS = typeof speedRaw === 'number' && Number.isFinite(speedRaw) ? speedRaw : speedRaw === undefined && prev ? prev.avgTokS : null;
 
-            const nativeCells = new Map(prev && prev.nativeCells ? prev.nativeCells : []);
+            const nativeCells = new Map();
             for (const nf of getAllAvailableNativeFields()) {
                 const rawVal = readColumnValueFromReactRow(row, orig, nf.colId);
                 if (rawVal !== undefined || nf.colId === 'actions') {
@@ -1599,7 +1609,7 @@
             }
         }
 
-        function harvestFromVisibleDom(table) {
+        function harvestFromVisibleDom(table, { preferReact = false } = {}) {
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return false;
 
@@ -1627,7 +1637,7 @@
             const tbEntry = colIdAtIdx.find((c) => c.colId === 'terminalbench-4-0');
             const tb41Entry = colIdAtIdx.find((c) => c.colId === 'terminalbench-4-1');
             const costEntry = colIdAtIdx.find((c) => c.colId === 'intelligenceIndexCostPerTask');
-            const timeEntry = colIdAtIdx.find((c) => c.colId === 'timePerTask');
+            const timeEntry = colIdAtIdx.find((c) => c.colId === 'timePerTask' || c.colId === 'intelligenceIndexTimePerTask');
             const speedEntry = colIdAtIdx.find((c) => c.colId === 'outputSpeed');
 
             let currentParentName = '';
@@ -1660,7 +1670,7 @@
                         const cell = {
                             text: txt || '--',
                             html: html || `<div class="text-center">${escapeHtml(txt || '--')}</div>`,
-                            num: parseGenericSortNum(txt),
+                            num: preferReact && Number.isFinite(nativeCells.get(colMeta.colId)?.num) ? nativeCells.get(colMeta.colId).num : parseGenericSortNum(txt, colMeta.colId),
                         };
                         nativeCells.set(colMeta.colId, cell);
                         if (colMeta.colId === 'contextWindowTokens' || colMeta.colId === 'isOpenWeights') {
@@ -1670,12 +1680,12 @@
                     }
                 }
 
-                const fcVal = fcEntry && nativeTds[fcEntry.idx] ? parsePercentValue(nativeTds[fcEntry.idx].textContent) : prev ? prev.fc : null;
-                const tbVal = tbEntry && nativeTds[tbEntry.idx] ? parsePercentValue(nativeTds[tbEntry.idx].textContent) : prev ? prev.tb : null;
-                const tb41Val = tb41Entry && nativeTds[tb41Entry.idx] ? parsePercentValue(nativeTds[tb41Entry.idx].textContent) : prev ? prev.tb41 : null;
-                const costVal = costEntry && nativeTds[costEntry.idx] ? parseCurrencyValue(nativeTds[costEntry.idx].textContent) : prev ? prev.cost : null;
-                const timeVal = timeEntry && nativeTds[timeEntry.idx] ? parseMinutesValue(nativeTds[timeEntry.idx].textContent) : prev ? prev.time : null;
-                const avgVal = speedEntry && nativeTds[speedEntry.idx] ? parseNumberValue(nativeTds[speedEntry.idx].textContent) : prev ? prev.avgTokS : undefined;
+                const fcVal = preferReact && prev && Number.isFinite(prev.fc) ? prev.fc : fcEntry && nativeTds[fcEntry.idx] ? parsePercentValue(nativeTds[fcEntry.idx].textContent) : prev ? prev.fc : null;
+                const tbVal = preferReact && prev && Number.isFinite(prev.tb) ? prev.tb : tbEntry && nativeTds[tbEntry.idx] ? parsePercentValue(nativeTds[tbEntry.idx].textContent) : prev ? prev.tb : null;
+                const tb41Val = preferReact && prev && Number.isFinite(prev.tb41) ? prev.tb41 : tb41Entry && nativeTds[tb41Entry.idx] ? parsePercentValue(nativeTds[tb41Entry.idx].textContent) : prev ? prev.tb41 : null;
+                const costVal = preferReact && prev && Number.isFinite(prev.cost) ? prev.cost : costEntry && nativeTds[costEntry.idx] ? parseCurrencyValue(nativeTds[costEntry.idx].textContent) : prev ? prev.cost : null;
+                const timeVal = preferReact && prev && Number.isFinite(prev.time) ? prev.time : timeEntry && nativeTds[timeEntry.idx] ? parseMinutesValue(nativeTds[timeEntry.idx].textContent) : prev ? prev.time : null;
+                const avgVal = preferReact && prev && Number.isFinite(prev.avgTokS) ? prev.avgTokS : speedEntry && nativeTds[speedEntry.idx] ? parseNumberValue(nativeTds[speedEntry.idx].textContent) : prev ? prev.avgTokS : undefined;
                 const hasIntel = Boolean((fcEntry && (tb41Entry || tbEntry)) || (prev && prev.hasIntel));
 
                 rowDataCache.set(key, {
@@ -1720,7 +1730,7 @@
         async function ensureDataHarvested(table) {
             if (IS_EXPORTED_SNAPSHOT && snapshotInitialized) return;
             const reactOk = harvestFromReactTable(table, { populateSnapshots: false });
-            harvestFromVisibleDom(table);
+            harvestFromVisibleDom(table, { preferReact: reactOk });
             if (reactOk || !needsIntelligenceDomFallback(table)) return;
 
             // Fallback: toggle Intelligence group once if React Fiber wasn't found
@@ -2161,7 +2171,7 @@
             const td = nativeTds[nativeSort.domIdx];
             if (!td) return null;
             const txt = cleanText(td.textContent);
-            const num = parseGenericSortNum(txt);
+            const num = parseGenericSortNum(txt, nativeSort.colId);
             return num !== null ? num : txt && txt !== '--' ? txt.toLowerCase() : null;
         }
 
@@ -2433,6 +2443,32 @@
 
             if (!skipSync) await fullSync();
             return true;
+        }
+
+        async function restoreExpandedModels(table, expandedNames) {
+            removeAllSubstituteRows(table);
+            if (!IS_EXPORTED_SNAPSHOT) restoreOriginalDomOrder(table, true);
+            const previousSyncing = isSyncing;
+            isSyncing = true;
+            try {
+                const buttons = getExpandButtons(table);
+                for (let i = 0; i < buttons.length; i += 35) {
+                    for (const btn of buttons.slice(i, i + 35)) {
+                        if (!btn.isConnected) continue;
+                        const tr = btn.closest('tr');
+                        const desired = expandedNames.has(getRowModelAndVariant(tr).modelName);
+                        if ((btn.getAttribute('aria-expanded') === 'true') === desired) continue;
+                        if (IS_EXPORTED_SNAPSHOT) setSnapshotRowExpanded(table, tr, desired, true);
+                        else btn.click();
+                    }
+                    await waitFrames(1);
+                }
+                const restored = await waitForCondition(() => getExpandButtons(table).every((btn) => (btn.getAttribute('aria-expanded') === 'true') === expandedNames.has(getRowModelAndVariant(btn.closest('tr')).modelName)), 5000, 50);
+                if (!restored) throw new Error('Expansion state restore timed out');
+            } finally {
+                if (tableObserver) tableObserver.takeRecords();
+                isSyncing = previousSyncing;
+            }
         }
 
         async function toggleExpandAll(forceExpand = null) {
@@ -2945,31 +2981,21 @@
             return { t: 's', v: url, l: { Target: url, Tooltip: url } };
         }
 
-        function buildCellForExport(td) {
+        function buildCellForExport(td, rawCell = null) {
             if (!td) return buildExcelCell('');
             const zakkiCol = td.getAttribute(ATTRS.zakkiCol);
-            if (
-                zakkiCol === 'custom:cai-per-cost' ||
-                zakkiCol === 'custom:cost-per-time' ||
-                zakkiCol === 'custom:avg-tok-min' ||
-                zakkiCol === 'custom:total-tok-out'
-            ) {
-                const rawScore = td.getAttribute(ATTRS.sortVal);
-                if (rawScore !== null && rawScore !== '') {
-                    const num = parseFloat(rawScore);
-                    if (Number.isFinite(num)) {
-                        let fmt = '#,##0';
-                        if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
-                        else if (zakkiCol === 'custom:cost-per-time') fmt = Math.abs(num) < 0.1 ? '$#,##0.0000" / min"' : '$#,##0.00" / min"';
-                        return { t: 'n', v: num, z: fmt };
-                    }
-                }
-                return { t: 's', v: cleanText(td.textContent) || '--' };
-            }
-            return buildExcelCell(td.textContent);
+            const rawScore = td.getAttribute(ATTRS.sortVal);
+            const num = rawScore !== null && rawScore !== '' ? Number(rawScore) : rawCell?.num;
+            const display = buildExcelCell(td.textContent);
+            if (!Number.isFinite(num)) return display;
+            let fmt = display.z || '0.########';
+            if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
+            else if (zakkiCol === 'custom:cost-per-time') fmt = Math.abs(num) < 0.1 ? '$#,##0.0000" / min"' : '$#,##0.00" / min"';
+            else if (zakkiCol === 'custom:avg-tok-min' || zakkiCol === 'custom:total-tok-out' || zakkiCol === 'native:contextWindowTokens') fmt = '#,##0';
+            else if (display.t === 's') return display;
+            return { t: 'n', v: fmt.includes('%') ? num / 100 : num, z: fmt };
         }
-
-        async function exportToXlsx() {
+        async function exportToXlsx({ allVariants = true } = {}) {
             if (typeof XLSX === 'undefined') {
                 alert('SheetJS (XLSX) belum termuat. Silakan refresh halaman.');
                 return;
@@ -2977,10 +3003,12 @@
             const table = getTable();
             if (!table) return;
 
+            const previousExpanded = new Set(getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName));
             isBusy = true;
             try {
+                updateFloatingUI('Preparing XLSX...');
                 const expandState = getExpandState(table);
-                if (expandState.collapsed.length > 0) {
+                if (allVariants && expandState.collapsed.length > 0) {
                     updateFloatingUI('Expanding all rows...');
                     await setAllRowsExpanded(table, true, { skipSync: true });
                 }
@@ -3029,12 +3057,12 @@
                         colExportPlan.push({ domIdx, kind: 'actions' });
                     } else {
                         excelHeaders.push(name);
-                        colExportPlan.push({ domIdx, kind: 'metric' });
+                        colExportPlan.push({ domIdx, kind: 'metric', colId: colAttr ? null : (findColIdFromThFiber(th) || inferColIdFromHeaderName(name)) });
                     }
                 });
 
                 const tbody = table.querySelector('tbody');
-                const trs = getRealBodyRows(tbody);
+                const trs = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.snapCollapsed}="1"])`));
                 const sheetRows = [];
                 let currentParent = null;
 
@@ -3053,9 +3081,10 @@
                         currentParent = null;
                         if (isHidden) continue;
 
+                        const selectedVariant = tr.getAttribute(ATTRS.subVariant) || info.variantName;
                         const variantText =
-                            info.variantName && info.variantName !== '__standalone__' && info.variantName !== '__default__'
-                                ? info.variantName
+                            selectedVariant && selectedVariant !== '__standalone__' && selectedVariant !== '__default__'
+                                ? selectedVariant
                                 : '';
                         const rowCells = [];
                         for (const p of colExportPlan) {
@@ -3065,7 +3094,7 @@
                                 const urls = extractFurtherAnalysisUrls(tds[p.domIdx]);
                                 rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
                             } else {
-                                rowCells.push(buildCellForExport(tds[p.domIdx]));
+                                rowCells.push(buildCellForExport(tds[p.domIdx], p.colId ? rowDataCache.get(`${info.modelName}|||${selectedVariant}`)?.nativeCells?.get(p.colId) : null));
                             }
                         }
                         sheetRows.push(rowCells);
@@ -3089,7 +3118,7 @@
                                 const urls = extractFurtherAnalysisUrls(sourceTd);
                                 rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
                             } else {
-                                rowCells.push(buildCellForExport(sourceTd));
+                                rowCells.push(buildCellForExport(sourceTd, p.colId ? rowDataCache.get(`${modelName}|||${info.variantName}`)?.nativeCells?.get(p.colId) : null));
                             }
                         }
                         sheetRows.push(rowCells);
@@ -3118,9 +3147,19 @@
                 XLSX.utils.book_append_sheet(wb, ws, 'Models Leaderboard');
                 const { fileStamp } = formatExportTimestamp();
                 XLSX.writeFile(wb, `artificialanalysis-models-${fileStamp}.xlsx`);
+            } catch (err) {
+                console.error('[AA Helper] XLSX export failed:', err);
+                alert(`Gagal export XLSX: ${err?.message || err}`);
             } finally {
-                isBusy = false;
-                updateFloatingUI();
+                try {
+                    if (allVariants) await restoreExpandedModels(table, previousExpanded);
+                } catch (err) {
+                    console.warn('[AA Helper] Could not restore expanded rows:', err);
+                } finally {
+                    isBusy = false;
+                    await fullSync();
+                    updateFloatingUI();
+                }
             }
         }
 
@@ -3312,7 +3351,9 @@
                     tr.querySelector(`td[${ATTRS.origColIdx}="${colIdx}"]`) ||
                     (fallbackParentTr && fallbackParentTr.querySelector(`td[${ATTRS.origColIdx}="${colIdx}"]`));
                 const txt = cleanText(td ? td.textContent : '');
-                const num = parseGenericSortNum(txt);
+                const header = table.querySelector(`thead th[${ATTRS.origColIdx}="${colIdx}"]`);
+                const colId = header && inferColIdFromHeaderName(cleanText(header.textContent));
+                const num = parseGenericSortNum(txt, colId);
                 return num !== null ? num : txt && txt !== '--' ? txt.toLowerCase() : null;
             };
 
@@ -5394,9 +5435,13 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const exportBtn = mkBtn('aa-helper-export-btn', 'Export tabel yang terlihat ke Excel (.xlsx)', () => {
-                if (!isBusy) exportToXlsx();
+            const exportBtn = mkBtn('aa-helper-export-btn', 'Export semua variant yang cocok dengan filter ke Excel', () => {
+                if (!isBusy) exportToXlsx({ allVariants: true });
             });
+            const exportViewBtn = mkBtn('aa-helper-export-view-btn', 'Export tampilan saat ini ke Excel tanpa expand semua model', () => {
+                if (!isBusy) exportToXlsx({ allVariants: false });
+            });
+            exportViewBtn.textContent = 'Export View .xlsx';
 
             const configBtn = mkBtn('aa-helper-config-btn', 'Extract / Upload Config (.json) untuk sinkronisasi antar device', () => {
                 configPanelStatus = null;
@@ -5415,6 +5460,7 @@ ${'<'}/script>
                 priorityToggleBtn,
                 priorityBtn,
                 exportBtn,
+                exportViewBtn,
             ];
             if (!IS_EXPORTED_SNAPSHOT) {
                 const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export halaman interaktif offline (.html)', () => {
@@ -5440,6 +5486,7 @@ ${'<'}/script>
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
             const exportBtn = document.getElementById('aa-helper-export-btn');
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
+            const exportViewBtn = document.getElementById('aa-helper-export-view-btn');
             const configBtn = document.getElementById('aa-helper-config-btn');
             if (!expandBtn || !zakkiBtn || !nativeBtn || !fieldsBtn || !filterBtn || !exportBtn) return;
 
@@ -5447,7 +5494,7 @@ ${'<'}/script>
             const state = getExpandState(table);
             const busy = isBusy || Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportWebBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportViewBtn, exportWebBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
@@ -5496,7 +5543,8 @@ ${'<'}/script>
             }
 
             exportBtn.disabled = state.total === 0 && !table;
-            exportBtn.textContent = 'Export .xlsx';
+            exportBtn.textContent = 'Export All .xlsx';
+            if (exportViewBtn) exportViewBtn.disabled = !table;
             if (exportWebBtn) {
                 exportWebBtn.disabled = state.total === 0 && !table;
                 exportWebBtn.textContent = 'Export Web (.html)';
