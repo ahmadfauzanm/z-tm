@@ -465,7 +465,8 @@
         function normalizeNumericRules(raw) {
             if (!Array.isArray(raw)) return [];
             const parseBound = (v) => v === null || v === undefined || v === '' ? null : typeof v === 'number' && Number.isFinite(v) ? v : null;
-            return raw.filter((rule) => rule && typeof rule.fieldId === 'string' && getFieldMeta(rule.fieldId) && !['native:actions', 'native:isOpenWeights'].includes(rule.fieldId)).map((rule) => ({
+            const validBound = (v) => v === null || v === undefined || v === '' || (typeof v === 'number' && Number.isFinite(v));
+            return raw.filter((rule) => rule && validBound(rule.min) && validBound(rule.max) && typeof rule.fieldId === 'string' && getFieldMeta(rule.fieldId) && !['native:actions', 'native:isOpenWeights'].includes(rule.fieldId)).map((rule) => ({
                 fieldId: rule.fieldId,
                 min: parseBound(rule.min),
                 max: parseBound(rule.max),
@@ -567,6 +568,7 @@
         const discoveredCreators = new Set();
         const discoveredVariants = new Set(BASE_VARIANT_ORDER);
         const discoveredModels = new Set();
+        const sanitizedHtmlCache = new Map();
 
         function createAgentScoreStore() {
             return { exact: new Map(), lower: new Map() };
@@ -708,6 +710,10 @@
         let customSortCol = null; // fieldId | null
         let customSortDir = null; // 'desc' | 'asc' | null
         let customSortExtras = []; // Shift-click secondary sort keys
+        if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialCustomSort)) {
+            const validSorts = cfg.initialCustomSort.filter((sort) => sort && typeof sort.id === 'string' && zakkiFieldsConfig.enabled.includes(sort.id) && ['asc','desc'].includes(sort.dir));
+            if (showZakki && validSorts.length) { customSortCol = validSorts[0].id; customSortDir = validSorts[0].dir; customSortExtras = validSorts.slice(1); }
+        }
         let nativeSortOrigColIdx = null;
         let nativeSortDir = null;
         let isBusy = false;
@@ -854,6 +860,7 @@
             variantSnapshotCache.clear();
             discoveredCreators.clear();
             discoveredModels.clear();
+            sanitizedHtmlCache.clear();
             discoveredVariants.clear();
             BASE_VARIANT_ORDER.forEach((v) => discoveredVariants.add(v));
         }
@@ -1858,7 +1865,7 @@
                     const td = nativeTds[colMeta.idx] || (info.isChild && currentParentTds ? currentParentTds[colMeta.idx] : null);
                     if (!td) continue;
                     const txt = cleanText(td.textContent);
-                    const html = td.innerHTML;
+                    const html = sanitizeCopiedHtml(td.innerHTML);
                     if (colMeta.colId === 'actions') {
                         const cell = { text: txt, html, num: null, isActions: true };
                         nativeCells.set('actions', cell);
@@ -2715,7 +2722,7 @@
                     updateFloatingUI(`${shouldExpand ? 'Expanding' : 'Collapsing'} ${Math.min(i + CHUNK, targets.length)}/${targets.length}...`);
                     await waitFrames(2);
                 }
-                if (!await waitForCondition(() => table.isConnected && getExpandButtons(table).every((btn) => (btn.getAttribute('aria-expanded') === 'true') === shouldExpand), 5000, 50)) throw new Error('Timed out changing model expansion state');
+                if (!await waitForCondition(() => table.isConnected && getExpandButtons(table).length >= state.total && getExpandButtons(table).every((btn) => (btn.getAttribute('aria-expanded') === 'true') === shouldExpand && (!shouldExpand || isChildRow(btn.closest('tr')?.nextElementSibling || document.createElement('tr')))), 5000, 50)) throw new Error('Timed out changing model expansion state');
                 await waitFrames(1);
             } finally {
                 if (tableObserver) tableObserver.takeRecords();
@@ -2939,7 +2946,7 @@
                     const nativeTds = Array.from(c.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
                     const byColName = new Map();
                     for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
-                        byColName.set(nativeColNames[i], nativeTds[i].innerHTML);
+                        byColName.set(nativeColNames[i], sanitizeCopiedHtml(nativeTds[i].innerHTML));
                     }
                     const intelText = intelColIdx > 0 && nativeTds[intelColIdx] ? cleanText(nativeTds[intelColIdx].textContent) : '';
                     const intelParsed = intelText ? parseFloat(intelText) : NaN;
@@ -3262,14 +3269,8 @@
             let providersUrl = '';
             for (const a of td.querySelectorAll('a[href]')) {
                 const href = a.getAttribute('href') || '';
-                let fullUrl = href;
-                if (!/^https?:\/\//i.test(href)) {
-                    try {
-                        fullUrl = new URL(href, baseOrigin).href;
-                    } catch {
-                        fullUrl = `${baseOrigin}${href.startsWith('/') ? '' : '/'}${href}`;
-                    }
-                }
+                const fullUrl = absolutizeUrl(href, baseOrigin);
+                if (!/^https?:\/\//i.test(fullUrl)) continue;
                 if (cleanText(a.textContent).toLowerCase().includes('provider') || fullUrl.includes('/providers')) {
                     providersUrl = fullUrl;
                 } else {
@@ -3284,7 +3285,7 @@
             return { t: 's', v: url, l: { Target: url, Tooltip: url } };
         }
 
-        function buildCellForExport(td, rawCell = null) {
+        function buildCellForExport(td, rawCell = null, nativeColId = null) {
             if (!td) return buildExcelCell('');
             const zakkiCol = td.getAttribute(ATTRS.zakkiCol);
             const rawScore = td.getAttribute(ATTRS.sortVal);
@@ -3294,7 +3295,8 @@
             let fmt = display.z || '0.########';
             if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
             else if (zakkiCol === 'custom:cost-per-time') fmt = Math.abs(num) < 0.1 ? '$#,##0.0000" / min"' : '$#,##0.00" / min"';
-            else if (zakkiCol === 'custom:avg-tok-min' || zakkiCol === 'custom:total-tok-out' || zakkiCol === 'native:contextWindowTokens') fmt = '#,##0';
+            else if (zakkiCol === 'custom:avg-tok-min' || zakkiCol === 'custom:total-tok-out' || zakkiCol === 'native:contextWindowTokens' || nativeColId === 'contextWindowTokens') fmt = '#,##0';
+            else if (['timePerTask','intelligenceIndexTimePerTask','timeToFirstAnswerToken','timeToFirstToken'].includes(nativeColId || zakkiCol?.slice(7))) fmt = '0.00';
             else if (display.t === 's') return display;
             return { t: 'n', v: fmt.includes('%') ? num / 100 : num, z: fmt };
         }
@@ -3400,7 +3402,7 @@
                                 const urls = extractFurtherAnalysisUrls(tds[p.domIdx]);
                                 rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
                             } else {
-                                rowCells.push(buildCellForExport(tds[p.domIdx], p.colId ? rowDataCache.get(`${info.modelName}|||${selectedVariant}`)?.nativeCells?.get(p.colId) : null));
+                                rowCells.push(buildCellForExport(tds[p.domIdx], p.colId ? rowDataCache.get(`${info.modelName}|||${selectedVariant}`)?.nativeCells?.get(p.colId) : null, p.colId));
                             }
                         }
                         sheetRows.push(rowCells);
@@ -3424,7 +3426,7 @@
                                 const urls = extractFurtherAnalysisUrls(sourceTd);
                                 rowCells.push(buildUrlCell(urls.modelUrl), buildUrlCell(urls.providersUrl));
                             } else {
-                                rowCells.push(buildCellForExport(sourceTd, p.colId ? rowDataCache.get(`${modelName}|||${info.variantName}`)?.nativeCells?.get(p.colId) : null));
+                                rowCells.push(buildCellForExport(sourceTd, p.colId ? rowDataCache.get(`${modelName}|||${info.variantName}`)?.nativeCells?.get(p.colId) : null, p.colId));
                             }
                         }
                         sheetRows.push(rowCells);
@@ -3821,6 +3823,15 @@
                 if (el.matches('a[target="_blank"]')) el.setAttribute('rel', 'noopener noreferrer');
             });
         }
+        function sanitizeCopiedHtml(raw) {
+            if (!raw) return '';
+            if (sanitizedHtmlCache.has(raw)) return sanitizedHtmlCache.get(raw);
+            const sanitized = absolutizeHtmlFragment(raw);
+            if (sanitizedHtmlCache.size >= 2048) sanitizedHtmlCache.delete(sanitizedHtmlCache.keys().next().value);
+            sanitizedHtmlCache.set(raw, sanitized);
+            return sanitized;
+        }
+
         function absolutizeHtmlFragment(html) {
             if (!html) return '';
             const tpl = document.createElement('template');
@@ -4213,6 +4224,7 @@
                     initialFilterEnabled: includeConfig ? filterEnabled : true,
                     initialPriorityEnabled: includeConfig ? priorityEnabled : true,
                     initialAnalysisPrefs: includeConfig ? analysisPrefs : normalizeAnalysisPrefs(null),
+                    initialCustomSort: includeConfig ? getCustomSortFields() : [],
                     initialAgentStatus: codingAgentsStatus,
                     initialAgentLastSuccessAt: codingAgentsLastSuccessAt,
                 };
@@ -5740,8 +5752,13 @@ ${'<'}/script>
 
         function applyConditionalFormatting(table) {
             if (!table) return;
-            for (const field of getActiveZakkiFields()) {
-                const cells = Array.from(table.querySelectorAll('tbody td')).filter((td) => td.getAttribute(ATTRS.zakkiCol) === field.id);
+            const byField = new Map();
+            for (const td of table.querySelectorAll(`tbody td[${ATTRS.zakkiCol}]`)) {
+                const id = td.getAttribute(ATTRS.zakkiCol);
+                if (!byField.has(id)) byField.set(id, []);
+                byField.get(id).push(td);
+            }
+            for (const cells of byField.values()) {
                 for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
                 if (!analysisPrefs.heatmap) continue;
                 const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
@@ -5767,6 +5784,7 @@ ${'<'}/script>
         }
 
         function renderAnalysisPanel(panel) {
+            const previousScroll = panel.querySelector('.aa-panel-scroll')?.scrollTop || 0;
             const rows = getVisibleAnalysisRows(getTable());
             const frontier = computeParetoFrontier(rows);
             const valid = rows.filter((row) => Number.isFinite(row.quality) && Number.isFinite(row.cost));
@@ -5835,6 +5853,8 @@ ${'<'}/script>
                     <section><strong>Historical comparison</strong><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" id="aa-an-save-baseline" style="${MINI_BTN}">Save current baseline</button><button type="button" id="aa-an-clear-baseline" style="${MINI_BTN}">Clear baseline</button></div>${baselineHtml}</section>
                 </div>`;
             panel.querySelector('#aa-panel-close').addEventListener('click', () => { activePanel = null; renderActivePanel(); updateFloatingUI(); });
+            const scroll = panel.querySelector('.aa-panel-scroll');
+            if (scroll) scroll.scrollTop = previousScroll;
             panel.querySelector('#aa-an-apply').addEventListener('click', () => {
                 const weightInput = panel.querySelector('#aa-an-weight');
                 if (weightInput.value === '' || !weightInput.validity.valid) { alert('FrontierCode weight must be between 0 and 100.'); return; }
@@ -5857,6 +5877,7 @@ ${'<'}/script>
                 comparisonKeys.clear(); selected.forEach((key) => comparisonKeys.add(key)); renderAnalysisPanel(panel);
             });
             panel.querySelector('#aa-an-save-baseline').addEventListener('click', () => {
+                if (!valid.length) { alert('No comparable numeric rows to save.'); return; }
                 const serialized = JSON.stringify({version:1,timestamp:new Date().toISOString(),method:getAnalysisMethodSignature(),rows:valid.map(({key,quality,cost})=>({key,quality,cost}))});
                 safeSetStorage(KEYS.analysisBaseline,serialized);
                 if (safeGetStorage(KEYS.analysisBaseline) !== serialized) alert('Could not save baseline (storage unavailable or quota exceeded).');
@@ -5872,7 +5893,7 @@ ${'<'}/script>
                     <button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button>
                 </div>
                 <div class="aa-panel-scroll" style="padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;">
-                    <label><input type="checkbox" id="aa-snapshot-config" checked> Include personal filters, presets and priority order</label>
+                    <label><input type="checkbox" id="aa-snapshot-config" checked> Include personal filters, presets, priorities, field order and analysis preferences</label>
                     <label><input type="checkbox" id="aa-snapshot-all" checked> Include all model groups (unchecked: groups passing current filter, including all their variants)</label>
                     <label><input type="checkbox" id="aa-snapshot-offline"> Offline mode: embed SheetJS, inline accessible styles, block external asset requests</label>
                     <div style="color:#9ca3af;font-size:11px;">Offline export requires internet while creating the file; remote logos/fonts may be omitted and appearance can differ. Lightweight export can load external assets. Review sharing settings first.</div>
