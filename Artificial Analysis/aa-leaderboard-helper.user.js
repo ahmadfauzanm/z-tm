@@ -28,6 +28,8 @@
             priorityModels: `${SNAP_PREFIX}priority_models`,
             filterEnabled: `${SNAP_PREFIX}filter_enabled`,
             priorityEnabled: `${SNAP_PREFIX}priority_enabled`,
+            analysisPrefs: `${SNAP_PREFIX}analysis_prefs`,
+            analysisBaseline: `${SNAP_PREFIX}analysis_baseline`,
         };
 
         const ATTRS = {
@@ -152,6 +154,11 @@
                 bold: false,
             },
         ];
+
+        CUSTOM_FIELDS.push(
+            { id: 'custom:agent-count', kind: 'custom', label: 'Coding Agent Count', subLabel: '', tooltip: 'Number of distinct agents with a Coding Agent Index score', minWidth: '125px', bold: false },
+            { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
+        );
 
         const NATIVE_GROUP_FALLBACK_ORDER = ['Intelligence', 'Price', 'Speed', 'Latency', 'Features', 'Other'];
         const discoveredNativeGroupOrder = [...NATIVE_GROUP_FALLBACK_ORDER];
@@ -659,6 +666,33 @@
             return true;
         })();
 
+        function normalizeAnalysisPrefs(raw) {
+            const validField = (id, fallback) => typeof id === 'string' && getFieldMeta(id) && !['native:actions', 'native:isOpenWeights'].includes(id) ? id : fallback;
+            const formulaField = (id, fallback) => id === 'custom:formula' ? fallback : validField(id, fallback);
+            const widths = Object.create(null);
+            for (const [id, val] of Object.entries(raw?.widths || {})) if (typeof id === 'string' && getFieldMeta(id) && Number.isFinite(val) && val >= 70 && val <= 500) widths[id] = Math.round(val);
+            return {
+                agentMode: ['best', 'mean', 'median', 'specific'].includes(raw?.agentMode) ? raw.agentMode : 'best',
+                agentName: typeof raw?.agentName === 'string' ? raw.agentName.trim() : '',
+                frontierWeight: Number.isFinite(raw?.frontierWeight) ? Math.max(0, Math.min(100, raw.frontierWeight)) : 50,
+                heatmap: raw?.heatmap === true,
+                qualityField: validField(raw?.qualityField, 'custom:cai'),
+                costField: validField(raw?.costField, 'native:intelligenceIndexCostPerTask'),
+                formula: { left: formulaField(raw?.formula?.left, 'custom:cai'), right: formulaField(raw?.formula?.right, 'native:intelligenceIndexCostPerTask'), op: ['+', '-', '*', '/'].includes(raw?.formula?.op) ? raw.formula.op : '/' },
+                widths,
+            };
+        }
+
+        let analysisPrefs = (() => {
+            try {
+                const raw = safeGetStorage(KEYS.analysisPrefs);
+                if (raw) return normalizeAnalysisPrefs(JSON.parse(raw));
+            } catch { /* use defaults */ }
+            return normalizeAnalysisPrefs(IS_EXPORTED_SNAPSHOT ? cfg.initialAnalysisPrefs : null);
+        })();
+        const comparisonKeys = new Set();
+        function saveAnalysisPrefs() { safeSetStorage(KEYS.analysisPrefs, JSON.stringify(analysisPrefs)); }
+
         function savePriorityModels() {
             safeSetStorage(KEYS.priorityModels, JSON.stringify(priorityModels));
         }
@@ -1073,13 +1107,14 @@
             return String(Math.round(val));
         }
 
-        function computeFronTerIndex(fc, tb41) {
-            if (fc === null || tb41 === null || !Number.isFinite(fc) || !Number.isFinite(tb41)) return null;
-            return 0.5 * fc + 0.5 * tb41;
+        function computeFronTerIndex(fc, tb41, frontierWeight = 0.5) {
+            if (!Number.isFinite(frontierWeight) || frontierWeight < 0 || frontierWeight > 1) return null;
+            if ((frontierWeight > 0 && !Number.isFinite(fc)) || (frontierWeight < 1 && !Number.isFinite(tb41))) return null;
+            return frontierWeight * (Number.isFinite(fc) ? fc : 0) + (1 - frontierWeight) * (Number.isFinite(tb41) ? tb41 : 0);
         }
 
-        function computeFronTerPerCost(fc, tb41, cost) {
-            const ft = computeFronTerIndex(fc, tb41);
+        function computeFronTerPerCost(fc, tb41, cost, frontierWeight = 0.5) {
+            const ft = computeFronTerIndex(fc, tb41, frontierWeight);
             if (ft === null || cost === null || !Number.isFinite(cost) || cost <= 0) return null;
             return ft / cost;
         }
@@ -1433,6 +1468,34 @@
                 if (hit) return hit;
             }
             return null;
+        }
+
+        function aggregateAgentScore(entry, mode = 'best', specific = '') {
+            if (!entry) return null;
+            const byAgent = new Map();
+            for (const item of entry.entries || []) {
+                if (!Number.isFinite(item?.score)) continue;
+                const key = cleanText(item.agent || 'Unknown').toLowerCase();
+                if (!byAgent.has(key) || item.score > byAgent.get(key)) byAgent.set(key, item.score);
+            }
+            if (mode === 'specific') return byAgent.get(cleanText(specific).toLowerCase()) ?? null;
+            if (mode === 'best') return Number.isFinite(entry.score) ? entry.score : null;
+            const values = Array.from(byAgent.values()).sort((a,b) => a-b);
+            if (!values.length) return null;
+            if (mode === 'mean') return values.reduce((a,b) => a+b, 0) / values.length;
+            if (mode === 'median') return values.length % 2 ? values[(values.length-1)/2] : (values[values.length/2-1]+values[values.length/2])/2;
+            return null;
+        }
+
+        function getAgentCount(entry) {
+            if (!entry || !Array.isArray(entry.entries)) return null;
+            return new Set(entry.entries.filter((item) => Number.isFinite(item?.score)).map((item) => cleanText(item.agent || 'Unknown').toLowerCase())).size;
+        }
+
+        function describeAgentAggregation(entry, formatFn) {
+            const value = aggregateAgentScore(entry, analysisPrefs.agentMode, analysisPrefs.agentName);
+            const label = analysisPrefs.agentMode === 'specific' ? 'Specific agent: ' + analysisPrefs.agentName : analysisPrefs.agentMode + ' of per-agent best scores';
+            return 'Aggregation: ' + label + '\nSelected: ' + formatFn(value) + '\n' + formatAgentScoreTooltip(entry, formatFn);
         }
 
         function formatAgentScoreTooltip(entry, formatFn) {
@@ -1892,6 +1955,17 @@
         // Resolve Custom / Native Cell Values for (modelName, variantName)
         // ---------------------------------------------------------------------
 
+        function computeBinaryFormula(a, b, op) {
+            if (!Number.isFinite(a) || !Number.isFinite(b) || (op === '/' && b === 0)) return null;
+            const value = op === '+' ? a+b : op === '-' ? a-b : op === '*' ? a*b : op === '/' ? a/b : NaN;
+            return Number.isFinite(value) ? value : null;
+        }
+
+        function requiresAgentData(fieldId) {
+            if (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count'].includes(fieldId)) return true;
+            return fieldId === 'custom:formula' && [analysisPrefs.formula.left, analysisPrefs.formula.right].some((id) => id !== 'custom:formula' && requiresAgentData(id));
+        }
+
         function resolveFieldCell(fieldMeta, modelName, variantName) {
             const cached = rowDataCache.get(`${modelName}|||${variantName}`);
 
@@ -1899,33 +1973,33 @@
                 switch (fieldMeta.id) {
                     case 'custom:aa-cai': {
                         const cai = lookupAgentScoreEntry(codingAgentIndexStore, modelName, variantName);
-                        const score = cai ? cai.score : null;
+                        const score = aggregateAgentScore(cai, analysisPrefs.agentMode, analysisPrefs.agentName);
                         const text = formatIndexScore(score);
                         return {
                             text,
                             html: `<div class="text-center font-medium">${text}</div>`,
                             num: score,
-                            title: cai ? formatAgentScoreTooltip(cai, formatIndexScore) : '',
+                            title: cai ? describeAgentAggregation(cai, formatIndexScore) : 'No exact variant match',
                         };
                     }
                     case 'custom:cai': {
-                        const score = cached ? computeFronTerIndex(cached.fc, cached.tb41) : null;
+                        const score = cached ? computeFronTerIndex(cached.fc, cached.tb41, analysisPrefs.frontierWeight / 100) : null;
                         const text = formatIndexScore(score);
-                        return { text, html: `<div class="text-center font-medium">${text}</div>`, num: score, title: '' };
+                        return { text, html: `<div class="text-center font-medium">${text}</div>`, num: score, title: `FrontierCode ${analysisPrefs.frontierWeight}% + Terminal-Bench ${100-analysisPrefs.frontierWeight}%` };
                     }
                     case 'custom:swe-atlas': {
                         const swe = lookupAgentScoreEntry(sweAtlasScoreStore, modelName, variantName);
-                        const val = swe ? swe.score : null;
+                        const val = aggregateAgentScore(swe, analysisPrefs.agentMode, analysisPrefs.agentName);
                         const text = formatPercentScore(val);
                         return {
                             text,
                             html: `<div class="text-center">${text}</div>`,
                             num: val,
-                            title: swe ? formatAgentScoreTooltip(swe, formatPercentScore) : '',
+                            title: swe ? describeAgentAggregation(swe, formatPercentScore) : 'No exact variant match',
                         };
                     }
                     case 'custom:cai-per-cost': {
-                        const val = cached ? computeFronTerPerCost(cached.fc, cached.tb41, cached.cost) : null;
+                        const val = cached ? computeFronTerPerCost(cached.fc, cached.tb41, cached.cost, analysisPrefs.frontierWeight / 100) : null;
                         const text = formatRatioScore(val);
                         return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
                     }
@@ -1943,6 +2017,21 @@
                         const val = cached ? computeTotalTokOut(cached.time, cached.avgTokS) : null;
                         const text = formatWholeNumber(val);
                         return { text, html: `<div class="text-center">${text}</div>`, num: val, title: '' };
+                    }
+                    case 'custom:agent-count': {
+                        const count = getAgentCount(lookupAgentScoreEntry(codingAgentIndexStore, modelName, variantName));
+                        const text = formatWholeNumber(count);
+                        return { text, html: '<div class="text-center">' + text + '</div>', num: count, title: 'Distinct tested agents for exact variant' };
+                    }
+                    case 'custom:formula': {
+                        const formula = analysisPrefs.formula;
+                        const left = getFieldMeta(formula.left);
+                        const right = getFieldMeta(formula.right);
+                        const a = left && left.id !== fieldMeta.id ? resolveFieldCell(left, modelName, variantName).num : null;
+                        const b = right && right.id !== fieldMeta.id ? resolveFieldCell(right, modelName, variantName).num : null;
+                        const val = computeBinaryFormula(a, b, formula.op);
+                        const text = val === null ? '--' : val.toLocaleString('en-US', { maximumFractionDigits: 6 });
+                        return { text, html: '<div class="text-center">' + escapeHtml(text) + '</div>', num: val, title: (left?.label || formula.left) + ' ' + formula.op + ' ' + (right?.label || formula.right) + ' (canonical units)' };
                     }
                     default:
                         return { text: '--', html: '<div class="text-center">--</div>', num: null, title: '' };
@@ -1997,6 +2086,7 @@
             const index = sorts.findIndex((sort) => sort.id === colId);
             const dir = index >= 0 ? sorts[index].dir : null;
             const field = getFieldMeta(colId);
+            if (field) applyFieldWidth(th, field);
             th.title = (field?.tooltip || field?.label || colId) + (index >= 0 ? '\nSort priority: ' + (index + 1) + ' (' + dir + ')' : '') + '\nShift-click to add or cycle a secondary sort';
             if (dir) th.setAttribute('aria-sort', index === 0 ? (dir === 'desc' ? 'descending' : 'ascending') : 'other');
             else th.removeAttribute('aria-sort');
@@ -2024,6 +2114,7 @@
             th.setAttribute(ATTRS.zakkiCol, fieldMeta.id);
             th.style.cssText = `position: sticky; top: 36px; z-index: 20; border-right: 1px solid hsl(var(--neutral-200)); min-width: ${fieldMeta.minWidth}; max-width: 9007199254740991px;`;
             th.title = fieldMeta.tooltip || fieldMeta.label;
+            applyFieldWidth(th, fieldMeta);
 
             const dir = customSortCol === fieldMeta.id ? customSortDir : null;
             const subHtml = fieldMeta.subLabel
@@ -2057,6 +2148,14 @@
             });
         }
 
+        function applyFieldWidth(el, field) {
+            const override = analysisPrefs.widths[field.id];
+            const width = override ? override + 'px' : field.minWidth;
+            el.style.minWidth = width;
+            el.style.width = override ? width : '';
+            el.style.maxWidth = override ? width : '9007199254740991px';
+        }
+
         function updateZakkiCellsInRow(tr, modelName, variantName, isChild, expParent, activeFields) {
             const firstTd = tr.querySelector('td:first-child');
             if (!firstTd) return;
@@ -2084,6 +2183,7 @@
                     tr.insertBefore(td, anchorAfter.nextElementSibling);
                 }
                 if (td.className !== desiredClass) td.className = desiredClass;
+                applyFieldWidth(td, f);
 
                 if (expParent) {
                     if (td.innerHTML !== '') td.innerHTML = '';
@@ -4082,6 +4182,7 @@
                     initialPriorityModels: includeConfig ? [...priorityModels].filter((name) => !allowedModels || allowedModels.has(name)) : [],
                     initialFilterEnabled: includeConfig ? filterEnabled : true,
                     initialPriorityEnabled: includeConfig ? priorityEnabled : true,
+                    initialAnalysisPrefs: includeConfig ? analysisPrefs : normalizeAnalysisPrefs(null),
                 };
 
                 const sourceUrl = includeConfig ? location.href : location.origin + location.pathname;
@@ -5054,6 +5155,7 @@ ${'<'}/script>
                 priorityModels: [...priorityModels],
                 filterEnabled: Boolean(filterEnabled),
                 priorityEnabled: Boolean(priorityEnabled),
+                analysisPrefs: normalizeAnalysisPrefs(analysisPrefs),
             };
         }
 
@@ -5070,7 +5172,7 @@ ${'<'}/script>
                 'hideNative' in parsed ||
                 'priorityModels' in parsed ||
                 'filterEnabled' in parsed ||
-                'priorityEnabled' in parsed;
+                'priorityEnabled' in parsed || 'analysisPrefs' in parsed;
             if (parsed.schema !== undefined && parsed.schema !== 'aa-leaderboard-helper-config') throw new Error('Unknown config schema');
             if (parsed.version !== undefined && ![1, 2].includes(parsed.version)) throw new Error('Unsupported config version');
             if (!hasKnownKey) {
@@ -5115,6 +5217,10 @@ ${'<'}/script>
             if (typeof parsed.filterEnabled === 'boolean') {
                 filterEnabled = parsed.filterEnabled;
                 safeSetStorage(KEYS.filterEnabled, String(filterEnabled));
+            }
+            if (parsed.analysisPrefs && typeof parsed.analysisPrefs === 'object') {
+                analysisPrefs = normalizeAnalysisPrefs(parsed.analysisPrefs);
+                saveAnalysisPrefs();
             }
             if (typeof parsed.priorityEnabled === 'boolean') {
                 priorityEnabled = parsed.priorityEnabled;
@@ -5904,7 +6010,7 @@ ${'<'}/script>
 
                 await ensureDataHarvested(table);
                 if (getTable() !== table || !table.isConnected) return;
-                if ((showZakki && getActiveZakkiFields().some((f) => ['custom:aa-cai', 'custom:swe-atlas'].includes(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && ['custom:aa-cai', 'custom:swe-atlas'].includes(r.fieldId)))) requestCodingAgentsData();
+                if ((showZakki && getActiveZakkiFields().some((f) => requiresAgentData(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && requiresAgentData(r.fieldId)))) requestCodingAgentsData();
 
                 if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
