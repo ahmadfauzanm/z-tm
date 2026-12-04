@@ -1430,9 +1430,10 @@
             return `Best: ${bestStr} (${formatFn(entry.score)})\n\nAll agents:\n${topStr}${more}`;
         }
 
-        function serializeAgentScoreStore(store) {
+        function serializeAgentScoreStore(store, allowedModels = null) {
             const out = Object.create(null);
             for (const [k, v] of store.exact.entries()) {
+                if (allowedModels && !Array.from(allowedModels).some((name) => k.toLowerCase() === name.toLowerCase() || k.toLowerCase().startsWith(name.toLowerCase() + ' ('))) continue;
                 out[k] = { score: v.score, bestAgents: [...v.bestAgents], entries: v.entries.map((e) => ({ ...e })) };
             }
             return out;
@@ -3603,46 +3604,46 @@
             }
         }
 
-        function absolutizeUrl(raw, originBase = location.origin) {
-            if (!raw) return raw;
+        function absolutizeUrl(raw, originBase = location.origin, attribute = 'href') {
+            if (!raw) return '';
             const trimmed = raw.trim();
-            if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith('#') || /^https?:\/\//i.test(trimmed)) {
-                return raw;
-            }
+            if (!trimmed) return '';
+            if (attribute === 'href' && trimmed.startsWith('#')) return trimmed;
+            if (attribute === 'src' && /^data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(trimmed)) return trimmed;
             const safeBase = originBase && originBase !== 'null' ? originBase : 'https://artificialanalysis.ai';
             try {
-                return new URL(trimmed, safeBase).href;
+                const url = new URL(trimmed, safeBase);
+                return ['https:', 'http:'].includes(url.protocol) ? url.href : '';
             } catch {
-                return raw;
+                return '';
             }
         }
-
         function absolutizeElementTreeUrls(root) {
             if (!root) return;
-            root.querySelectorAll('[href]').forEach((el) => {
-                const href = el.getAttribute('href');
-                if (href) el.setAttribute('href', absolutizeUrl(href));
-            });
-            root.querySelectorAll('[src]').forEach((el) => {
-                const src = el.getAttribute('src');
-                if (src) el.setAttribute('src', absolutizeUrl(src));
-            });
-            root.querySelectorAll('[srcset]').forEach((el) => {
-                const srcset = el.getAttribute('srcset');
-                if (!srcset) return;
-                const fixed = srcset
-                    .split(',')
-                    .map((part) => {
-                        const segs = part.trim().split(/\s+/);
-                        if (!segs[0]) return part;
-                        segs[0] = absolutizeUrl(segs[0]);
-                        return segs.join(' ');
-                    })
-                    .join(', ');
-                el.setAttribute('srcset', fixed);
+            root.querySelectorAll('script, iframe, frame, object, embed, base, meta, link, template, form, foreignObject, animate, set').forEach((el) => el.remove());
+            root.querySelectorAll('*').forEach((el) => {
+                for (const attr of Array.from(el.attributes)) {
+                    const name = attr.name.toLowerCase();
+                    if (name.startsWith('on') || ['srcdoc', 'action', 'formaction', 'ping'].includes(name)) {
+                        el.removeAttribute(attr.name);
+                    } else if (['href', 'xlink:href', 'src', 'poster'].includes(name)) {
+                        const fixed = absolutizeUrl(attr.value, location.origin, name === 'src' || name === 'poster' ? 'src' : 'href');
+                        if (fixed) el.setAttribute(attr.name, fixed);
+                        else el.removeAttribute(attr.name);
+                    } else if (name === 'srcset') {
+                        if (/data:/i.test(attr.value)) { el.removeAttribute(attr.name); continue; }
+                        const fixed = attr.value.split(',').map((part) => {
+                            const [raw, ...descriptor] = part.trim().split(/\s+/);
+                            const url = absolutizeUrl(raw, location.origin, 'src');
+                            return url ? [url, ...descriptor].join(' ') : '';
+                        }).filter(Boolean).join(', ');
+                        if (fixed) el.setAttribute(attr.name, fixed);
+                        else el.removeAttribute(attr.name);
+                    }
+                }
+                if (el.matches('a[target="_blank"]')) el.setAttribute('rel', 'noopener noreferrer');
             });
         }
-
         function absolutizeHtmlFragment(html) {
             if (!html) return '';
             const tpl = document.createElement('template');
@@ -3697,15 +3698,16 @@
             ].join('\n');
         }
 
-        function serializeRowDataForSnapshot() {
-            const out = {};
+        function serializeRowDataForSnapshot(allowedModels = null) {
+            const out = Object.create(null);
             for (const [k, entry] of rowDataCache.entries()) {
-                const nativeObj = {};
+                if (allowedModels && !allowedModels.has(k.slice(0, k.lastIndexOf('|||')))) continue;
+                const nativeObj = Object.create(null);
                 if (entry.nativeCells) {
                     for (const [cid, cell] of entry.nativeCells.entries()) {
                         nativeObj[cid] = {
                             text: cell.text,
-                            html: cell.isActions ? absolutizeHtmlFragment(cell.html) : cell.html,
+                            html: absolutizeHtmlFragment(cell.html),
                             num: cell.num,
                             isActions: Boolean(cell.isActions),
                         };
@@ -3725,7 +3727,7 @@
             return out;
         }
 
-        async function exportToWebHtml() {
+        async function exportToWebHtml({ includeConfig = true, includeAllModels = true } = {}) {
             const table = getTable();
             if (!table) return;
 
@@ -3741,6 +3743,8 @@
                 .filter(Boolean);
 
             const superGroupsMeta = [];
+            let allowedModels = null;
+            let captureStarted = false;
             isBusy = true;
             let previousSyncing = false;
 
@@ -3751,6 +3755,11 @@
                 origExpandedModels = getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName).filter(Boolean);
                 previousSyncing = isSyncing;
                 isSyncing = true;
+                if (!includeAllModels) {
+                    allowedModels = new Set(getFilteredVisibleModelNames(table));
+                    if (!allowedModels.size) throw new Error('No matching models to export');
+                }
+                captureStarted = true;
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
 
                 removeAllSubstituteRows(table);
@@ -3952,6 +3961,15 @@
                 });
                 const cloneTbody = tableClone.querySelector('tbody');
                 if (cloneTbody) {
+                    if (allowedModels) {
+                        for (const group of buildRowGroups(cloneTbody)) {
+                            if (!allowedModels.has(getRowModelAndVariant(group.parentTr).modelName)) {
+                                group.parentTr.remove();
+                                group.childTrs.forEach((tr) => tr.remove());
+                            }
+                        }
+                        for (const name of Object.keys(collapsedParentsMap)) if (!allowedModels.has(name)) delete collapsedParentsMap[name];
+                    }
                     Array.from(cloneTbody.querySelectorAll('tr')).forEach((tr) => {
                         if (isChildRow(tr)) {
                             const existing = tr.querySelectorAll('td').length;
@@ -3974,13 +3992,13 @@
                     snapshotId: String(Date.now()),
                     superGroupsMeta,
                     collapsedParentsMap,
-                    initialExpandedModels: origExpandedModels,
-                    initialShowZakki: prevShowZakki,
-                    initialHideNative: prevHideNative,
-                    initialZakkiFields: {
+                    initialExpandedModels: includeConfig ? origExpandedModels.filter((name) => !allowedModels || allowedModels.has(name)) : [],
+                    initialShowZakki: includeConfig ? prevShowZakki : true,
+                    initialHideNative: includeConfig ? prevHideNative : false,
+                    initialZakkiFields: includeConfig ? {
                         order: [...zakkiFieldsConfig.order],
                         enabled: [...zakkiFieldsConfig.enabled],
-                    },
+                    } : createDefaultZakkiFieldsConfig(),
                     initialNativeCatalog: getAllAvailableNativeFields().map((f) => ({
                         colId: f.colId,
                         aliasId: f.aliasId,
@@ -3989,19 +4007,20 @@
                         label: f.label,
                         minWidth: f.minWidth,
                     })),
-                    initialRowData: serializeRowDataForSnapshot(),
-                    initialCodingAgentIndexScores: serializeAgentScoreStore(codingAgentIndexStore),
-                    initialSweAtlasScores: serializeAgentScoreStore(sweAtlasScoreStore),
-                    initialFilterState: normalizeFilterState(filterState),
-                    initialPresets: loadPresets(),
-                    initialActivePreset: activePresetName,
-                    initialPriorityModels: [...priorityModels],
-                    initialFilterEnabled: filterEnabled,
-                    initialPriorityEnabled: priorityEnabled,
+                    initialRowData: serializeRowDataForSnapshot(allowedModels),
+                    initialCodingAgentIndexScores: serializeAgentScoreStore(codingAgentIndexStore, allowedModels),
+                    initialSweAtlasScores: serializeAgentScoreStore(sweAtlasScoreStore, allowedModels),
+                    initialFilterState: includeConfig ? normalizeFilterState(filterState) : createDefaultFilterState(),
+                    initialPresets: includeConfig ? loadPresets() : {},
+                    initialActivePreset: includeConfig ? activePresetName : '',
+                    initialPriorityModels: includeConfig ? [...priorityModels].filter((name) => !allowedModels || allowedModels.has(name)) : [],
+                    initialFilterEnabled: includeConfig ? filterEnabled : true,
+                    initialPriorityEnabled: includeConfig ? priorityEnabled : true,
                 };
 
+                const sourceUrl = includeConfig ? location.href : location.origin + location.pathname;
                 const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
-                const safeConfigJson = JSON.stringify(exportConfig).replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
+                const safeConfigJson = JSON.stringify(exportConfig).replace(/</g, '\\u003c');
                 const fullHtml = `<!DOCTYPE html>
 <html class="${escapeHtml(document.documentElement.className || '')}">
 <head>
@@ -4018,7 +4037,7 @@ ${collectPageStylesHtml()}
         <span style="opacity:0.8;margin-left:8px;">Exported: ${escapeHtml(now.toLocaleString())}</span>
     </div>
     <div style="opacity:0.9;">
-        Source: <a href="${escapeHtml(location.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(location.href)}</a>
+        Source: <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceUrl)}</a>
         &nbsp;•&nbsp; Controls bottom-right
     </div>
 </div>
@@ -4054,11 +4073,12 @@ ${'<'}/script>
                 alert(`Gagal export web HTML: ${err && err.message ? err.message : err}`);
             } finally {
                 try {
-                    const restoreCollapseBtns = getExpandButtons(table).filter((btn) => {
+                    if (captureStarted && table.isConnected) await restoreExpandedModels(table, new Set(origExpandedModels));
+                    const restoreCollapseBtns = captureStarted && table.isConnected ? getExpandButtons(table).filter((btn) => {
                         const tr = btn.closest('tr');
                         const model = tr ? getRowModelAndVariant(tr).modelName : '';
                         return btn.getAttribute('aria-expanded') === 'true' && !origExpandedModels.includes(model);
-                    });
+                    }) : [];
                     const CHUNK = 45;
                     for (let i = 0; i < restoreCollapseBtns.length; i += CHUNK) {
                         restoreCollapseBtns.slice(i, i + CHUNK).forEach((b) => b.click());
@@ -5439,6 +5459,28 @@ ${'<'}/script>
             });
         }
 
+        function renderSnapshotExportPanel(panel) {
+            panel.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #374151;">
+                    <strong>Interactive HTML export</strong>
+                    <button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button>
+                </div>
+                <div class="aa-panel-scroll" style="padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;">
+                    <label><input type="checkbox" id="aa-snapshot-config" checked> Include personal filters, presets and priority order</label>
+                    <label><input type="checkbox" id="aa-snapshot-all" checked> Include all model groups (unchecked: groups passing current filter, including all their variants)</label>
+                    <div style="color:#9ca3af;font-size:11px;">HTML includes interactive benchmark data. External styles, icons and SheetJS can still require an internet connection. Review settings before sharing.</div>
+                    <button type="button" id="aa-snapshot-run" style="${MINI_BTN};background:#2563eb;">Export HTML</button>
+                </div>`;
+            panel.querySelector('#aa-panel-close').addEventListener('click', () => { activePanel = null; renderActivePanel(); updateFloatingUI(); });
+            panel.querySelector('#aa-snapshot-run').addEventListener('click', () => {
+                if (isBusy) return;
+                const options = { includeConfig: panel.querySelector('#aa-snapshot-config').checked, includeAllModels: panel.querySelector('#aa-snapshot-all').checked };
+                activePanel = null;
+                renderActivePanel();
+                exportToWebHtml(options);
+            });
+        }
+
         function renderActivePanel() {
             const panel = getOrCreatePanelElement();
             if (!activePanel) {
@@ -5450,6 +5492,7 @@ ${'<'}/script>
             else if (activePanel === 'filters') renderFilterPanel(panel);
             else if (activePanel === 'priority') renderPriorityPanel(panel);
             else if (activePanel === 'config') renderConfigPanel(panel);
+            else if (activePanel === 'snapshot-export') renderSnapshotExportPanel(panel);
         }
 
         // ---------------------------------------------------------------------
@@ -5605,8 +5648,11 @@ ${'<'}/script>
                 exportViewBtn,
             ];
             if (!IS_EXPORTED_SNAPSHOT) {
-                const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export halaman interaktif offline (.html)', () => {
-                    if (!isBusy) exportToWebHtml();
+                const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export interactive HTML snapshot with sharing options', () => {
+                    if (isBusy) return;
+                    activePanel = activePanel === 'snapshot-export' ? null : 'snapshot-export';
+                    renderActivePanel();
+                    updateFloatingUI();
                 });
                 buttons.push(exportWebBtn);
             }
