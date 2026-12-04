@@ -555,8 +555,11 @@
             if (!rawObj || typeof rawObj !== 'object') return;
             for (const [k, v] of Object.entries(rawObj)) {
                 if (v && typeof v.score === 'number' && Number.isFinite(v.score)) {
-                    store.exact.set(k, v);
-                    store.lower.set(k.toLowerCase(), v);
+                    if (Array.isArray(v.entries) && v.entries.length) {
+                        for (const entry of v.entries) addAgentScoreEntry(store, k, cleanText(entry?.agent || 'Unknown'), entry?.score);
+                    } else {
+                        for (const agent of Array.isArray(v.bestAgents) && v.bestAgents.length ? v.bestAgents : ['Unknown']) addAgentScoreEntry(store, k, cleanText(agent), v.score);
+                    }
                 }
             }
         }
@@ -662,6 +665,10 @@
         let isSyncing = false;
         let syncTimer = null;
         let tableObserver = null;
+        let tableListenerController = null;
+        let targetTable = null;
+        let lastCoreRows = null;
+        let lastCoreColumns = '';
         let activePanel = null; // null | 'fields' | 'filters' | 'priority' | 'config'
         let creatorSearchTerm = '';
         let nativeFieldSearchTerm = '';
@@ -684,39 +691,39 @@
             const style = document.createElement('style');
             style.id = 'aa-helper-v2-styles';
             style.textContent = `
-                table thead tr:nth-child(1) th:first-child,
-                table thead tr:nth-child(2) th:first-child,
-                table tbody tr td:first-child {
+                table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
+                table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
+                table[data-aa-helper-target] tbody tr td:first-child {
                     position: sticky !important;
                     left: 0;
                 }
-                body.aa-helper-zakki-on table thead tr:nth-child(1) th:first-child,
-                body.aa-helper-zakki-on table thead tr:nth-child(2) th:first-child,
-                body.aa-helper-zakki-on table tbody tr td:first-child {
+                body.aa-helper-zakki-on table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
+                body.aa-helper-zakki-on table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
+                body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child {
                     min-width: 235px !important;
                 }
-                table tbody tr td:first-child {
+                table[data-aa-helper-target] tbody tr td:first-child {
                     z-index: 10;
                     background-color: hsl(var(--background, 0 0% 100%));
                 }
-                body.aa-helper-zakki-on table tbody tr td:first-child div.border-l-4:not(.border-transparent) {
+                body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child div.border-l-4:not(.border-transparent) {
                     text-wrap: normal !important;
                     white-space: nowrap;
                 }
-                body.aa-helper-zakki-on table tbody tr td:first-child button[aria-expanded] {
+                body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child button[aria-expanded] {
                     white-space: nowrap;
                 }
-                body.aa-helper-zakki-on table tbody tr td:first-child span.text-neutral-500::before {
+                body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child span.text-neutral-500::before {
                     content: "\\A";
                     white-space: pre;
                 }
-                body.aa-helper-zakki-on table tbody tr td:first-child span.text-neutral-500 {
+                body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child span.text-neutral-500 {
                     font-size: 11px;
                     line-height: 1.25;
                 }
-                body.aa-helper-hide-native table thead tr:nth-child(1) th:not(:first-child):not([${ATTRS.zakkiSuper}]),
-                body.aa-helper-hide-native table thead tr:nth-child(2) th:not(:first-child):not([${ATTRS.zakkiCol}]),
-                body.aa-helper-hide-native table tbody tr td:not(:first-child):not([${ATTRS.zakkiCol}]) {
+                body.aa-helper-hide-native table[data-aa-helper-target] thead tr:nth-child(1) th:not(:first-child):not([${ATTRS.zakkiSuper}]),
+                body.aa-helper-hide-native table[data-aa-helper-target] thead tr:nth-child(2) th:not(:first-child):not([${ATTRS.zakkiCol}]),
+                body.aa-helper-hide-native table[data-aa-helper-target] tbody tr td:not(:first-child):not([${ATTRS.zakkiCol}]) {
                     display: none !important;
                 }
                 th[${ATTRS.zakkiSuper}] {
@@ -735,7 +742,7 @@
                 .aa-zakki-dnd-item.aa-dnd-over-bottom {
                     box-shadow: inset 0 -2px 0 0 #3b82f6;
                 }
-                table tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
+                table[data-aa-helper-target] tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
                     box-shadow: inset 3px 0 0 #f59e0b;
                 }
             `;
@@ -765,9 +772,64 @@
         }
 
         function getTable() {
-            return document.querySelector('.overflow-auto table') || document.querySelector('table');
+            if (IS_EXPORTED_SNAPSHOT) {
+                const snapshot = document.querySelector('.aa-export-table-wrap table') || document.querySelector('table');
+                if (snapshot) snapshot.dataset.aaHelperTarget = '1';
+                return snapshot;
+            }
+            if (!location.pathname.startsWith('/leaderboards/models')) {
+                detachTargetTable();
+                return null;
+            }
+            if (targetTable?.isConnected && targetTable.querySelector('tbody tr')) return targetTable;
+            detachTargetTable();
+            const candidate = Array.from(document.querySelectorAll('table')).find((table) => {
+                const rows = table.querySelectorAll('thead tr');
+                if (rows.length < 2 || !table.querySelector('tbody tr')) return false;
+                const headers = Array.from(rows[1].querySelectorAll('th')).map((th) => cleanText(th.textContent));
+                return /^Model\b/i.test(headers[0] || '') && headers.slice(1).some((name) => inferColIdFromHeaderName(name));
+            });
+            if (candidate) {
+                targetTable = candidate;
+                candidate.dataset.aaHelperTarget = '1';
+            }
+            return targetTable;
         }
 
+        function clearDatasetCache() {
+            rowDataCache.clear();
+            groupStaticNativeCache.clear();
+            reactCreatorByModel.clear();
+            variantSnapshotCache.clear();
+            discoveredCreators.clear();
+            discoveredModels.clear();
+            discoveredVariants.clear();
+            BASE_VARIANT_ORDER.forEach((v) => discoveredVariants.add(v));
+        }
+
+        function detachTargetTable() {
+            if (!targetTable) return;
+            if (tableObserver) tableObserver.disconnect();
+            if (tableListenerController) tableListenerController.abort();
+            tableObserver = null;
+            tableListenerController = null;
+            if (targetTable.isConnected) {
+                removeAllSubstituteRows(targetTable);
+                restoreOriginalDomOrder(targetTable, true);
+                removeZakkiGroup(targetTable);
+                targetTable.querySelectorAll('tbody tr').forEach((row) => {
+                    row.style.display = '';
+                    row.removeAttribute(ATTRS.priorityRow);
+                    row.removeAttribute(ATTRS.origIdx);
+                });
+            }
+            delete targetTable.dataset.aaHelperAttached;
+            delete targetTable.dataset.aaHelperTarget;
+            targetTable = null;
+            lastCoreRows = null;
+            lastCoreColumns = '';
+            clearDatasetCache();
+        }
         function isReactHydrated(table) {
             if (!table) return false;
             if (IS_EXPORTED_SNAPSHOT) return true;
@@ -789,6 +851,13 @@
 
         function getNativeColNames(table) {
             return getNativeMetricHeaders(table).map((th) => cleanText(th.textContent));
+        }
+
+        function getColumnSignature(table) {
+            return JSON.stringify(getNativeMetricHeaders(table).map((th) => {
+                const label = cleanText(th.textContent);
+                return [findColIdFromThFiber(th) || inferColIdFromHeaderName(label) || '', label];
+            }));
         }
 
         function getRealBodyRows(tbody) {
@@ -952,6 +1021,23 @@
             return base;
         }
 
+        function resolveDomNumeric(text, colId, cached, preferReact) {
+            const parsed = parseGenericSortNum(text, colId);
+            if (parsed === null || !preferReact || !Number.isFinite(cached?.num)) return parsed;
+            const raw = cached.num;
+            const percent = /%$/.test(cleanText(text));
+            const oldPercent = /%$/.test(cleanText(cached.text));
+            const tolerance = Math.max(0.05, Math.abs(parsed) * 0.005);
+            if (percent && !oldPercent) {
+                if (Math.abs(raw * 100 - parsed) <= tolerance) {
+                    observedPercentFields.add(colId);
+                    return raw * 100;
+                }
+                return parsed;
+            }
+            return Math.abs(raw - parsed) <= tolerance ? raw : parsed;
+        }
+
         function formatUsdValue(val) {
             if (val === null || val === undefined || !Number.isFinite(val)) return '--';
             if (Math.abs(val) >= 0.1) {
@@ -1041,6 +1127,7 @@
             'swe-atlas-qna', 'gpqa', 'mmlu-pro', 'hle', 'livecodebench',
             'aime', 'aime-2025', 'math-500', 'ifbench', 'lcr', 'scicode',
         ]);
+        const observedPercentFields = new Set();
 
         function formatReactValue(colId, val, orig) {
             if (colId === 'actions') {
@@ -1083,7 +1170,7 @@
                 } else {
                     text = String(val);
                 }
-            } else if (typeof val === 'number' && PERCENT_METRIC_COLS.has(colId)) {
+            } else if (typeof val === 'number' && (PERCENT_METRIC_COLS.has(colId) || observedPercentFields.has(colId))) {
                 num = val * 100;
                 text = `${num.toFixed(1)}%`;
             } else if (typeof val === 'number') {
@@ -1496,9 +1583,16 @@
 
                 const nativeHeaders = getNativeMetricHeaders(table);
                 const nativeColNames = nativeHeaders.map((th) => cleanText(th.textContent));
-                const colSig = JSON.stringify(nativeColNames);
+                const colSig = getColumnSignature(table);
                 const visibleCols = typeof reactTable.getVisibleLeafColumns === 'function' ? reactTable.getVisibleLeafColumns() : [];
                 const leafCols = getLeafColumnsFromReact(reactTable);
+                const coreColumns = JSON.stringify(leafCols.map((col) => col?.id));
+                const datasetChanged = lastCoreRows !== flatRows || lastCoreColumns !== coreColumns;
+                if (datasetChanged) {
+                    clearDatasetCache();
+                    lastCoreRows = flatRows;
+                    lastCoreColumns = coreColumns;
+                }
 
                 const colGroupMap = new Map();
                 const { superRow } = getHeaderRows(table);
@@ -1536,8 +1630,8 @@
                     registerDiscoveredNativeField(col.id, hdr || col.id, parentHdr, leafIdx);
                 });
 
-                // 1. Cache row data for all variants in O(N)
-                for (const row of flatRows) {
+                // Reuse cache while the upstream row model and column catalog are unchanged.
+                if (datasetChanged || rowDataCache.size === 0) for (const row of flatRows) {
                     const orig = row.original;
                     if (!orig) continue;
                     const modelName = cleanText((orig.release && orig.release.name) || orig.shortName || orig.name || '');
@@ -1685,7 +1779,7 @@
                         const cell = {
                             text: txt || '--',
                             html: html || `<div class="text-center">${escapeHtml(txt || '--')}</div>`,
-                            num: preferReact && Number.isFinite(nativeCells.get(colMeta.colId)?.num) ? nativeCells.get(colMeta.colId).num : parseGenericSortNum(txt, colMeta.colId),
+                            num: resolveDomNumeric(txt, colMeta.colId, nativeCells.get(colMeta.colId), preferReact),
                         };
                         nativeCells.set(colMeta.colId, cell);
                         if (colMeta.colId === 'contextWindowTokens' || colMeta.colId === 'isOpenWeights') {
@@ -2649,7 +2743,7 @@
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
             const nativeColNames = getNativeColNames(table);
-            const colSig = JSON.stringify(nativeColNames);
+            const colSig = getColumnSignature(table);
             const intelColIdx = nativeColNames.findIndex((n) => inferColIdFromHeaderName(n) === 'intelligenceIndex');
             const groups = buildRowGroups(tbody);
 
@@ -2687,7 +2781,7 @@
             if (IS_EXPORTED_SNAPSHOT) return;
             harvestFromReactTable(table, { populateSnapshots: true });
             harvestVariantSnapshotsFromVisibleDom(table);
-            const colSig = JSON.stringify(getNativeColNames(table));
+            const colSig = getColumnSignature(table);
             const tbody = table && table.querySelector('tbody');
             if (!tbody) return;
 
@@ -2849,7 +2943,7 @@
 
             scanTableFilterMetadata(table);
             const knownLowerSet = new Set(Array.from(discoveredModels).map((m) => m.toLowerCase()));
-            const colSig = JSON.stringify(getNativeColNames(table));
+            const colSig = getColumnSignature(table);
             const groups = buildRowGroups(tbody);
 
             let visibleDataRows = 0;
@@ -3648,13 +3742,14 @@
 
             const superGroupsMeta = [];
             isBusy = true;
-            const previousSyncing = isSyncing;
+            let previousSyncing = false;
 
             try {
                 updateFloatingUI('Preparing Web...');
                 if (activeSyncPromise) await activeSyncPromise;
                 if (getTable() !== table) throw new Error('Leaderboard changed');
                 origExpandedModels = getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName).filter(Boolean);
+                previousSyncing = isSyncing;
                 isSyncing = true;
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
 
@@ -5369,6 +5464,7 @@ ${'<'}/script>
             bar.style.cssText = [
                 'position: fixed',
                 'right: 16px',
+                'max-width: calc(100vw - 32px)',
                 'bottom: 16px',
                 'z-index: 9999',
                 'display: flex',
@@ -5714,6 +5810,8 @@ ${'<'}/script>
             const table = getTable();
             if (!table || table.dataset.aaHelperAttached) return;
             table.dataset.aaHelperAttached = 'true';
+            if (tableListenerController) tableListenerController.abort();
+            tableListenerController = new AbortController();
 
             table.addEventListener(
                 'click',
@@ -5794,7 +5892,7 @@ ${'<'}/script>
                         }, 50);
                     }
                 },
-                true
+                { capture: true, signal: tableListenerController.signal }
             );
 
             if (!IS_EXPORTED_SNAPSHOT) {
@@ -5849,8 +5947,17 @@ ${'<'}/script>
                 if (bodyObsTimer) return;
                 bodyObsTimer = setTimeout(() => {
                     bodyObsTimer = null;
-                    if (!document.getElementById('aa-helper-bar')) createFloatingUI();
                     const table = getTable();
+                    const bar = document.getElementById('aa-helper-bar');
+                    const panel = document.getElementById('aa-helper-panel');
+                    if (!table) {
+                        if (bar) bar.style.display = 'none';
+                        if (panel) panel.style.display = 'none';
+                        activePanel = null;
+                        return;
+                    }
+                    if (!bar) createFloatingUI();
+                    else bar.style.display = 'flex';
                     if (table && !table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
                         attachListeners();
                         scheduleSync();
