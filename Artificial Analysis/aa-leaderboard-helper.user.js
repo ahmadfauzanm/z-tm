@@ -590,8 +590,8 @@
         let codingAgentsLoaded = false;
         let codingAgentsPromise = null;
         let codingAgentsLastFailAt = 0;
-        let codingAgentsLastSuccessAt = 0;
-        let codingAgentsStatus = IS_EXPORTED_SNAPSHOT ? 'snapshot' : 'idle';
+        let codingAgentsLastSuccessAt = IS_EXPORTED_SNAPSHOT && Number.isFinite(cfg.initialAgentLastSuccessAt) ? cfg.initialAgentLastSuccessAt : 0;
+        let codingAgentsStatus = IS_EXPORTED_SNAPSHOT ? 'snapshot (' + (cfg.initialAgentStatus || 'captured') + ')' : 'idle';
         let codingAgentsError = '';
 
         if (IS_EXPORTED_SNAPSHOT) {
@@ -791,6 +791,8 @@
                 .aa-zakki-dnd-item.aa-dnd-over-bottom {
                     box-shadow: inset 0 -2px 0 0 #3b82f6;
                 }
+                html.dark table[data-aa-helper-target] th[${ATTRS.zakkiSuper}], html[data-theme="dark"] table[data-aa-helper-target] th[${ATTRS.zakkiSuper}] { background: #312e81 !important; color: #e0e7ff !important; }
+                html.dark table[data-aa-helper-target] th[${ATTRS.zakkiCol}], html[data-theme="dark"] table[data-aa-helper-target] th[${ATTRS.zakkiCol}] { background: #1e293b !important; color: #f1f5f9 !important; border-color: #475569 !important; }
                 table[data-aa-helper-target] tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
                     box-shadow: inset 3px 0 0 #f59e0b;
                 }
@@ -4183,6 +4185,8 @@
                     initialFilterEnabled: includeConfig ? filterEnabled : true,
                     initialPriorityEnabled: includeConfig ? priorityEnabled : true,
                     initialAnalysisPrefs: includeConfig ? analysisPrefs : normalizeAnalysisPrefs(null),
+                    initialAgentStatus: codingAgentsStatus,
+                    initialAgentLastSuccessAt: codingAgentsLastSuccessAt,
                 };
 
                 const sourceUrl = includeConfig ? location.href : location.origin + location.pathname;
@@ -5676,6 +5680,180 @@ ${'<'}/script>
             });
         }
 
+        function computeParetoFrontier(rows) {
+            const sorted = rows.filter((row) => Number.isFinite(row.quality) && Number.isFinite(row.cost)).slice().sort((a,b) => a.cost-b.cost || b.quality-a.quality);
+            const frontier = [];
+            let bestQuality = -Infinity;
+            for (let i = 0; i < sorted.length;) {
+                let j = i + 1;
+                while (j < sorted.length && sorted[j].cost === sorted[i].cost) j++;
+                const topQuality = sorted[i].quality;
+                if (topQuality > bestQuality) {
+                    for (let k = i; k < j && sorted[k].quality === topQuality; k++) frontier.push(sorted[k]);
+                    bestQuality = topQuality;
+                }
+                i = j;
+            }
+            return frontier;
+        }
+
+        function getVisibleAnalysisRows(table) {
+            if (!table) return [];
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return [];
+            const seen = new Set();
+            const result = [];
+            for (const group of buildRowGroups(tbody)) {
+                const parent = getRowModelAndVariant(group.parentTr);
+                const candidates = group.childTrs.length ? group.childTrs : [group.subTr || group.parentTr];
+                for (const row of candidates) {
+                    if (row.style.display === 'none') continue;
+                    const info = getRowModelAndVariant(row, parent.modelName);
+                    const modelName = info.modelName || parent.modelName;
+                    const variantName = row.getAttribute(ATTRS.subVariant) || info.variantName;
+                    const key = JSON.stringify([modelName, variantName]);
+                    if (!modelName || seen.has(key)) continue;
+                    seen.add(key);
+                    const qualityField = getFieldMeta(analysisPrefs.qualityField);
+                    const costField = getFieldMeta(analysisPrefs.costField);
+                    result.push({
+                        key, modelName, variantName,
+                        label: modelName + (variantName && !variantName.startsWith('__') ? ' (' + variantName + ')' : ''),
+                        quality: qualityField ? resolveFieldCell(qualityField, modelName, variantName).num : null,
+                        cost: costField ? resolveFieldCell(costField, modelName, variantName).num : null,
+                    });
+                }
+            }
+            return result;
+        }
+
+        function applyConditionalFormatting(table) {
+            if (!table) return;
+            for (const field of getActiveZakkiFields()) {
+                const cells = Array.from(table.querySelectorAll('tbody td')).filter((td) => td.getAttribute(ATTRS.zakkiCol) === field.id);
+                for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
+                if (!analysisPrefs.heatmap) continue;
+                const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
+                if (!valid.length) continue;
+                const min = valid.reduce((a,c) => Math.min(a,c.value), Infinity);
+                const max = valid.reduce((a,c) => Math.max(a,c.value), -Infinity);
+                if (max === min) continue;
+                for (const cell of valid) cell.td.style.backgroundColor = 'rgba(59,130,246,' + (0.05 + 0.24 * (cell.value-min)/(max-min)).toFixed(3) + ')';
+            }
+        }
+
+        function getAnalysisMethodSignature() {
+            return JSON.stringify({ quality: analysisPrefs.qualityField, cost: analysisPrefs.costField, agentMode: analysisPrefs.agentMode, agentName: analysisPrefs.agentName, weight: analysisPrefs.frontierWeight, formula: analysisPrefs.formula });
+        }
+
+        function readAnalysisBaseline() {
+            try {
+                const raw = safeGetStorage(KEYS.analysisBaseline);
+                if (!raw) return null;
+                const value = JSON.parse(raw);
+                return value?.version === 1 && Array.isArray(value.rows) && typeof value.method === 'string' ? value : null;
+            } catch { return null; }
+        }
+
+        function renderAnalysisPanel(panel) {
+            const rows = getVisibleAnalysisRows(getTable());
+            const frontier = computeParetoFrontier(rows);
+            const valid = rows.filter((row) => Number.isFinite(row.quality) && Number.isFinite(row.cost));
+            const fields = getNumericFieldOptions();
+            const fieldOptions = (selected, omitFormula = false) => fields.filter((f) => !omitFormula || f.id !== 'custom:formula').map((f) => '<option value="' + escapeHtml(f.id) + '"' + (f.id === selected ? ' selected' : '') + '>' + escapeHtml(f.label) + '</option>').join('');
+            const agents = new Set();
+            for (const store of [codingAgentIndexStore, sweAtlasScoreStore]) for (const entry of store.exact.values()) for (const item of entry.entries || []) if (item.agent) agents.add(item.agent);
+            if (analysisPrefs.agentName) agents.add(analysisPrefs.agentName);
+            const agentOptions = '<option value="">Select agent</option>' + Array.from(agents).sort((a,b) => a.localeCompare(b)).map((name) => '<option value="' + escapeHtml(name) + '"' + (name === analysisPrefs.agentName ? ' selected' : '') + '>' + escapeHtml(name) + '</option>').join('');
+            const modeOptions = [['best','Best agent'],['mean','Mean of per-agent best'],['median','Median of per-agent best'],['specific','Specific agent']].map(([id,label]) => '<option value="' + id + '"' + (analysisPrefs.agentMode === id ? ' selected' : '') + '>' + label + '</option>').join('');
+            const opOptions = ['+', '-', '*', '/'].map((op) => '<option value="' + op + '"' + (analysisPrefs.formula.op === op ? ' selected' : '') + '>' + op + '</option>').join('');
+            const format = (v) => Number.isFinite(v) ? v.toLocaleString('en-US', { maximumFractionDigits: 5 }) : 'N/A';
+            const qualityLabel = getFieldMeta(analysisPrefs.qualityField)?.label || 'Quality';
+            const costLabel = getFieldMeta(analysisPrefs.costField)?.label || 'Cost';
+            const rowHtml = (row) => '<tr><td style="padding:4px;">' + escapeHtml(row.label) + '</td><td style="padding:4px;text-align:right;">' + format(row.quality) + '</td><td style="padding:4px;text-align:right;">' + format(row.cost) + '</td></tr>';
+            const tableHeader = '<thead><tr><th style="text-align:left;">Model / variant</th><th>' + escapeHtml(qualityLabel) + '</th><th>' + escapeHtml(costLabel) + '</th></tr></thead>';
+            let chart = '';
+            if (valid.length) {
+                const minX = valid.reduce((a,r) => Math.min(a,r.cost), Infinity), maxX = valid.reduce((a,r) => Math.max(a,r.cost), -Infinity);
+                const minY = valid.reduce((a,r) => Math.min(a,r.quality), Infinity), maxY = valid.reduce((a,r) => Math.max(a,r.quality), -Infinity);
+                const x = (v) => 35 + (maxX === minX ? 145 : (v-minX)/(maxX-minX)*290);
+                const y = (v) => 185 - (maxY === minY ? 80 : (v-minY)/(maxY-minY)*160);
+                const frontKeys = new Set(frontier.map((r) => r.key));
+                const points = valid.map((row) => '<circle cx="' + x(row.cost).toFixed(2) + '" cy="' + y(row.quality).toFixed(2) + '" r="' + (frontKeys.has(row.key) ? 4 : 2.5) + '" fill="' + (frontKeys.has(row.key) ? '#2dd4bf' : '#9ca3af') + '"><title>' + escapeHtml(row.label + ' | ' + format(row.quality) + ' / ' + format(row.cost)) + '</title></circle>').join('');
+                chart = '<svg viewBox="0 0 350 215" width="100%" role="img" aria-label="Quality versus cost Pareto scatterplot"><path d="M35 20 V185 H325" fill="none" stroke="#9ca3af"/>' + points + '<text x="35" y="201" font-size="9" fill="#d1d5db">' + escapeHtml(format(minX)) + '</text><text x="325" y="201" text-anchor="end" font-size="9" fill="#d1d5db">' + escapeHtml(format(maxX)) + '</text><text x="30" y="25" text-anchor="end" font-size="9" fill="#d1d5db">' + escapeHtml(format(maxY)) + '</text><text x="30" y="185" text-anchor="end" font-size="9" fill="#d1d5db">' + escapeHtml(format(minY)) + '</text></svg>';
+            }
+            const compareOptions = rows.map((row) => '<option value="' + escapeHtml(row.key) + '"' + (comparisonKeys.has(row.key) ? ' selected' : '') + '>' + escapeHtml(row.label) + '</option>').join('');
+            const comparison = rows.filter((row) => comparisonKeys.has(row.key)).slice(0,8);
+            const compareFields = Array.from(new Set([analysisPrefs.qualityField, analysisPrefs.costField, 'native:intelligenceIndex', 'native:timePerTask', 'native:outputSpeed', ...getActiveZakkiFields().map((f) => f.id)])).filter((id) => id !== 'native:actions').slice(0,12);
+            const comparisonHtml = comparison.length ? '<div style="overflow:auto;"><table style="width:100%;font-size:11px;border-collapse:collapse;"><thead><tr><th>Field</th>' + comparison.map((row) => '<th style="padding:4px;">' + escapeHtml(row.label) + '</th>').join('') + '</tr></thead><tbody>' + compareFields.map((id) => {
+                const field = getFieldMeta(id);
+                return field ? '<tr><td style="padding:4px;">' + escapeHtml(field.label) + '</td>' + comparison.map((row) => '<td style="padding:4px;text-align:right;">' + escapeHtml(resolveFieldCell(field,row.modelName,row.variantName).text) + '</td>').join('') + '</tr>' : '';
+            }).join('') + '</tbody></table></div>' : '<div style="color:#9ca3af;">Select up to 8 visible model variants to compare.</div>';
+            const baseline = readAnalysisBaseline();
+            let baselineHtml = '<span style="color:#9ca3af;">No baseline saved.</span>';
+            if (baseline) {
+                if (baseline.method !== getAnalysisMethodSignature()) baselineHtml = '<span style="color:#fbbf24;">Baseline methodology differs; save a new baseline to compare.</span>';
+                else {
+                    const before = new Map(baseline.rows.filter((row) => typeof row?.key === 'string').map((row) => [row.key,row]));
+                    const diff = valid.filter((row) => before.has(row.key) && Number.isFinite(before.get(row.key).quality) && Number.isFinite(before.get(row.key).cost)).map((row) => ({ ...row, dq: row.quality-before.get(row.key).quality, dc: row.cost-before.get(row.key).cost })).sort((a,b) => Math.abs(b.dq)-Math.abs(a.dq));
+                    baselineHtml = '<div>Baseline: ' + escapeHtml(baseline.timestamp || '') + ' · ' + diff.length + ' comparable variants</div><div style="max-height:180px;overflow:auto;"><table style="width:100%;font-size:11px;"><thead><tr><th>Model</th><th>Δ quality</th><th>Δ cost</th></tr></thead><tbody>' + diff.slice(0,30).map((row) => '<tr><td>' + escapeHtml(row.label) + '</td><td style="text-align:right;">' + format(row.dq) + '</td><td style="text-align:right;">' + format(row.dc) + '</td></tr>').join('') + '</tbody></table></div>';
+                }
+            }
+            panel.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #374151;"><strong>Model Analysis</strong><button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button></div>
+                <div class="aa-panel-scroll" style="padding:14px;display:flex;flex-direction:column;gap:14px;overflow:auto;">
+                    <section style="display:flex;flex-direction:column;gap:6px;">
+                        <strong>Analysis preferences</strong>
+                        <label>Quality (higher is better) <select id="aa-an-quality" style="${INPUT_CSS};max-width:100%;">${fieldOptions(analysisPrefs.qualityField)}</select></label>
+                        <label>Cost (lower is better) <select id="aa-an-cost" style="${INPUT_CSS};max-width:100%;">${fieldOptions(analysisPrefs.costField)}</select></label>
+                        <label>Agent aggregation <select id="aa-an-mode" style="${INPUT_CSS};">${modeOptions}</select></label>
+                        <label>Specific agent <select id="aa-an-agent" style="${INPUT_CSS};max-width:100%;">${agentOptions}</select></label>
+                        <label>FrontierCode weight (%) <input type="number" min="0" max="100" step="1" id="aa-an-weight" value="${analysisPrefs.frontierWeight}" style="${INPUT_CSS};width:80px;"> · Terminal-Bench = 100 − Frontier</label>
+                        <label><input id="aa-an-heat" type="checkbox" ${analysisPrefs.heatmap?'checked':''}> Relative-value heatmap (higher values darker, not a quality judgment)</label>
+                        <strong>Custom formula (canonical units; no JavaScript execution)</strong>
+                        <div style="display:flex;flex-wrap:wrap;gap:5px;"><select id="aa-an-left" style="${INPUT_CSS};flex:1;">${fieldOptions(analysisPrefs.formula.left,true)}</select><select id="aa-an-op" style="${INPUT_CSS};">${opOptions}</select><select id="aa-an-right" style="${INPUT_CSS};flex:1;">${fieldOptions(analysisPrefs.formula.right,true)}</select></div>
+                        <div style="font-size:11px;color:#9ca3af;">Enable Custom Formula or Coding Agent Count in Zakki Fields to show columns. Formula results combine raw units; choose compatible metrics.</div>
+                        <button type="button" id="aa-an-apply" style="${MINI_BTN};background:#2563eb;">Apply preferences</button>
+                    </section>
+                    <section style="display:flex;flex-direction:column;gap:6px;">
+                        <strong>Column width</strong>
+                        <div style="display:flex;flex-wrap:wrap;gap:5px;"><select id="aa-an-width-field" style="${INPUT_CSS};flex:1;">${fieldOptions(fields[0]?.id)}</select><input type="number" min="70" max="500" step="1" id="aa-an-width" placeholder="px" style="${INPUT_CSS};width:90px;"><button type="button" id="aa-an-width-apply" style="${MINI_BTN}">Apply</button><button type="button" id="aa-an-width-reset" style="${MINI_BTN}">Reset</button></div>
+                    </section>
+                    <section><strong>Pareto frontier</strong><div style="color:#9ca3af;font-size:11px;">${valid.length} / ${rows.length} visible variants with both values; ${frontier.length} nondominated. Teal = Pareto frontier. Horizontal: ${escapeHtml(costLabel)}; vertical: ${escapeHtml(qualityLabel)}.</div>${chart}<div style="max-height:220px;overflow:auto;"><table style="width:100%;font-size:11px;">${tableHeader}<tbody>${frontier.slice(0,40).map(rowHtml).join('')}</tbody></table></div></section>
+                    <section><strong>Compare selected models</strong><div style="font-size:11px;color:#9ca3af;">Ctrl/Command-click to select up to 8 variants.</div><select multiple size="5" id="aa-an-compare" style="${INPUT_CSS};width:100%;">${compareOptions}</select>${comparisonHtml}</section>
+                    <section><strong>Historical comparison</strong><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" id="aa-an-save-baseline" style="${MINI_BTN}">Save current baseline</button><button type="button" id="aa-an-clear-baseline" style="${MINI_BTN}">Clear baseline</button></div>${baselineHtml}</section>
+                </div>`;
+            panel.querySelector('#aa-panel-close').addEventListener('click', () => { activePanel = null; renderActivePanel(); updateFloatingUI(); });
+            panel.querySelector('#aa-an-apply').addEventListener('click', () => {
+                const weightInput = panel.querySelector('#aa-an-weight');
+                if (weightInput.value === '' || !weightInput.validity.valid) { alert('FrontierCode weight must be between 0 and 100.'); return; }
+                const mode = panel.querySelector('#aa-an-mode').value, agent = panel.querySelector('#aa-an-agent').value;
+                if (mode === 'specific' && !agent) { alert('Select a specific agent first.'); return; }
+                analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, qualityField:panel.querySelector('#aa-an-quality').value, costField:panel.querySelector('#aa-an-cost').value, agentMode:mode, agentName:agent, frontierWeight:weightInput.valueAsNumber, heatmap:panel.querySelector('#aa-an-heat').checked, formula:{left:panel.querySelector('#aa-an-left').value, right:panel.querySelector('#aa-an-right').value, op:panel.querySelector('#aa-an-op').value} });
+                saveAnalysisPrefs();
+                fullSync();
+            });
+            const widthField = panel.querySelector('#aa-an-width-field'), widthInput = panel.querySelector('#aa-an-width');
+            const syncWidth = () => { widthInput.value = analysisPrefs.widths[widthField.value] || ''; };
+            widthField.addEventListener('change',syncWidth); syncWidth();
+            panel.querySelector('#aa-an-width-apply').addEventListener('click', () => {
+                if (!widthInput.value || !widthInput.validity.valid) { alert('Enter a width from 70 to 500 px.'); return; }
+                analysisPrefs.widths[widthField.value] = widthInput.valueAsNumber; saveAnalysisPrefs(); fullSync();
+            });
+            panel.querySelector('#aa-an-width-reset').addEventListener('click', () => { delete analysisPrefs.widths[widthField.value]; saveAnalysisPrefs(); fullSync(); });
+            panel.querySelector('#aa-an-compare').addEventListener('change', (e) => {
+                const selected = Array.from(e.target.selectedOptions).slice(0,8).map((o) => o.value);
+                comparisonKeys.clear(); selected.forEach((key) => comparisonKeys.add(key)); renderAnalysisPanel(panel);
+            });
+            panel.querySelector('#aa-an-save-baseline').addEventListener('click', () => {
+                const serialized = JSON.stringify({version:1,timestamp:new Date().toISOString(),method:getAnalysisMethodSignature(),rows:valid.map(({key,quality,cost})=>({key,quality,cost}))});
+                safeSetStorage(KEYS.analysisBaseline,serialized);
+                if (safeGetStorage(KEYS.analysisBaseline) !== serialized) alert('Could not save baseline (storage unavailable or quota exceeded).');
+                renderAnalysisPanel(panel);
+            });
+            panel.querySelector('#aa-an-clear-baseline').addEventListener('click', () => { safeRemoveStorage(KEYS.analysisBaseline); renderAnalysisPanel(panel); });
+        }
+
         function renderSnapshotExportPanel(panel) {
             panel.innerHTML = `
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #374151;">
@@ -5705,11 +5883,14 @@ ${'<'}/script>
                 return;
             }
             panel.style.display = 'flex';
+            const bar = document.getElementById('aa-helper-bar');
+            if (bar) panel.style.bottom = (bar.offsetHeight + 24) + 'px';
             if (activePanel === 'fields') renderFieldsManagerPanel(panel);
             else if (activePanel === 'filters') renderFilterPanel(panel);
             else if (activePanel === 'priority') renderPriorityPanel(panel);
             else if (activePanel === 'config') renderConfigPanel(panel);
             else if (activePanel === 'snapshot-export') renderSnapshotExportPanel(panel);
+            else if (activePanel === 'analysis') renderAnalysisPanel(panel);
         }
 
         // ---------------------------------------------------------------------
@@ -5838,6 +6019,13 @@ ${'<'}/script>
             });
             exportViewBtn.textContent = 'Export View .xlsx';
 
+            const analysisBtn = mkBtn('aa-helper-analysis-btn', 'Model Analysis: Pareto, comparison, formula, metrics and baseline (Alt+Shift+A)', () => {
+                if (isBusy) return;
+                activePanel = activePanel === 'analysis' ? null : 'analysis';
+                if (activePanel === 'analysis') requestCodingAgentsData();
+                renderActivePanel(); updateFloatingUI();
+            });
+            analysisBtn.textContent = 'Analysis';
             const agentStatusBtn = mkBtn('aa-helper-agent-status-btn', 'Status Coding Agent data; click to refresh', async () => {
                 if (isBusy || IS_EXPORTED_SNAPSHOT || codingAgentsPromise) return;
                 const pending = ensureCodingAgentsData(true);
@@ -5873,6 +6061,7 @@ ${'<'}/script>
                 });
                 buttons.push(exportWebBtn);
             }
+            buttons.push(analysisBtn);
             if (!IS_EXPORTED_SNAPSHOT) buttons.push(agentStatusBtn);
             buttons.push(configBtn);
 
@@ -5895,13 +6084,14 @@ ${'<'}/script>
             const exportViewBtn = document.getElementById('aa-helper-export-view-btn');
             const configBtn = document.getElementById('aa-helper-config-btn');
             const agentStatusBtn = document.getElementById('aa-helper-agent-status-btn');
+            const analysisBtn = document.getElementById('aa-helper-analysis-btn');
             if (!expandBtn || !zakkiBtn || !nativeBtn || !fieldsBtn || !filterBtn || !exportBtn) return;
 
             const table = getTable();
             const state = getExpandState(table);
             const busy = isBusy || Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
@@ -5963,6 +6153,7 @@ ${'<'}/script>
                 exportWebBtn.disabled = state.total === 0 && !table;
                 exportWebBtn.textContent = 'Export Web (.html)';
             }
+            if (analysisBtn) analysisBtn.style.background = activePanel === 'analysis' ? '#2563eb' : '#1f2937';
             if (configBtn) {
                 configBtn.textContent = 'Config';
                 configBtn.style.background = activePanel === 'config' ? '#2563eb' : '#1f2937';
@@ -6030,6 +6221,7 @@ ${'<'}/script>
                     restoreOriginalDomOrder(table, false);
                 }
 
+                applyConditionalFormatting(table);
                 if (activePanel) {
                     const panel = document.getElementById('aa-helper-panel');
                     const activeEl = document.activeElement;
@@ -6173,6 +6365,14 @@ ${'<'}/script>
             createFloatingUI();
 
             document.addEventListener('keydown', (e) => {
+                if (!isBusy && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]') && getTable()) {
+                    const key = e.key.toLowerCase();
+                    if (['a','f','e'].includes(key)) {
+                        e.preventDefault();
+                        if (key === 'e') toggleExpandAll();
+                        else { activePanel = activePanel === (key === 'a' ? 'analysis' : 'filters') ? null : (key === 'a' ? 'analysis' : 'filters'); if (activePanel === 'analysis') requestCodingAgentsData(); renderActivePanel(); updateFloatingUI(); }
+                    }
+                }
                 if (e.key === 'Escape' && activePanel && !isBusy) {
                     configPanelStatus = null;
                     activePanel = null;
