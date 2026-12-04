@@ -451,7 +451,20 @@
                     items: [], // Array<{ name: string, enabled: boolean }>
                 },
                 specialCases: [], // Array<{ model: string, variant: string, enabled: boolean }>
+                numericRules: [], // AND constraints on canonical numeric values
             };
+        }
+
+        function normalizeNumericRules(raw) {
+            if (!Array.isArray(raw)) return [];
+            const parseBound = (v) => v === null || v === undefined || v === '' ? null : typeof v === 'number' && Number.isFinite(v) ? v : null;
+            return raw.filter((rule) => rule && typeof rule.fieldId === 'string' && getFieldMeta(rule.fieldId) && !['native:actions', 'native:isOpenWeights'].includes(rule.fieldId)).map((rule) => ({
+                fieldId: rule.fieldId,
+                min: parseBound(rule.min),
+                max: parseBound(rule.max),
+                includeMissing: rule.includeMissing === true,
+                enabled: rule.enabled !== false,
+            })).filter((rule) => (rule.min !== null || rule.max !== null) && (rule.min === null || rule.max === null || rule.min <= rule.max));
         }
 
         function normalizeFilterState(raw) {
@@ -475,6 +488,7 @@
                               .map((it) => ({ name: it.name.trim(), enabled: it.enabled !== false }))
                         : [],
                 },
+                numericRules: normalizeNumericRules(raw.numericRules),
                 specialCases: Array.isArray(raw.specialCases)
                     ? raw.specialCases
                           .filter((it) => it && typeof it.model === 'string' && it.model.trim())
@@ -659,6 +673,7 @@
         // UI & Sync Control State
         let customSortCol = null; // fieldId | null
         let customSortDir = null; // 'desc' | 'asc' | null
+        let customSortExtras = []; // Shift-click secondary sort keys
         let nativeSortOrigColIdx = null;
         let nativeSortDir = null;
         let isBusy = false;
@@ -1978,7 +1993,13 @@
 
         function updateHeaderSortButton(th) {
             const colId = th.getAttribute(ATTRS.zakkiCol);
-            const dir = colId === customSortCol ? customSortDir : null;
+            const sorts = getCustomSortFields();
+            const index = sorts.findIndex((sort) => sort.id === colId);
+            const dir = index >= 0 ? sorts[index].dir : null;
+            const field = getFieldMeta(colId);
+            th.title = (field?.tooltip || field?.label || colId) + (index >= 0 ? '\nSort priority: ' + (index + 1) + ' (' + dir + ')' : '') + '\nShift-click to add or cycle a secondary sort';
+            if (dir) th.setAttribute('aria-sort', index === 0 ? (dir === 'desc' ? 'descending' : 'ascending') : 'other');
+            else th.removeAttribute('aria-sort');
             const btn = th.querySelector('button');
             if (!btn) return;
             const svg = btn.querySelector('svg');
@@ -2022,9 +2043,10 @@
                 btn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    cycleCustomSort(table, fieldMeta.id);
+                    cycleCustomSort(table, fieldMeta.id, e.shiftKey);
                 });
             }
+            updateHeaderSortButton(th);
             return th;
         }
 
@@ -2075,8 +2097,8 @@
                     } else {
                         td.removeAttribute(ATTRS.sortVal);
                     }
-                    if (resolved.title) td.title = resolved.title;
-                    else td.removeAttribute('title');
+                    const source = f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
+                    td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
                 }
                 anchorAfter = td;
             }
@@ -2413,9 +2435,12 @@
         }
 
         function compareSortVals(aVal, bVal, dir) {
-            if (aVal === null && bVal === null) return 0;
-            if (aVal === null) return 1;
-            if (bVal === null) return -1;
+            const missing = (v) => v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v));
+            if (missing(aVal) && missing(bVal)) return 0;
+            if (missing(aVal)) return 1;
+            if (missing(bVal)) return -1;
+            if (typeof aVal === 'number' && typeof bVal !== 'number') return -1;
+            if (typeof bVal === 'number' && typeof aVal !== 'number') return 1;
             if (typeof aVal === 'number' && typeof bVal === 'number') {
                 return dir === 'desc' ? bVal - aVal : aVal - bVal;
             }
@@ -2424,13 +2449,37 @@
             return dir === 'desc' ? sb.localeCompare(sa) : sa.localeCompare(sb);
         }
 
-        function cycleCustomSort(table, fieldId) {
+        function getCustomSortFields() {
+            if (!customSortCol || !customSortDir) return [];
+            const enabled = new Set(getActiveZakkiFields().map((field) => field.id));
+            return [{ id: customSortCol, dir: customSortDir }, ...customSortExtras.filter((sort) => sort.id !== customSortCol && enabled.has(sort.id))];
+        }
+
+        function compareSortKeys(a, b, sorts) {
+            for (let i = 0; i < sorts.length; i++) {
+                const diff = compareSortVals(a[i] ?? null, b[i] ?? null, sorts[i].dir);
+                if (diff !== 0) return diff;
+            }
+            return 0;
+        }
+
+        function cycleCustomSort(table, fieldId, append = false) {
             if (IS_EXPORTED_SNAPSHOT && (nativeSortOrigColIdx !== null || nativeSortDir !== null)) {
                 nativeSortOrigColIdx = null;
                 nativeSortDir = null;
                 updateAllNativeSortButtons(table);
             }
 
+            if (append && customSortCol && customSortCol !== fieldId) {
+                const existing = customSortExtras.find((sort) => sort.id === fieldId);
+                if (!existing) customSortExtras.push({ id: fieldId, dir: 'desc' });
+                else if (existing.dir === 'desc') existing.dir = 'asc';
+                else customSortExtras = customSortExtras.filter((sort) => sort.id !== fieldId);
+                applyCustomSort(table);
+                updateAllZakkiSortButtons(table);
+                return;
+            }
+            customSortExtras = [];
             if (customSortCol !== fieldId) {
                 if (customSortCol === null) stampOriginalOrder(table);
                 customSortCol = fieldId;
@@ -2460,22 +2509,25 @@
             if (!tbody) return;
 
             const groups = buildRowGroups(tbody);
-            const colId = customSortCol;
-            const dir = customSortDir;
+            const sorts = getCustomSortFields();
+            const sortKeys = new Map();
+            const keysFor = (tr) => {
+                if (!sortKeys.has(tr)) sortKeys.set(tr, sorts.map((sort) => getRowSortScore(tr, sort.id)));
+                return sortKeys.get(tr);
+            };
+            const before = groups.flatMap((g) => [g.parentTr, ...g.childTrs]);
 
             for (const g of groups) {
                 if (g.childTrs.length > 0) {
                     const modelName = getRowModelAndVariant(g.parentTr).modelName;
                     g.childTrs.sort((a, b) => {
-                        const diff = compareSortVals(getRowSortScore(a, colId), getRowSortScore(b, colId), dir);
+                        const diff = compareSortKeys(keysFor(a), keysFor(b), sorts);
                         return diff !== 0 ? diff : compareChildDefaultOrder(a, b, modelName);
                     });
-                    const vals = g.childTrs.filter((c) => c.style.display !== 'none').map((c) => getRowSortScore(c, colId)).filter((v) => v !== null);
-                    if (vals.length === 0) g.sortScore = null;
-                    else if (vals.every((v) => typeof v === 'number')) g.sortScore = dir === 'desc' ? Math.max(...vals) : Math.min(...vals);
-                    else g.sortScore = vals[0];
+                    const visible = g.childTrs.find((c) => c.style.display !== 'none');
+                    g.sortKeys = visible ? keysFor(visible) : sorts.map(() => null);
                 } else {
-                    g.sortScore = getRowSortScore(g.subTr || g.parentTr, colId);
+                    g.sortKeys = keysFor(g.subTr || g.parentTr);
                 }
             }
 
@@ -2484,10 +2536,12 @@
             groups.sort((a, b) => {
                 const pDiff = comparePriorityRanks(getGroupPriorityRank(a, prioMap), getGroupPriorityRank(b, prioMap));
                 if (pDiff !== 0) return pDiff;
-                const diff = compareSortVals(a.sortScore, b.sortScore, dir);
+                const diff = compareSortKeys(a.sortKeys, b.sortKeys, sorts);
                 return diff !== 0 ? diff : a.origIdx - b.origIdx;
             });
 
+            const after = groups.flatMap((g) => [g.parentTr, ...g.childTrs]);
+            if (before.length === after.length && before.every((tr, i) => tr === after[i])) return;
             runWithoutObserving(() => {
                 const frag = document.createDocumentFragment();
                 for (const g of groups) {
@@ -2687,7 +2741,18 @@
             return false;
         }
 
+        function matchesNumericRules(modelName, variantName, rules = filterState.numericRules) {
+            return rules.every((rule) => {
+                if (!rule.enabled) return true;
+                const field = getFieldMeta(rule.fieldId);
+                const value = field ? resolveFieldCell(field, modelName, variantName).num : null;
+                if (!Number.isFinite(value)) return rule.includeMissing;
+                return (rule.min === null || value >= rule.min) && (rule.max === null || value <= rule.max);
+            });
+        }
+
         function evaluateRowFilter(creator, variantCats, modelName, knownLowerSet, variantName = '') {
+            if (!matchesNumericRules(modelName, variantName)) return false;
             if (matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet)) return true;
 
             const creatorActive = filterState.creators.mode === 'custom';
@@ -2715,6 +2780,7 @@
             if (filterState.variants.mode === 'custom') count++;
             if (filterState.manual.items.some((it) => it.enabled)) count++;
             if (filterState.specialCases.some((it) => it.enabled)) count++;
+            if (filterState.numericRules.some((it) => it.enabled)) count++;
             return count;
         }
 
@@ -3015,7 +3081,7 @@
                             let matchVariant = null;
                             if (snap && (IS_EXPORTED_SNAPSHOT || snap.colSig === colSig)) {
                                 matchVariant =
-                                    snap.variants.find((v) => matchesSpecialCase(modelName, v.cats, v.variantName, knownLowerSet)) ||
+                                    snap.variants.find((v) => matchesNumericRules(modelName, v.variantName) && matchesSpecialCase(modelName, v.cats, v.variantName, knownLowerSet)) ||
                                     snap.variants.find((v) => evaluateRowFilter(creator, v.cats, modelName, knownLowerSet, v.variantName));
                             }
                             if (matchVariant) {
@@ -4496,6 +4562,49 @@ ${'<'}/script>
             });
         }
 
+        function getNumericFieldOptions() {
+            return [...CUSTOM_FIELDS, ...getAllAvailableNativeFields()].filter((field) => !['native:actions', 'native:isOpenWeights'].includes(field.id));
+        }
+
+        function renderNumericFilterSection() {
+            const options = getNumericFieldOptions().map((f) => '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.label) + '</option>').join('');
+            const rules = filterState.numericRules.map((rule, i) => {
+                const field = getFieldMeta(rule.fieldId);
+                const label = (field?.label || rule.fieldId) + ': ' + (rule.min ?? '−∞') + ' – ' + (rule.max ?? '∞') + (rule.includeMissing ? ' (incl. N/A)' : '');
+                return '<label style="display:flex;gap:6px;align-items:center;"><input class="aa-num-enabled" data-index="' + i + '" type="checkbox" ' + (rule.enabled ? 'checked' : '') + '><span style="flex:1;">' + escapeHtml(label) + '</span><button type="button" class="aa-num-delete" data-index="' + i + '" style="' + MINI_BTN + '">×</button></label>';
+            }).join('');
+            return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
+                <div style="font-weight:700;margin-bottom:6px;">Numeric ranges (AND)</div>
+                <div style="font-size:11px;color:#9ca3af;margin-bottom:6px;">Canonical units: percentages use 0–100, currency USD, time minutes or seconds as labeled. Special cases do not bypass numeric ranges.</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                    <select id="aa-num-field" style="${INPUT_CSS};flex:1;min-width:145px;">${options}</select>
+                    <input id="aa-num-min" type="number" step="any" placeholder="Min" style="${INPUT_CSS};width:84px;">
+                    <input id="aa-num-max" type="number" step="any" placeholder="Max" style="${INPUT_CSS};width:84px;">
+                    <label><input id="aa-num-missing" type="checkbox"> Include N/A</label>
+                    <button type="button" id="aa-num-add" style="${MINI_BTN}">Add</button>
+                    <button type="button" id="aa-num-clear" style="${MINI_BTN}">Clear</button>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;">${rules || '<span style="color:#9ca3af;">No numeric constraints</span>'}</div>
+            </div>`;
+        }
+
+        function bindNumericFilterControls(panel, refresh) {
+            panel.querySelector('#aa-num-add').addEventListener('click', () => {
+                const fieldId = panel.querySelector('#aa-num-field').value;
+                const minInput = panel.querySelector('#aa-num-min');
+                const maxInput = panel.querySelector('#aa-num-max');
+                const min = minInput.value === '' ? null : minInput.valueAsNumber;
+                const max = maxInput.value === '' ? null : maxInput.valueAsNumber;
+                const rule = normalizeNumericRules([{ fieldId, min, max, includeMissing: panel.querySelector('#aa-num-missing').checked }])[0];
+                if (!rule || !minInput.validity.valid || !maxInput.validity.valid) { alert('Enter a valid minimum and/or maximum (min ≤ max).'); return; }
+                filterState.numericRules.push(rule);
+                refresh();
+            });
+            panel.querySelector('#aa-num-clear').addEventListener('click', () => { filterState.numericRules = []; refresh(); });
+            panel.querySelectorAll('.aa-num-enabled').forEach((el) => el.addEventListener('change', () => { const rule = filterState.numericRules[Number(el.dataset.index)]; if (rule) { rule.enabled = el.checked; refresh(); } }));
+            panel.querySelectorAll('.aa-num-delete').forEach((el) => el.addEventListener('click', () => { filterState.numericRules.splice(Number(el.dataset.index), 1); refresh(); }));
+        }
+
         function renderFilterPanel(panel) {
             const prevBody = panel.querySelector('.aa-panel-scroll');
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
@@ -4559,6 +4668,7 @@ ${'<'}/script>
                         </div>
                     </div>
 
+                    ${renderNumericFilterSection()}
                     <!-- 1. Creator -->
                     <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
                         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
@@ -4696,6 +4806,7 @@ ${'<'}/script>
                 saveFilterState();
                 fullSync();
             };
+            bindNumericFilterControls(panel, refreshFilters);
 
             panel.querySelector('#aa-panel-close').addEventListener('click', () => {
                 activePanel = null;
@@ -5793,9 +5904,9 @@ ${'<'}/script>
 
                 await ensureDataHarvested(table);
                 if (getTable() !== table || !table.isConnected) return;
-                if (showZakki && getActiveZakkiFields().some((f) => ['custom:aa-cai', 'custom:swe-atlas'].includes(f.id))) requestCodingAgentsData();
+                if ((showZakki && getActiveZakkiFields().some((f) => ['custom:aa-cai', 'custom:swe-atlas'].includes(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && ['custom:aa-cai', 'custom:swe-atlas'].includes(r.fieldId)))) requestCodingAgentsData();
 
-                if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled))) {
+                if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
                 } else {
                     harvestVariantSnapshotsFromVisibleDom(table);
