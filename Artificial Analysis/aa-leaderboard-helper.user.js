@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.3.4
+// @version      2.3.5
 // @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -791,11 +791,57 @@
         // Styles
         // ---------------------------------------------------------------------
 
+        let toastCounter = 0;
+
+        function showToast(message, type = 'info', durationMs = 4200) {
+            try {
+                if (!document.body || typeof document.createElement !== 'function') return;
+                let container = document.getElementById('aa-helper-toast-container');
+                if (!container) {
+                    container = document.createElement('div');
+                    container.id = 'aa-helper-toast-container';
+                    container.setAttribute('role', 'status');
+                    container.setAttribute('aria-live', 'polite');
+                    document.body.appendChild(container);
+                }
+                const toast = document.createElement('div');
+                const safeType = ['info', 'success', 'warning', 'error'].includes(type) ? type : 'info';
+                toast.className = `aa-toast aa-toast-${safeType}`;
+                toast.dataset.toastId = String(++toastCounter);
+                const msgSpan = document.createElement('span');
+                msgSpan.className = 'aa-toast-msg';
+                msgSpan.textContent = String(message || '');
+                const closeBtn = document.createElement('button');
+                closeBtn.type = 'button';
+                closeBtn.className = 'aa-toast-close';
+                closeBtn.setAttribute('aria-label', 'Dismiss notification');
+                closeBtn.textContent = '×';
+                const dismiss = () => {
+                    if (toast.parentNode) toast.remove();
+                };
+                closeBtn.addEventListener('click', dismiss);
+                toast.append(msgSpan, closeBtn);
+                container.appendChild(toast);
+                if (durationMs > 0) setTimeout(dismiss, durationMs);
+            } catch {
+                // ignore in headless/minimal mock environments
+            }
+        }
+
         function ensureHelperStyles() {
             if (document.getElementById('aa-helper-v2-styles')) return;
             const style = document.createElement('style');
             style.id = 'aa-helper-v2-styles';
             style.textContent = `
+                :root {
+                    --aa-surface: rgba(17, 24, 39, 0.95);
+                    --aa-panel-bg: rgba(17, 24, 39, 0.97);
+                    --aa-border: rgba(255, 255, 255, 0.14);
+                    --aa-btn-bg: #1f2937;
+                    --aa-btn-hover: #374151;
+                    --aa-accent: #2563eb;
+                    --aa-text: #f9fafb;
+                }
                 table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
                 table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
                 table[data-aa-helper-target] tbody tr td:first-child {
@@ -851,6 +897,205 @@
                 html.dark table[data-aa-helper-target] th[${ATTRS.zakkiCol}], html[data-theme="dark"] table[data-aa-helper-target] th[${ATTRS.zakkiCol}] { background: #1e293b !important; color: #f1f5f9 !important; border-color: #475569 !important; }
                 table[data-aa-helper-target] tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
                     box-shadow: inset 3px 0 0 #f59e0b;
+                }
+                #aa-helper-bar {
+                    position: fixed;
+                    right: 16px;
+                    bottom: 16px;
+                    max-width: calc(100vw - 32px);
+                    z-index: 9999;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 7px 9px;
+                    border-radius: 12px;
+                    background: var(--aa-surface);
+                    color: var(--aa-text);
+                    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+                    border: 1px solid var(--aa-border);
+                    font-family: system-ui, -apple-system, sans-serif;
+                    font-size: 12px;
+                    backdrop-filter: blur(10px);
+                }
+                #aa-helper-bar.aa-bar-collapsed .aa-tb-group,
+                #aa-helper-bar.aa-bar-collapsed .aa-tb-sep {
+                    display: none;
+                }
+                .aa-tb-group {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 5px;
+                }
+                .aa-tb-sep {
+                    width: 1px;
+                    height: 20px;
+                    background: rgba(255, 255, 255, 0.14);
+                    margin: 0 2px;
+                }
+                .aa-split-group {
+                    display: inline-flex;
+                    align-items: stretch;
+                    border-radius: 6px;
+                    overflow: hidden;
+                }
+                .aa-split-group > button {
+                    border-radius: 0 !important;
+                }
+                .aa-split-group > button:first-child {
+                    border-top-left-radius: 6px !important;
+                    border-bottom-left-radius: 6px !important;
+                    border-right-width: 0 !important;
+                }
+                .aa-split-group > button:last-child {
+                    border-top-right-radius: 6px !important;
+                    border-bottom-right-radius: 6px !important;
+                }
+                #aa-helper-bar button,
+                #aa-helper-panel button,
+                #aa-helper-chips-bar button {
+                    transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+                }
+                #aa-helper-bar button:focus-visible,
+                #aa-helper-panel button:focus-visible,
+                #aa-helper-panel input:focus-visible,
+                #aa-helper-panel select:focus-visible,
+                #aa-helper-panel textarea:focus-visible,
+                #aa-helper-chips-bar button:focus-visible {
+                    outline: 2px solid #60a5fa;
+                    outline-offset: 2px;
+                }
+                #aa-helper-bar button:disabled {
+                    opacity: 0.55;
+                    cursor: not-allowed !important;
+                }
+                .aa-status-dot {
+                    display: inline-block;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 999px;
+                    margin-right: 5px;
+                    vertical-align: middle;
+                }
+                #aa-helper-toast-container {
+                    position: fixed;
+                    right: 16px;
+                    bottom: 84px;
+                    z-index: 10001;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 8px;
+                    max-width: min(420px, calc(100vw - 32px));
+                    pointer-events: none;
+                }
+                .aa-toast {
+                    pointer-events: auto;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 10px;
+                    padding: 9px 12px;
+                    border-radius: 8px;
+                    background: rgba(17, 24, 39, 0.97);
+                    color: #f9fafb;
+                    font-family: system-ui, -apple-system, sans-serif;
+                    font-size: 12px;
+                    font-weight: 500;
+                    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    animation: aaToastIn 0.16s ease-out;
+                }
+                .aa-toast-success { border-left: 4px solid #22c55e; }
+                .aa-toast-warning { border-left: 4px solid #f59e0b; }
+                .aa-toast-error { border-left: 4px solid #ef4444; }
+                .aa-toast-info { border-left: 4px solid #3b82f6; }
+                .aa-toast-close {
+                    background: none;
+                    border: none;
+                    color: #9ca3af;
+                    cursor: pointer;
+                    font-size: 16px;
+                    line-height: 1;
+                    padding: 0 2px;
+                }
+                .aa-toast-close:hover { color: #ffffff; }
+                @keyframes aaToastIn {
+                    from { opacity: 0; transform: translateY(6px); }
+                    to { opacity: 1; transform: translateY(0); }
+                }
+                #aa-helper-chips-bar {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 6px;
+                    margin: 6px 0 8px;
+                    padding: 6px 10px;
+                    border-radius: 8px;
+                    background: rgba(31, 41, 55, 0.92);
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    color: #f3f4f6;
+                    font-family: system-ui, -apple-system, sans-serif;
+                    font-size: 11px;
+                }
+                .aa-chip-count {
+                    font-weight: 700;
+                    color: #e0e7ff;
+                    background: rgba(67, 56, 202, 0.45);
+                    border: 1px solid rgba(129, 140, 248, 0.4);
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                }
+                .aa-filter-chip {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 5px;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    background: rgba(55, 65, 81, 0.85);
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    color: #f9fafb;
+                }
+                .aa-filter-chip button {
+                    background: none;
+                    border: none;
+                    color: #fca5a5;
+                    cursor: pointer;
+                    font-weight: 700;
+                    padding: 0 2px;
+                    line-height: 1;
+                }
+                .aa-chip-action {
+                    cursor: pointer;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    border: 1px solid rgba(255, 255, 255, 0.2);
+                    background: #1f2937;
+                    color: #e5e7eb;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                @media (max-width: 900px) {
+                    #aa-helper-bar {
+                        right: 8px;
+                        bottom: 8px;
+                        max-width: calc(100vw - 16px);
+                        padding: 6px;
+                        gap: 4px;
+                    }
+                    #aa-helper-panel {
+                        right: 8px !important;
+                        max-width: calc(100vw - 16px) !important;
+                    }
+                    .aa-tb-sep { display: none; }
+                }
+                @media (prefers-reduced-motion: reduce) {
+                    .aa-toast,
+                    #aa-helper-bar button,
+                    #aa-helper-panel button {
+                        animation: none !important;
+                        transition: none !important;
+                    }
                 }
             `;
             document.head.appendChild(style);
@@ -3345,7 +3590,7 @@
                 await setAllRowsExpanded(table, shouldExpand, { skipSync: true });
             } catch (err) {
                 console.error('[AA Helper] Expand/collapse failed:', err);
-                alert(err.message || String(err));
+                showToast(err.message || String(err), 'error');
             } finally {
                 isBusy = false;
                 await fullSync();
@@ -3928,7 +4173,7 @@
         }
         async function exportToXlsx({ allVariants = true } = {}) {
             if (typeof XLSX === 'undefined') {
-                alert('SheetJS (XLSX) belum termuat. Silakan refresh halaman.');
+                showToast('SheetJS (XLSX) belum termuat. Silakan refresh halaman.', 'error');
                 return;
             }
             const table = getTable();
@@ -3951,6 +4196,7 @@
                 if (parameterDataNeeded()) await ensureParameterData();
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
+                renderFilterChipsBar(table);
                 if (customSortCol && customSortDir) applyCustomSort(table);
                 else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) applyNativeSort(table);
                 else if (priorityModels.length > 0 || table.querySelector(`tbody tr[${ATTRS.priorityRow}]`)) restoreOriginalDomOrder(table);
@@ -4084,7 +4330,7 @@
                 XLSX.writeFile(wb, `artificialanalysis-models-${fileStamp}.xlsx`);
             } catch (err) {
                 console.error('[AA Helper] XLSX export failed:', err);
-                alert(`Gagal export XLSX: ${err?.message || err}`);
+                showToast(`Gagal export XLSX: ${err?.message || err}`, 'error');
             } finally {
                 try {
                     if (allVariants && previousExpanded && table.isConnected) await restoreExpandedModels(table, previousExpanded);
@@ -4913,7 +5159,7 @@ ${'<'}/script>
                 setTimeout(() => URL.revokeObjectURL(url), 10000);
             } catch (err) {
                 console.error('[AA Helper v2] exportToWebHtml error:', err);
-                alert(`Gagal export web HTML: ${err && err.message ? err.message : err}`);
+                showToast(`Gagal export web HTML: ${err && err.message ? err.message : err}`, 'error');
             } finally {
                 try {
                     if (captureStarted && table.isConnected) await restoreExpandedModels(table, new Set(origExpandedModels));
@@ -4953,6 +5199,9 @@ ${'<'}/script>
 
             panel = document.createElement('div');
             panel.id = 'aa-helper-panel';
+            panel.setAttribute('role', 'dialog');
+            panel.setAttribute('aria-modal', 'false');
+            panel.setAttribute('aria-label', 'AA Leaderboard Helper Panel');
             panel.style.cssText = [
                 'position: fixed',
                 'right: 16px',
@@ -5399,7 +5648,7 @@ ${'<'}/script>
                     const max = maxInput.value === '' ? null : maxInput.valueAsNumber;
                     const next = setParameterRange(filterState.numericRules, fieldId, min, max, row.querySelector('.aa-param-missing').checked);
                     if (!minInput.validity.valid || !maxInput.validity.valid || !next) {
-                        alert('Enter non-negative parameter bounds in billions (min ≤ max).');
+                        showToast('Enter non-negative parameter bounds in billions (min ≤ max).', 'warning');
                         return;
                     }
                     filterState.numericRules = next;
@@ -5460,7 +5709,7 @@ ${'<'}/script>
                 const min = minInput.value === '' ? null : minInput.valueAsNumber;
                 const max = maxInput.value === '' ? null : maxInput.valueAsNumber;
                 const rule = normalizeNumericRules([{ fieldId, min, max, includeMissing: panel.querySelector('#aa-num-missing').checked }])[0];
-                if (!rule || !minInput.validity.valid || !maxInput.validity.valid) { alert('Enter a valid minimum and/or maximum (min ≤ max).'); return; }
+                if (!rule || !minInput.validity.valid || !maxInput.validity.valid) { showToast('Enter a valid minimum and/or maximum (min ≤ max).', 'warning'); return; }
                 filterState.numericRules.push(rule);
                 refresh();
             });
@@ -5800,7 +6049,7 @@ ${'<'}/script>
             panel.querySelector('#aa-fp-preset-save').addEventListener('click', () => {
                 const name = cleanText(panel.querySelector('#aa-fp-preset-name').value);
                 if (!name) {
-                    alert('Masukkan nama preset terlebih dahulu.');
+                    showToast('Masukkan nama preset terlebih dahulu.', 'warning');
                     return;
                 }
                 const allPresets = loadPresets();
@@ -6684,9 +6933,9 @@ ${'<'}/script>
             if (scroll) scroll.scrollTop = previousScroll;
             panel.querySelector('#aa-an-apply').addEventListener('click', () => {
                 const weightInput = panel.querySelector('#aa-an-weight');
-                if (weightInput.value === '' || !weightInput.validity.valid) { alert('FrontierCode weight must be between 0 and 100.'); return; }
+                if (weightInput.value === '' || !weightInput.validity.valid) { showToast('FrontierCode weight must be between 0 and 100.', 'warning'); return; }
                 const mode = panel.querySelector('#aa-an-mode').value, agent = panel.querySelector('#aa-an-agent').value;
-                if (mode === 'specific' && !agent) { alert('Select a specific agent first.'); return; }
+                if (mode === 'specific' && !agent) { showToast('Select a specific agent first.', 'warning'); return; }
                 analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, qualityField:panel.querySelector('#aa-an-quality').value, costField:panel.querySelector('#aa-an-cost').value, agentMode:mode, agentName:agent, frontierWeight:weightInput.valueAsNumber, heatmap:panel.querySelector('#aa-an-heat').checked, formula:{left:panel.querySelector('#aa-an-left').value, right:panel.querySelector('#aa-an-right').value, op:panel.querySelector('#aa-an-op').value} });
                 saveAnalysisPrefs();
                 fullSync();
@@ -6695,7 +6944,7 @@ ${'<'}/script>
             const syncWidth = () => { widthInput.value = analysisPrefs.widths[widthField.value] || ''; };
             widthField.addEventListener('change',syncWidth); syncWidth();
             panel.querySelector('#aa-an-width-apply').addEventListener('click', () => {
-                if (!widthInput.value || !widthInput.validity.valid) { alert('Enter a width from 70 to 500 px.'); return; }
+                if (!widthInput.value || !widthInput.validity.valid) { showToast('Enter a width from 70 to 500 px.', 'warning'); return; }
                 analysisPrefs.widths[widthField.value] = widthInput.valueAsNumber; saveAnalysisPrefs(); fullSync();
             });
             panel.querySelector('#aa-an-width-reset').addEventListener('click', () => { delete analysisPrefs.widths[widthField.value]; saveAnalysisPrefs(); fullSync(); });
@@ -6704,10 +6953,11 @@ ${'<'}/script>
                 comparisonKeys.clear(); selected.forEach((key) => comparisonKeys.add(key)); renderAnalysisPanel(panel);
             });
             panel.querySelector('#aa-an-save-baseline').addEventListener('click', () => {
-                if (!valid.length) { alert('No comparable numeric rows to save.'); return; }
+                if (!valid.length) { showToast('No comparable numeric rows to save.', 'warning'); return; }
                 const serialized = JSON.stringify({version:1,timestamp:new Date().toISOString(),method:getAnalysisMethodSignature(),rows:valid.map(({key,quality,cost})=>({key,quality,cost}))});
                 safeSetStorage(KEYS.analysisBaseline,serialized);
-                if (safeGetStorage(KEYS.analysisBaseline) !== serialized) alert('Could not save baseline (storage unavailable or quota exceeded).');
+                if (safeGetStorage(KEYS.analysisBaseline) !== serialized) showToast('Could not save baseline (storage unavailable or quota exceeded).', 'error');
+                else showToast('Baseline saved.', 'success');
                 renderAnalysisPanel(panel);
             });
             panel.querySelector('#aa-an-clear-baseline').addEventListener('click', () => { safeRemoveStorage(KEYS.analysisBaseline); renderAnalysisPanel(panel); });
@@ -6757,31 +7007,105 @@ ${'<'}/script>
         // Floating Bottom-Right Control Bar
         // ---------------------------------------------------------------------
 
+        function renderFilterChipsBar(table) {
+            try {
+                if (!table || !table.parentNode || typeof document.createElement !== 'function') return;
+                let chipsBar = document.getElementById('aa-helper-chips-bar');
+                if (!chipsBar) {
+                    chipsBar = document.createElement('div');
+                    chipsBar.id = 'aa-helper-chips-bar';
+                    table.parentNode.insertBefore(chipsBar, table);
+                }
+
+                const chips = [];
+                const addChip = (label, key) => {
+                    chips.push(`<span class="aa-filter-chip">${escapeHtml(label)}<button type="button" data-aa-chip-clear="${escapeHtml(key)}" aria-label="Clear ${escapeHtml(label)}">×</button></span>`);
+                };
+
+                if (!filterEnabled) {
+                    chips.push('<span class="aa-filter-chip" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">Filters: OFF</span>');
+                    chips.push('<button type="button" id="aa-chip-enable-filter" class="aa-chip-action">Turn ON</button>');
+                } else {
+                    if (filterState.creators.mode === 'custom') {
+                        const sel = filterState.creators.selected;
+                        const summary = sel.length === 0 ? 'None' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
+                        addChip(`Creator: ${summary}`, 'creators');
+                    }
+                    if (filterState.variants.mode === 'custom') {
+                        const sel = filterState.variants.selected;
+                        const summary = sel.length === 0 ? 'None' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
+                        addChip(`Variant: ${summary}`, 'variants');
+                    }
+                    if (filterState.license && filterState.license.mode !== 'all') {
+                        addChip(`License: ${filterState.license.mode}`, 'license');
+                    }
+                    const enabledManual = filterState.manual.items.filter((it) => it.enabled);
+                    if (enabledManual.length > 0) {
+                        const prefix = filterState.manual.includeMode === 'exclude' ? 'Exclude' : 'Include';
+                        addChip(`Manual (${prefix}): ${enabledManual.length}`, 'manual');
+                    }
+                    const enabledSpecial = filterState.specialCases.filter((it) => it.enabled);
+                    if (enabledSpecial.length > 0) {
+                        addChip(`Special: ${enabledSpecial.length}`, 'special');
+                    }
+                    const enabledRules = filterState.numericRules.filter((it) => it.enabled);
+                    if (enabledRules.length > 0) {
+                        addChip(`Numeric Rules: ${enabledRules.length}`, 'rules');
+                    }
+                }
+
+                const prioCount = priorityEnabled ? priorityModels.length : 0;
+                const prioHtml = prioCount > 0 ? `<span class="aa-chip-count" style="background:rgba(180,83,9,0.45);border-color:rgba(245,158,11,0.45);color:#fef3c7;">★ ${prioCount} pinned</span>` : '';
+                const resetBtnHtml = filterEnabled && chips.length > 1 ? '<button type="button" id="aa-chip-reset-all" class="aa-chip-action">Reset Filters</button>' : '';
+
+                chipsBar.innerHTML = `
+                    <span class="aa-chip-count">${filterCounts.visible}/${filterCounts.total} rows</span>
+                    ${prioHtml}
+                    ${chips.join('')}
+                    ${resetBtnHtml}
+                `;
+
+                const enableBtn = chipsBar.querySelector('#aa-chip-enable-filter');
+                if (enableBtn) {
+                    enableBtn.addEventListener('click', async () => {
+                        filterEnabled = true;
+                        safeSetStorage(KEYS.filterEnabled, 'true');
+                        await fullSync();
+                    });
+                }
+                const resetAllBtn = chipsBar.querySelector('#aa-chip-reset-all');
+                if (resetAllBtn) {
+                    resetAllBtn.addEventListener('click', () => {
+                        filterState = createDefaultFilterState();
+                        saveActivePresetName('');
+                        saveFilterState();
+                        fullSync();
+                    });
+                }
+                chipsBar.querySelectorAll('[data-aa-chip-clear]').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const k = btn.dataset.aaChipClear;
+                        if (k === 'creators') filterState.creators = { mode: 'all', selected: [] };
+                        else if (k === 'variants') filterState.variants = { mode: 'all', selected: [] };
+                        else if (k === 'license') filterState.license = { mode: 'all', link: 'and' };
+                        else if (k === 'manual') filterState.manual.items = [];
+                        else if (k === 'special') filterState.specialCases = [];
+                        else if (k === 'rules') filterState.numericRules = [];
+                        saveActivePresetName('');
+                        saveFilterState();
+                        fullSync();
+                    });
+                });
+            } catch {
+                // ignore in minimal mock DOM
+            }
+        }
+
         function createFloatingUI() {
             if (document.getElementById('aa-helper-bar')) return;
 
             const bar = document.createElement('div');
             bar.id = 'aa-helper-bar';
-            bar.style.cssText = [
-                'position: fixed',
-                'right: 16px',
-                'max-width: calc(100vw - 32px)',
-                'bottom: 16px',
-                'z-index: 9999',
-                'display: flex',
-                'flex-wrap: wrap',
-                'align-items: center',
-                'gap: 8px',
-                'padding: 8px 10px',
-                'border-radius: 10px',
-                'background: rgba(17, 24, 39, 0.94)',
-                'color: #ffffff',
-                'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25)',
-                'border: 1px solid rgba(255, 255, 255, 0.12)',
-                'font-family: system-ui, -apple-system, sans-serif',
-                'font-size: 12px',
-                'backdrop-filter: blur(8px)',
-            ].join(';');
 
             const btnStyle = [
                 'cursor: pointer',
@@ -6904,18 +7228,23 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const buttons = [
-                expandBtn,
-                zakkiToggleBtn,
-                hideNativeBtn,
-                fieldsBtn,
-                filterToggleBtn,
-                filterBtn,
-                priorityToggleBtn,
-                priorityBtn,
-                exportBtn,
-                exportViewBtn,
-            ];
+            const viewGroup = document.createElement('div');
+            viewGroup.className = 'aa-tb-group';
+            viewGroup.append(expandBtn, zakkiToggleBtn, hideNativeBtn);
+
+            const dataGroup = document.createElement('div');
+            dataGroup.className = 'aa-tb-group';
+            const filterSplit = document.createElement('div');
+            filterSplit.className = 'aa-split-group';
+            filterSplit.append(filterToggleBtn, filterBtn);
+            const prioSplit = document.createElement('div');
+            prioSplit.className = 'aa-split-group';
+            prioSplit.append(priorityToggleBtn, priorityBtn);
+            dataGroup.append(fieldsBtn, filterSplit, prioSplit, analysisBtn);
+
+            const outputGroup = document.createElement('div');
+            outputGroup.className = 'aa-tb-group';
+            outputGroup.append(exportBtn, exportViewBtn);
             if (!IS_EXPORTED_SNAPSHOT) {
                 const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export interactive HTML snapshot with sharing options', () => {
                     if (isBusy) return;
@@ -6923,13 +7252,26 @@ ${'<'}/script>
                     renderActivePanel();
                     updateFloatingUI();
                 });
-                buttons.push(exportWebBtn);
+                outputGroup.appendChild(exportWebBtn);
             }
-            buttons.push(analysisBtn);
-            if (!IS_EXPORTED_SNAPSHOT) buttons.push(agentStatusBtn);
-            buttons.push(configBtn);
+            if (!IS_EXPORTED_SNAPSHOT) outputGroup.appendChild(agentStatusBtn);
+            outputGroup.appendChild(configBtn);
 
-            bar.append(...buttons);
+            const sep1 = document.createElement('span');
+            sep1.className = 'aa-tb-sep';
+            const sep2 = document.createElement('span');
+            sep2.className = 'aa-tb-sep';
+
+            const collapseBarBtn = mkBtn('aa-helper-bar-collapse-btn', 'Sembunyikan/tampilkan toolbar Zakki', () => {
+                const collapsed = bar.classList.toggle('aa-bar-collapsed');
+                collapseBarBtn.textContent = collapsed ? '☰ Zakki' : '▾';
+                collapseBarBtn.setAttribute('aria-expanded', String(!collapsed));
+            });
+            collapseBarBtn.textContent = '▾';
+            collapseBarBtn.setAttribute('aria-expanded', 'true');
+            collapseBarBtn.style.padding = '6px 8px';
+
+            bar.append(viewGroup, sep1, dataGroup, sep2, outputGroup, collapseBarBtn);
             document.body.appendChild(bar);
             updateFloatingUI();
         }
@@ -6962,7 +7304,20 @@ ${'<'}/script>
             const panel = document.getElementById('aa-helper-panel');
             if (panel) panel.inert = busy;
             if (agentStatusBtn) {
-                agentStatusBtn.textContent = 'Agent: ' + codingAgentsStatus;
+                const dotColor =
+                    codingAgentsStatus === 'ready'
+                        ? '#22c55e'
+                        : codingAgentsStatus === 'loading'
+                          ? '#3b82f6'
+                          : codingAgentsStatus === 'partial' || codingAgentsStatus === 'stale'
+                            ? '#f59e0b'
+                            : '#ef4444';
+                agentStatusBtn.textContent = '';
+                const dot = document.createElement('span');
+                dot.className = 'aa-status-dot';
+                dot.style.background = dotColor;
+                agentStatusBtn.appendChild(dot);
+                agentStatusBtn.appendChild(document.createTextNode('Agent: ' + codingAgentsStatus));
                 agentStatusBtn.disabled = busy || codingAgentsStatus === 'loading';
                 agentStatusBtn.title = 'Coding Agents: ' + codingAgentsStatus + (codingAgentsLastSuccessAt ? '\nLast success: ' + new Date(codingAgentsLastSuccessAt).toLocaleString() : '') + (codingAgentsError ? '\n' + codingAgentsError : '') + '\nClick to refresh';
             }
@@ -6977,10 +7332,12 @@ ${'<'}/script>
             else expandBtn.textContent = `Collapse All (${state.total}/${state.total})`;
 
             zakkiBtn.textContent = showZakki ? 'Zakki: ON' : 'Zakki: OFF';
+            zakkiBtn.setAttribute('aria-pressed', String(showZakki));
             zakkiBtn.style.background = showZakki ? '#4338ca' : '#374151';
             zakkiBtn.style.borderColor = showZakki ? '#818cf8' : 'rgba(255,255,255,0.18)';
 
             nativeBtn.textContent = hideNative ? 'Hide Native: ON' : 'Hide Native: OFF';
+            nativeBtn.setAttribute('aria-pressed', String(hideNative));
             nativeBtn.style.background = hideNative ? '#0f766e' : '#374151';
             nativeBtn.style.borderColor = hideNative ? '#14b8a6' : 'rgba(255,255,255,0.18)';
 
@@ -6992,6 +7349,7 @@ ${'<'}/script>
             const activeFilters = countActiveFilterSections();
             if (filterToggleBtn) {
                 filterToggleBtn.textContent = filterEnabled ? 'Filter: ON' : 'Filter: OFF';
+                filterToggleBtn.setAttribute('aria-pressed', String(filterEnabled));
                 filterToggleBtn.style.background = filterEnabled ? '#b45309' : '#374151';
                 filterToggleBtn.style.borderColor = filterEnabled ? '#f59e0b' : 'rgba(255,255,255,0.18)';
             }
@@ -7001,6 +7359,7 @@ ${'<'}/script>
 
             if (priorityToggleBtn) {
                 priorityToggleBtn.textContent = priorityEnabled ? 'Priority: ON' : 'Priority: OFF';
+                priorityToggleBtn.setAttribute('aria-pressed', String(priorityEnabled));
                 priorityToggleBtn.style.background = priorityEnabled ? '#92400e' : '#374151';
                 priorityToggleBtn.style.borderColor = priorityEnabled ? '#f59e0b' : 'rgba(255,255,255,0.18)';
             }
@@ -7077,6 +7436,7 @@ ${'<'}/script>
                 if (getTable() !== table || !table.isConnected) return;
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
+                renderFilterChipsBar(table);
 
                 if (customSortCol && customSortDir) {
                     applyCustomSort(table);
