@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.3.5
-// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export
+// @version      2.4.0
+// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export. Light, accessible UI: dock + tabbed drawer, undo, export menu.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -30,6 +30,7 @@
             priorityEnabled: `${SNAP_PREFIX}priority_enabled`,
             analysisPrefs: `${SNAP_PREFIX}analysis_prefs`,
             analysisBaseline: `${SNAP_PREFIX}analysis_baseline`,
+            dockCollapsed: `${SNAP_PREFIX}dock_collapsed`,
         };
 
         const ATTRS = {
@@ -772,12 +773,26 @@
         let targetTable = null;
         let lastCoreRows = null;
         let lastCoreColumns = '';
-        let activePanel = null; // null | 'fields' | 'filters' | 'priority' | 'config'
+        let activePanel = null; // null | 'filters' | 'fields' | 'priority' | 'analysis' | 'snapshot-export' | 'config'
         let creatorSearchTerm = '';
         let manualSearchTerm = '';
         let manualSelectedOnly = false;
         let nativeFieldSearchTerm = '';
         let prioritySearchTerm = '';
+        let compareSearchTerm = '';
+        let dockCollapsed = safeGetStorage(KEYS.dockCollapsed) === 'true';
+        let exportMenuOpen = false;
+        let lastPanelOpener = null;
+        let analysisDirty = false;
+        const filterSectionOpen = {
+            creators: true,
+            variants: true,
+            license: null,
+            manual: true,
+            params: null,
+            numeric: null,
+            special: null,
+        };
         let filterCounts = { visible: 0, total: 0 };
 
         // Snapshot-only runtime structures
@@ -793,7 +808,7 @@
 
         let toastCounter = 0;
 
-        function showToast(message, type = 'info', durationMs = 4200) {
+        function showToast(message, type = 'info', durationMs = 4200, action = null) {
             try {
                 if (!document.body || typeof document.createElement !== 'function') return;
                 let container = document.getElementById('aa-helper-toast-container');
@@ -811,16 +826,31 @@
                 const msgSpan = document.createElement('span');
                 msgSpan.className = 'aa-toast-msg';
                 msgSpan.textContent = String(message || '');
+                toast.appendChild(msgSpan);
+                const dismiss = () => {
+                    if (toast.parentNode) toast.remove();
+                };
+                if (action && action.label && typeof action.onClick === 'function') {
+                    const actionBtn = document.createElement('button');
+                    actionBtn.type = 'button';
+                    actionBtn.className = 'zk-toast__action';
+                    actionBtn.textContent = String(action.label);
+                    actionBtn.addEventListener('click', () => {
+                        try {
+                            action.onClick();
+                        } finally {
+                            dismiss();
+                        }
+                    });
+                    toast.appendChild(actionBtn);
+                }
                 const closeBtn = document.createElement('button');
                 closeBtn.type = 'button';
                 closeBtn.className = 'aa-toast-close';
                 closeBtn.setAttribute('aria-label', 'Dismiss notification');
                 closeBtn.textContent = '×';
-                const dismiss = () => {
-                    if (toast.parentNode) toast.remove();
-                };
                 closeBtn.addEventListener('click', dismiss);
-                toast.append(msgSpan, closeBtn);
+                toast.appendChild(closeBtn);
                 container.appendChild(toast);
                 if (durationMs > 0) setTimeout(dismiss, durationMs);
             } catch {
@@ -833,15 +863,62 @@
             const style = document.createElement('style');
             style.id = 'aa-helper-v2-styles';
             style.textContent = `
-                :root {
-                    --aa-surface: rgba(17, 24, 39, 0.95);
-                    --aa-panel-bg: rgba(17, 24, 39, 0.97);
-                    --aa-border: rgba(255, 255, 255, 0.14);
-                    --aa-btn-bg: #1f2937;
-                    --aa-btn-hover: #374151;
-                    --aa-accent: #2563eb;
-                    --aa-text: #f9fafb;
+                #aa-helper-bar,
+                #aa-helper-panel,
+                #aa-helper-toast-container,
+                #aa-helper-chips-bar,
+                #aa-helper-export-menu {
+                    --zk-bg: #ffffff;
+                    --zk-surface: #f8fafc;
+                    --zk-surface-2: #f1f5f9;
+                    --zk-border: #e2e8f0;
+                    --zk-border-strong: #cbd5e1;
+                    --zk-text: #0f172a;
+                    --zk-text-2: #334155;
+                    --zk-muted: #64748b;
+                    --zk-accent: #4f46e5;
+                    --zk-accent-hover: #4338ca;
+                    --zk-accent-soft: #eef2ff;
+                    --zk-accent-text: #3730a3;
+                    --zk-success: #047857;
+                    --zk-success-soft: #ecfdf5;
+                    --zk-warning: #b45309;
+                    --zk-warning-soft: #fffbeb;
+                    --zk-danger: #b91c1c;
+                    --zk-danger-soft: #fef2f2;
+                    --zk-radius: 10px;
+                    --zk-radius-sm: 6px;
+                    --zk-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.10);
+                    --zk-ring: 0 0 0 3px rgba(79, 70, 229, 0.35);
+                    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+                    font-size: 13px;
+                    line-height: 1.45;
+                    color: var(--zk-text);
+                    color-scheme: light;
+                    box-sizing: border-box;
                 }
+                #aa-helper-bar *,
+                #aa-helper-panel *,
+                #aa-helper-toast-container *,
+                #aa-helper-chips-bar *,
+                #aa-helper-export-menu * {
+                    box-sizing: border-box;
+                }
+                #aa-helper-bar [hidden],
+                #aa-helper-panel [hidden],
+                #aa-helper-export-menu [hidden] {
+                    display: none !important;
+                }
+                #aa-helper-panel input[type="checkbox"],
+                #aa-helper-panel input[type="radio"] {
+                    accent-color: var(--zk-accent);
+                }
+                .zk-num {
+                    font-variant-numeric: tabular-nums;
+                    text-align: right;
+                }
+
+                /* Table integration (light-only) */
                 table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
                 table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
                 table[data-aa-helper-target] tbody tr td:first-child {
@@ -885,19 +962,570 @@
                 }
                 th[${ATTRS.zakkiCol}] {
                     background-color: #f5f7ff !important;
+                    color: #1e293b !important;
                     border-right: 1px solid #e0e7ff !important;
                 }
-                .aa-zakki-dnd-item.aa-dnd-over-top {
-                    box-shadow: inset 0 2px 0 0 #3b82f6;
+                .zk-dnd-item.aa-dnd-over-top {
+                    box-shadow: inset 0 2px 0 0 #4f46e5;
                 }
-                .aa-zakki-dnd-item.aa-dnd-over-bottom {
-                    box-shadow: inset 0 -2px 0 0 #3b82f6;
+                .zk-dnd-item.aa-dnd-over-bottom {
+                    box-shadow: inset 0 -2px 0 0 #4f46e5;
                 }
-                html.dark table[data-aa-helper-target] th[${ATTRS.zakkiSuper}], html[data-theme="dark"] table[data-aa-helper-target] th[${ATTRS.zakkiSuper}] { background: #312e81 !important; color: #e0e7ff !important; }
-                html.dark table[data-aa-helper-target] th[${ATTRS.zakkiCol}], html[data-theme="dark"] table[data-aa-helper-target] th[${ATTRS.zakkiCol}] { background: #1e293b !important; color: #f1f5f9 !important; border-color: #475569 !important; }
                 table[data-aa-helper-target] tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
-                    box-shadow: inset 3px 0 0 #f59e0b;
+                    box-shadow: inset 3px 0 0 #d97706;
                 }
+
+                /* Shared Controls */
+                .zk-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 5px;
+                    height: 30px;
+                    padding: 0 12px;
+                    border-radius: var(--zk-radius-sm);
+                    border: 1px solid var(--zk-border-strong);
+                    background: var(--zk-bg);
+                    color: var(--zk-text-2);
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    line-height: 1;
+                    white-space: nowrap;
+                    cursor: pointer;
+                    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+                }
+                .zk-btn:hover:not(:disabled) {
+                    background: var(--zk-surface-2);
+                    border-color: #94a3b8;
+                }
+                .zk-btn--primary {
+                    background: var(--zk-accent);
+                    border-color: var(--zk-accent);
+                    color: #ffffff;
+                }
+                .zk-btn--primary:hover:not(:disabled) {
+                    background: var(--zk-accent-hover);
+                    border-color: var(--zk-accent-hover);
+                }
+                .zk-btn--ghost {
+                    background: transparent;
+                    border-color: transparent;
+                    color: var(--zk-text-2);
+                }
+                .zk-btn--ghost:hover:not(:disabled) {
+                    background: var(--zk-surface-2);
+                    border-color: transparent;
+                }
+                .zk-btn--danger {
+                    background: var(--zk-bg);
+                    border-color: #fecaca;
+                    color: var(--zk-danger);
+                }
+                .zk-btn--danger:hover:not(:disabled) {
+                    background: var(--zk-danger-soft);
+                    border-color: #fca5a5;
+                }
+                .zk-btn--danger.zk-btn--ghost {
+                    background: transparent;
+                    border-color: transparent;
+                }
+                .zk-btn--sm {
+                    height: 26px;
+                    padding: 0 9px;
+                    font-size: 12px;
+                }
+                .zk-btn--icon {
+                    width: 28px;
+                    padding: 0;
+                }
+                .zk-btn--sm.zk-btn--icon {
+                    width: 26px;
+                }
+                .zk-btn.is-active,
+                .zk-btn[aria-pressed="true"] {
+                    background: var(--zk-accent-soft);
+                    border-color: #a5b4fc;
+                    color: var(--zk-accent-text);
+                }
+                .zk-btn:disabled,
+                .zk-switch:disabled,
+                .zk-seg:disabled {
+                    opacity: 0.5;
+                    cursor: not-allowed;
+                }
+                #aa-helper-bar button:focus-visible,
+                #aa-helper-panel button:focus-visible,
+                #aa-helper-panel input:focus-visible,
+                #aa-helper-panel select:focus-visible,
+                #aa-helper-panel textarea:focus-visible,
+                #aa-helper-panel summary:focus-visible,
+                #aa-helper-chips-bar button:focus-visible,
+                #aa-helper-export-menu button:focus-visible {
+                    outline: none;
+                    box-shadow: var(--zk-ring);
+                }
+
+                /* Switch */
+                .zk-switch {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    height: 30px;
+                    padding: 0 9px;
+                    border-radius: var(--zk-radius-sm);
+                    border: 1px solid var(--zk-border);
+                    background: var(--zk-surface);
+                    color: var(--zk-text-2);
+                    font-size: 12px;
+                    font-weight: 600;
+                    white-space: nowrap;
+                    cursor: pointer;
+                    transition: background 0.15s ease, border-color 0.15s ease;
+                }
+                .zk-switch:hover:not(:disabled) {
+                    background: var(--zk-surface-2);
+                    border-color: var(--zk-border-strong);
+                }
+                .zk-switch[aria-checked="true"] {
+                    background: var(--zk-accent-soft);
+                    border-color: #c7d2fe;
+                    color: var(--zk-accent-text);
+                }
+                .zk-switch__track {
+                    position: relative;
+                    display: inline-block;
+                    width: 28px;
+                    height: 16px;
+                    border-radius: 999px;
+                    background: #cbd5e1;
+                    transition: background 0.15s ease;
+                    flex-shrink: 0;
+                }
+                .zk-switch[aria-checked="true"] .zk-switch__track {
+                    background: var(--zk-accent);
+                }
+                .zk-switch__thumb {
+                    position: absolute;
+                    top: 2px;
+                    left: 2px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 999px;
+                    background: #ffffff;
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+                    transition: transform 0.15s ease;
+                }
+                .zk-switch[aria-checked="true"] .zk-switch__thumb {
+                    transform: translateX(12px);
+                }
+
+                /* Badges */
+                .zk-badge {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 4px;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    font-size: 11px;
+                    font-weight: 600;
+                    line-height: 1.3;
+                    font-variant-numeric: tabular-nums;
+                    white-space: nowrap;
+                }
+                .zk-badge--neutral {
+                    background: var(--zk-surface-2);
+                    color: var(--zk-text-2);
+                    border: 1px solid var(--zk-border);
+                }
+                .zk-badge--accent {
+                    background: var(--zk-accent-soft);
+                    color: var(--zk-accent-text);
+                    border: 1px solid #c7d2fe;
+                }
+                .zk-badge--warning {
+                    background: var(--zk-warning-soft);
+                    color: var(--zk-warning);
+                    border: 1px solid #fde68a;
+                }
+                .zk-badge--success {
+                    background: var(--zk-success-soft);
+                    color: var(--zk-success);
+                    border: 1px solid #a7f3d0;
+                }
+
+                /* Inputs & Fields */
+                .zk-input,
+                .zk-select,
+                .zk-textarea {
+                    height: 30px;
+                    padding: 0 9px;
+                    border-radius: var(--zk-radius-sm);
+                    border: 1px solid var(--zk-border-strong);
+                    background: var(--zk-bg);
+                    color: var(--zk-text);
+                    font-family: inherit;
+                    font-size: 12.5px;
+                }
+                .zk-textarea {
+                    height: auto;
+                    padding: 7px 9px;
+                    width: 100%;
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                    font-size: 11.5px;
+                    resize: vertical;
+                }
+                .zk-input:disabled,
+                .zk-select:disabled {
+                    background: var(--zk-surface-2);
+                    color: var(--zk-muted);
+                    cursor: not-allowed;
+                }
+                .zk-field {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 4px;
+                    min-width: 0;
+                }
+                .zk-field__label {
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: var(--zk-muted);
+                }
+                .zk-field .zk-input,
+                .zk-field .zk-select {
+                    width: 100%;
+                }
+
+                /* Segmented AND/OR / Mode toggle */
+                .zk-seg {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 2px 3px 2px 8px;
+                    height: 26px;
+                    border-radius: var(--zk-radius-sm);
+                    border: 1px solid var(--zk-border-strong);
+                    background: var(--zk-surface);
+                    color: var(--zk-text-2);
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    cursor: pointer;
+                }
+                .zk-seg:hover:not(:disabled) {
+                    border-color: #94a3b8;
+                }
+                .zk-seg__label {
+                    color: var(--zk-muted);
+                    white-space: nowrap;
+                }
+                .zk-seg__opts {
+                    display: inline-flex;
+                    background: var(--zk-surface-2);
+                    border-radius: 4px;
+                    padding: 1px;
+                    gap: 1px;
+                }
+                .zk-seg__opt {
+                    padding: 2px 6px;
+                    border-radius: 3px;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    color: var(--zk-muted);
+                    line-height: 1.2;
+                }
+                .zk-seg__opt.is-selected {
+                    background: var(--zk-accent);
+                    color: #ffffff;
+                }
+
+                /* Cards & Lists */
+                .zk-card {
+                    background: var(--zk-bg);
+                    border: 1px solid var(--zk-border);
+                    border-radius: var(--zk-radius);
+                    padding: 12px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 8px;
+                }
+                .zk-card--accent {
+                    background: var(--zk-surface);
+                    border-color: #c7d2fe;
+                }
+                .zk-card--warning {
+                    background: #fffdf5;
+                    border-color: #fde68a;
+                }
+                .zk-card__head {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 6px;
+                }
+                .zk-card__title {
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: var(--zk-text);
+                }
+                .zk-card__actions {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 5px;
+                }
+                .zk-hint {
+                    font-size: 12px;
+                    color: var(--zk-muted);
+                }
+                details.zk-card {
+                    padding: 0;
+                    gap: 0;
+                }
+                details.zk-card > summary {
+                    list-style: none;
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 10px 12px;
+                    cursor: pointer;
+                    user-select: none;
+                    font-weight: 700;
+                    font-size: 13px;
+                    color: var(--zk-text);
+                    border-radius: var(--zk-radius);
+                }
+                details.zk-card > summary::-webkit-details-marker {
+                    display: none;
+                }
+                details.zk-card > summary:hover {
+                    background: var(--zk-surface);
+                }
+                details.zk-card[open] > summary {
+                    border-bottom: 1px solid var(--zk-border);
+                    border-bottom-left-radius: 0;
+                    border-bottom-right-radius: 0;
+                }
+                .zk-summary-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 7px;
+                    min-width: 0;
+                }
+                .zk-summary-chevron {
+                    display: inline-block;
+                    width: 14px;
+                    color: var(--zk-muted);
+                    font-size: 11px;
+                    transition: transform 0.15s ease;
+                    flex-shrink: 0;
+                }
+                details.zk-card[open] > summary .zk-summary-chevron {
+                    transform: rotate(90deg);
+                }
+                .zk-card__body {
+                    padding: 10px 12px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 8px;
+                }
+                .zk-check-grid {
+                    display: grid;
+                    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+                    gap: 3px 8px;
+                    max-height: 205px;
+                    overflow-y: auto;
+                }
+                .zk-check {
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 4px 6px;
+                    border-radius: var(--zk-radius-sm);
+                    cursor: pointer;
+                    min-width: 0;
+                    font-size: 12.5px;
+                    color: var(--zk-text-2);
+                }
+                .zk-check:hover {
+                    background: var(--zk-surface-2);
+                }
+                .zk-check__text {
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    min-width: 0;
+                }
+                .zk-check--block {
+                    align-items: flex-start;
+                    padding: 8px 10px;
+                    border: 1px solid var(--zk-border);
+                    background: var(--zk-surface);
+                }
+                .zk-row {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 6px;
+                }
+                .zk-grid-2 {
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 8px;
+                }
+                .zk-empty {
+                    padding: 14px 12px;
+                    border-radius: var(--zk-radius-sm);
+                    background: var(--zk-surface);
+                    border: 1px dashed var(--zk-border-strong);
+                    color: var(--zk-muted);
+                    font-size: 12px;
+                    text-align: center;
+                }
+
+                /* Alerts */
+                .zk-alert {
+                    padding: 8px 11px;
+                    border-radius: var(--zk-radius-sm);
+                    border: 1px solid var(--zk-border);
+                    border-left-width: 4px;
+                    font-size: 12px;
+                    font-weight: 500;
+                }
+                .zk-alert--info {
+                    background: var(--zk-accent-soft);
+                    border-color: #c7d2fe;
+                    border-left-color: var(--zk-accent);
+                    color: var(--zk-accent-text);
+                }
+                .zk-alert--success {
+                    background: var(--zk-success-soft);
+                    border-color: #a7f3d0;
+                    border-left-color: var(--zk-success);
+                    color: var(--zk-success);
+                }
+                .zk-alert--warning {
+                    background: var(--zk-warning-soft);
+                    border-color: #fde68a;
+                    border-left-color: var(--zk-warning);
+                    color: var(--zk-warning);
+                }
+                .zk-alert--danger {
+                    background: var(--zk-danger-soft);
+                    border-color: #fecaca;
+                    border-left-color: var(--zk-danger);
+                    color: var(--zk-danger);
+                }
+
+                /* Tables */
+                .zk-table-wrap {
+                    max-height: 220px;
+                    overflow: auto;
+                    border: 1px solid var(--zk-border);
+                    border-radius: var(--zk-radius-sm);
+                    background: var(--zk-bg);
+                }
+                .zk-table {
+                    width: 100%;
+                    border-collapse: collapse;
+                    font-size: 12px;
+                    font-variant-numeric: tabular-nums;
+                }
+                .zk-table thead th {
+                    position: sticky;
+                    top: 0;
+                    z-index: 2;
+                    background: var(--zk-surface);
+                    color: var(--zk-text-2);
+                    font-weight: 700;
+                    text-align: left;
+                    padding: 6px 8px;
+                    border-bottom: 1px solid var(--zk-border-strong);
+                    white-space: nowrap;
+                }
+                .zk-table thead th.zk-num {
+                    text-align: right;
+                }
+                .zk-table tbody td {
+                    padding: 5px 8px;
+                    border-bottom: 1px solid var(--zk-border);
+                    color: var(--zk-text);
+                }
+                .zk-table tbody tr:nth-child(even) {
+                    background: var(--zk-surface);
+                }
+                .zk-table--sticky-first th:first-child,
+                .zk-table--sticky-first td:first-child {
+                    position: sticky;
+                    left: 0;
+                    z-index: 1;
+                    background: var(--zk-bg);
+                    border-right: 1px solid var(--zk-border);
+                }
+                .zk-table--sticky-first thead th:first-child {
+                    z-index: 3;
+                    background: var(--zk-surface);
+                }
+                .zk-table--sticky-first tbody tr:nth-child(even) td:first-child {
+                    background: var(--zk-surface);
+                }
+                .zk-delta-pos { color: var(--zk-success); font-weight: 600; }
+                .zk-delta-neg { color: var(--zk-danger); font-weight: 600; }
+
+                /* Drag and drop items */
+                .zk-dnd-list {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 4px;
+                    max-height: 185px;
+                    overflow-y: auto;
+                }
+                .zk-dnd-item {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 5px 8px;
+                    border-radius: var(--zk-radius-sm);
+                    background: var(--zk-bg);
+                    border: 1px solid var(--zk-border);
+                    cursor: grab;
+                }
+                .zk-dnd-item:hover {
+                    border-color: var(--zk-border-strong);
+                }
+                .zk-dnd-item.is-dragging {
+                    opacity: 0.45;
+                }
+                .zk-dnd-item__main {
+                    display: flex;
+                    align-items: center;
+                    gap: 7px;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .zk-dnd-item__handle {
+                    color: var(--zk-muted);
+                    font-size: 12px;
+                    user-select: none;
+                    flex-shrink: 0;
+                }
+                .zk-dnd-item__name {
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    font-weight: 500;
+                    color: var(--zk-text);
+                }
+                .zk-dnd-item__actions {
+                    display: flex;
+                    align-items: center;
+                    gap: 3px;
+                    flex-shrink: 0;
+                }
+
+                /* Floating Dock */
                 #aa-helper-bar {
                     position: fixed;
                     right: 16px;
@@ -908,19 +1536,35 @@
                     flex-wrap: wrap;
                     align-items: center;
                     gap: 6px;
-                    padding: 7px 9px;
+                    padding: 6px 9px;
                     border-radius: 12px;
-                    background: var(--aa-surface);
-                    color: var(--aa-text);
-                    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
-                    border: 1px solid var(--aa-border);
-                    font-family: system-ui, -apple-system, sans-serif;
-                    font-size: 12px;
-                    backdrop-filter: blur(10px);
+                    background: rgba(255, 255, 255, 0.96);
+                    color: var(--zk-text);
+                    box-shadow: var(--zk-shadow);
+                    border: 1px solid var(--zk-border-strong);
+                    backdrop-filter: blur(8px);
+                    transition: right 0.2s ease;
+                }
+                body.aa-helper-drawer-open #aa-helper-bar {
+                    right: calc(min(460px, 100vw) + 16px);
+                    max-width: calc(100vw - min(460px, 100vw) - 32px);
                 }
                 #aa-helper-bar.aa-bar-collapsed .aa-tb-group,
-                #aa-helper-bar.aa-bar-collapsed .aa-tb-sep {
+                #aa-helper-bar.aa-bar-collapsed .aa-tb-sep,
+                #aa-helper-bar.aa-bar-collapsed #aa-helper-agent-status-btn {
                     display: none;
+                }
+                .zk-brand {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    font-weight: 800;
+                    font-size: 12.5px;
+                    letter-spacing: -0.01em;
+                    color: var(--zk-accent-text);
+                    padding: 2px 6px;
+                    border-radius: var(--zk-radius-sm);
+                    background: var(--zk-accent-soft);
                 }
                 .aa-tb-group {
                     display: flex;
@@ -931,58 +1575,275 @@
                 .aa-tb-sep {
                     width: 1px;
                     height: 20px;
-                    background: rgba(255, 255, 255, 0.14);
+                    background: var(--zk-border);
                     margin: 0 2px;
-                }
-                .aa-split-group {
-                    display: inline-flex;
-                    align-items: stretch;
-                    border-radius: 6px;
-                    overflow: hidden;
-                }
-                .aa-split-group > button {
-                    border-radius: 0 !important;
-                }
-                .aa-split-group > button:first-child {
-                    border-top-left-radius: 6px !important;
-                    border-bottom-left-radius: 6px !important;
-                    border-right-width: 0 !important;
-                }
-                .aa-split-group > button:last-child {
-                    border-top-right-radius: 6px !important;
-                    border-bottom-right-radius: 6px !important;
-                }
-                #aa-helper-bar button,
-                #aa-helper-panel button,
-                #aa-helper-chips-bar button {
-                    transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
-                }
-                #aa-helper-bar button:focus-visible,
-                #aa-helper-panel button:focus-visible,
-                #aa-helper-panel input:focus-visible,
-                #aa-helper-panel select:focus-visible,
-                #aa-helper-panel textarea:focus-visible,
-                #aa-helper-chips-bar button:focus-visible {
-                    outline: 2px solid #60a5fa;
-                    outline-offset: 2px;
-                }
-                #aa-helper-bar button:disabled {
-                    opacity: 0.55;
-                    cursor: not-allowed !important;
                 }
                 .aa-status-dot {
                     display: inline-block;
                     width: 7px;
                     height: 7px;
                     border-radius: 999px;
-                    margin-right: 5px;
-                    vertical-align: middle;
+                    flex-shrink: 0;
                 }
+                .zk-status-pill {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    padding: 3px 9px;
+                    border-radius: 999px;
+                    background: var(--zk-accent-soft);
+                    color: var(--zk-accent-text);
+                    font-size: 11.5px;
+                    font-weight: 600;
+                }
+                .zk-spinner {
+                    width: 12px;
+                    height: 12px;
+                    border: 2px solid #c7d2fe;
+                    border-top-color: var(--zk-accent);
+                    border-radius: 999px;
+                    animation: zkSpin 0.7s linear infinite;
+                    flex-shrink: 0;
+                }
+                @keyframes zkSpin {
+                    to { transform: rotate(360deg); }
+                }
+
+                /* Export Popover Menu */
+                #aa-helper-export-menu.zk-menu {
+                    position: fixed;
+                    z-index: 10002;
+                    min-width: 230px;
+                    padding: 5px;
+                    border-radius: var(--zk-radius);
+                    background: var(--zk-bg);
+                    border: 1px solid var(--zk-border-strong);
+                    box-shadow: var(--zk-shadow);
+                    display: none;
+                    flex-direction: column;
+                    gap: 2px;
+                }
+                #aa-helper-export-menu.zk-menu.is-open {
+                    display: flex;
+                }
+                .zk-menu__item {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 10px;
+                    width: 100%;
+                    text-align: left;
+                    padding: 7px 10px;
+                    border: none;
+                    border-radius: var(--zk-radius-sm);
+                    background: transparent;
+                    color: var(--zk-text);
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    cursor: pointer;
+                }
+                .zk-menu__item:hover:not(:disabled) {
+                    background: var(--zk-accent-soft);
+                    color: var(--zk-accent-text);
+                }
+                .zk-menu__item:disabled {
+                    opacity: 0.45;
+                    cursor: not-allowed;
+                }
+                .zk-menu__sep {
+                    height: 1px;
+                    background: var(--zk-border);
+                    margin: 3px 4px;
+                }
+
+                /* Tabbed Side Drawer */
+                #aa-helper-panel.zk-drawer {
+                    position: fixed;
+                    top: 0;
+                    right: 0;
+                    height: 100vh;
+                    width: min(460px, 100vw);
+                    z-index: 10000;
+                    display: flex;
+                    flex-direction: column;
+                    background: var(--zk-surface);
+                    color: var(--zk-text);
+                    border-left: 1px solid var(--zk-border-strong);
+                    box-shadow: -8px 0 30px rgba(15, 23, 42, 0.12);
+                    transform: translateX(100%);
+                    visibility: hidden;
+                    pointer-events: none;
+                    transition: transform 0.2s ease, visibility 0.2s ease;
+                    overflow: hidden;
+                }
+                #aa-helper-panel.zk-drawer:not(.is-open) {
+                    box-shadow: none;
+                    border-left-color: transparent;
+                }
+                #aa-helper-panel.zk-drawer.is-open {
+                    transform: translateX(0);
+                    visibility: visible;
+                    pointer-events: auto;
+                }
+                .zk-drawer__top {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 10px 14px;
+                    background: var(--zk-bg);
+                    border-bottom: 1px solid var(--zk-border);
+                    flex-shrink: 0;
+                }
+                .zk-drawer__title-wrap {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    min-width: 0;
+                }
+                .zk-drawer__title {
+                    margin: 0;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: var(--zk-text);
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .zk-tabs {
+                    display: flex;
+                    align-items: center;
+                    gap: 2px;
+                    padding: 0 10px;
+                    background: var(--zk-bg);
+                    border-bottom: 1px solid var(--zk-border);
+                    overflow-x: auto;
+                    flex-shrink: 0;
+                }
+                .zk-tab {
+                    position: relative;
+                    padding: 8px 10px;
+                    border: none;
+                    background: transparent;
+                    color: var(--zk-muted);
+                    font-size: 12px;
+                    font-weight: 600;
+                    white-space: nowrap;
+                    cursor: pointer;
+                    border-bottom: 2px solid transparent;
+                }
+                .zk-tab:hover {
+                    color: var(--zk-text);
+                }
+                .zk-tab[aria-selected="true"] {
+                    color: var(--zk-accent);
+                    border-bottom-color: var(--zk-accent);
+                }
+                .zk-drawer__content {
+                    flex: 1;
+                    min-height: 0;
+                    display: flex;
+                    flex-direction: column;
+                    overflow: hidden;
+                }
+                .zk-panel-head {
+                    position: sticky;
+                    top: 0;
+                    z-index: 2;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 10px 14px;
+                    background: var(--zk-bg);
+                    border-bottom: 1px solid var(--zk-border);
+                    flex-shrink: 0;
+                }
+                .zk-panel-head__meta {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 6px;
+                }
+                .aa-panel-scroll {
+                    flex: 1;
+                    min-height: 0;
+                    overflow-y: auto;
+                    padding: 12px 14px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 12px;
+                }
+
+                /* Filter Chips Bar */
+                #aa-helper-chips-bar {
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 6px;
+                    margin: 6px 0 8px;
+                    padding: 7px 10px;
+                    border-radius: var(--zk-radius);
+                    background: var(--zk-surface);
+                    border: 1px solid var(--zk-border);
+                    color: var(--zk-text);
+                    font-size: 12px;
+                }
+                .aa-chip-count {
+                    font-weight: 700;
+                    font-size: 11.5px;
+                    color: var(--zk-accent-text);
+                    background: var(--zk-accent-soft);
+                    border: 1px solid #c7d2fe;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    font-variant-numeric: tabular-nums;
+                }
+                .aa-chip-count--pinned {
+                    color: var(--zk-warning);
+                    background: var(--zk-warning-soft);
+                    border-color: #fde68a;
+                }
+                .aa-filter-chip {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 5px;
+                    padding: 2px 8px;
+                    border-radius: 999px;
+                    background: var(--zk-bg);
+                    border: 1px solid var(--zk-border-strong);
+                    color: var(--zk-text-2);
+                    font-size: 11.5px;
+                    font-weight: 500;
+                }
+                .aa-filter-chip--off {
+                    background: var(--zk-warning-soft);
+                    border-color: #fde68a;
+                    color: var(--zk-warning);
+                    font-weight: 600;
+                }
+                .aa-filter-chip button {
+                    background: none;
+                    border: none;
+                    color: var(--zk-muted);
+                    cursor: pointer;
+                    font-weight: 700;
+                    font-size: 13px;
+                    padding: 0 2px;
+                    line-height: 1;
+                    border-radius: 999px;
+                }
+                .aa-filter-chip button:hover {
+                    color: var(--zk-danger);
+                }
+
+                /* Toasts */
                 #aa-helper-toast-container {
                     position: fixed;
                     right: 16px;
-                    bottom: 84px;
-                    z-index: 10001;
+                    bottom: 72px;
+                    z-index: 10003;
                     display: flex;
                     flex-direction: column;
                     gap: 8px;
@@ -996,84 +1857,70 @@
                     justify-content: space-between;
                     gap: 10px;
                     padding: 9px 12px;
-                    border-radius: 8px;
-                    background: rgba(17, 24, 39, 0.97);
-                    color: #f9fafb;
-                    font-family: system-ui, -apple-system, sans-serif;
-                    font-size: 12px;
+                    border-radius: var(--zk-radius-sm);
+                    background: var(--zk-bg);
+                    color: var(--zk-text);
+                    font-size: 12.5px;
                     font-weight: 500;
-                    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
-                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    box-shadow: var(--zk-shadow);
+                    border: 1px solid var(--zk-border-strong);
+                    border-left-width: 4px;
                     animation: aaToastIn 0.16s ease-out;
                 }
-                .aa-toast-success { border-left: 4px solid #22c55e; }
-                .aa-toast-warning { border-left: 4px solid #f59e0b; }
-                .aa-toast-error { border-left: 4px solid #ef4444; }
-                .aa-toast-info { border-left: 4px solid #3b82f6; }
+                .aa-toast-msg {
+                    flex: 1;
+                    min-width: 0;
+                }
+                .aa-toast-success { border-left-color: #10b981; }
+                .aa-toast-warning { border-left-color: #f59e0b; }
+                .aa-toast-error { border-left-color: #ef4444; }
+                .aa-toast-info { border-left-color: var(--zk-accent); }
+                .zk-toast__action {
+                    background: var(--zk-accent-soft);
+                    border: 1px solid #c7d2fe;
+                    border-radius: var(--zk-radius-sm);
+                    color: var(--zk-accent-text);
+                    font-size: 11.5px;
+                    font-weight: 700;
+                    padding: 3px 8px;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                }
+                .zk-toast__action:hover {
+                    background: #e0e7ff;
+                }
                 .aa-toast-close {
                     background: none;
                     border: none;
-                    color: #9ca3af;
+                    color: var(--zk-muted);
                     cursor: pointer;
                     font-size: 16px;
                     line-height: 1;
                     padding: 0 2px;
+                    flex-shrink: 0;
                 }
-                .aa-toast-close:hover { color: #ffffff; }
+                .aa-toast-close:hover { color: var(--zk-text); }
                 @keyframes aaToastIn {
                     from { opacity: 0; transform: translateY(6px); }
                     to { opacity: 1; transform: translateY(0); }
                 }
-                #aa-helper-chips-bar {
-                    display: flex;
-                    flex-wrap: wrap;
-                    align-items: center;
-                    gap: 6px;
-                    margin: 6px 0 8px;
-                    padding: 6px 10px;
-                    border-radius: 8px;
-                    background: rgba(31, 41, 55, 0.92);
-                    border: 1px solid rgba(255, 255, 255, 0.12);
-                    color: #f3f4f6;
-                    font-family: system-ui, -apple-system, sans-serif;
-                    font-size: 11px;
+
+                .zk-visually-hidden {
+                    position: absolute;
+                    width: 1px;
+                    height: 1px;
+                    padding: 0;
+                    margin: -1px;
+                    overflow: hidden;
+                    clip: rect(0, 0, 0, 0);
+                    white-space: nowrap;
+                    border: 0;
                 }
-                .aa-chip-count {
-                    font-weight: 700;
-                    color: #e0e7ff;
-                    background: rgba(67, 56, 202, 0.45);
-                    border: 1px solid rgba(129, 140, 248, 0.4);
-                    padding: 2px 8px;
-                    border-radius: 999px;
-                }
-                .aa-filter-chip {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 5px;
-                    padding: 2px 8px;
-                    border-radius: 999px;
-                    background: rgba(55, 65, 81, 0.85);
-                    border: 1px solid rgba(255, 255, 255, 0.16);
-                    color: #f9fafb;
-                }
-                .aa-filter-chip button {
-                    background: none;
-                    border: none;
-                    color: #fca5a5;
-                    cursor: pointer;
-                    font-weight: 700;
-                    padding: 0 2px;
-                    line-height: 1;
-                }
-                .aa-chip-action {
-                    cursor: pointer;
-                    padding: 2px 8px;
-                    border-radius: 999px;
-                    border: 1px solid rgba(255, 255, 255, 0.2);
-                    background: #1f2937;
-                    color: #e5e7eb;
-                    font-size: 11px;
-                    font-weight: 600;
+
+                @media (max-width: 960px) {
+                    body.aa-helper-drawer-open #aa-helper-bar {
+                        display: none !important;
+                    }
                 }
                 @media (max-width: 900px) {
                     #aa-helper-bar {
@@ -1083,16 +1930,23 @@
                         padding: 6px;
                         gap: 4px;
                     }
-                    #aa-helper-panel {
-                        right: 8px !important;
-                        max-width: calc(100vw - 16px) !important;
-                    }
                     .aa-tb-sep { display: none; }
+                }
+                @media (max-width: 720px) {
+                    #aa-helper-panel.zk-drawer {
+                        width: 100vw;
+                    }
                 }
                 @media (prefers-reduced-motion: reduce) {
                     .aa-toast,
-                    #aa-helper-bar button,
-                    #aa-helper-panel button {
+                    .zk-spinner,
+                    .zk-btn,
+                    .zk-switch,
+                    .zk-switch__track,
+                    .zk-switch__thumb,
+                    .zk-summary-chevron,
+                    #aa-helper-bar,
+                    #aa-helper-panel.zk-drawer {
                         animation: none !important;
                         transition: none !important;
                     }
@@ -4173,7 +5027,7 @@
         }
         async function exportToXlsx({ allVariants = true } = {}) {
             if (typeof XLSX === 'undefined') {
-                showToast('SheetJS (XLSX) belum termuat. Silakan refresh halaman.', 'error');
+                showToast('SheetJS (XLSX) is not loaded yet. Please refresh the page.', 'error');
                 return;
             }
             const table = getTable();
@@ -4330,7 +5184,7 @@
                 XLSX.writeFile(wb, `artificialanalysis-models-${fileStamp}.xlsx`);
             } catch (err) {
                 console.error('[AA Helper] XLSX export failed:', err);
-                showToast(`Gagal export XLSX: ${err?.message || err}`, 'error');
+                showToast(`Failed to export XLSX: ${err?.message || err}`, 'error');
             } finally {
                 try {
                     if (allVariants && previousExpanded && table.isConnected) await restoreExpandedModels(table, previousExpanded);
@@ -4743,15 +5597,16 @@
             }
 
             const customExportCss = `
-                body { margin: 0; padding: 0 16px 76px 16px; }
+                body { margin: 0; padding: 0 16px 76px 16px; background: #ffffff; color: #0f172a; }
                 .aa-export-banner {
                     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
                     gap: 8px; padding: 10px 14px; margin: 12px 0; border-radius: 10px;
-                    background: #111827; color: #f9fafb; font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
+                    background: #eef2ff; color: #1e1b4b; border: 1px solid #c7d2fe;
+                    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 12.5px;
                 }
-                .aa-export-banner a { color: #93c5fd; text-decoration: underline; }
-                .aa-export-table-wrap { overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
-                ${offline ? '.aa-export-table-wrap table { border-collapse: collapse; font-family: system-ui,sans-serif; font-size:12px; } .aa-export-table-wrap th,.aa-export-table-wrap td { padding:6px; border-bottom:1px solid #d1d5db; } .aa-export-table-wrap button { cursor:pointer; }' : ''}
+                .aa-export-banner a { color: #4338ca; text-decoration: underline; font-weight: 600; }
+                .aa-export-table-wrap { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff; }
+                ${offline ? '.aa-export-table-wrap table { border-collapse: collapse; font-family: system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; font-size:12px; color:#0f172a; } .aa-export-table-wrap th,.aa-export-table-wrap td { padding:6px; border-bottom:1px solid #d1d5db; } .aa-export-table-wrap button { cursor:pointer; }' : ''}
             `;
 
             return [
@@ -5109,8 +5964,10 @@
                 const offlinePolicy = offline ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data:; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">' : '';
                 const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
                 const safeConfigJson = JSON.stringify(exportConfig).replace(/</g, '\\u003c');
+                const lightHtmlClass = (document.documentElement.className || '').split(/\s+/).filter((c) => c && c !== 'dark').join(' ');
+                const lightBodyClass = (document.body.className || '').split(/\s+/).filter((c) => c && c !== 'dark').join(' ');
                 const fullHtml = `<!DOCTYPE html>
-<html class="${escapeHtml(document.documentElement.className || '')}">
+<html class="${escapeHtml(lightHtmlClass)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -5119,15 +5976,15 @@ ${offlinePolicy}
 ${collectPageStylesHtml({ offline })}
 ${sheetJsTag}
 </head>
-<body class="${escapeHtml(document.body.className || '')}">
+<body class="${escapeHtml(lightBodyClass)}">
 <div class="aa-export-banner">
     <div>
         <strong>Artificial Analysis — Interactive Model Leaderboard Snapshot</strong>
         <span style="opacity:0.8;margin-left:8px;">Exported: ${escapeHtml(now.toLocaleString())}</span>
     </div>
-    <div style="opacity:0.9;">
+    <div>
         Source: <a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceUrl)}</a>
-        &nbsp;•&nbsp; Controls bottom-right
+        &nbsp;•&nbsp; Helper controls: bottom-right
     </div>
 </div>
 <div class="aa-export-table-wrap">
@@ -5159,7 +6016,7 @@ ${'<'}/script>
                 setTimeout(() => URL.revokeObjectURL(url), 10000);
             } catch (err) {
                 console.error('[AA Helper v2] exportToWebHtml error:', err);
-                showToast(`Gagal export web HTML: ${err && err.message ? err.message : err}`, 'error');
+                showToast(`Failed to export HTML: ${err && err.message ? err.message : err}`, 'error');
             } finally {
                 try {
                     if (captureStarted && table.isConnected) await restoreExpandedModels(table, new Set(origExpandedModels));
@@ -5193,43 +6050,216 @@ ${'<'}/script>
         //         2) Custom Filters & Presets
         // ---------------------------------------------------------------------
 
+        const DRAWER_TABS = [
+            { id: 'filters', label: 'Filters', title: 'Filters & Presets' },
+            { id: 'fields', label: 'Fields', title: 'Zakki Fields' },
+            { id: 'priority', label: 'Priority', title: 'Priority Models' },
+            { id: 'analysis', label: 'Analysis', title: 'Model Analysis' },
+            ...(!IS_EXPORTED_SNAPSHOT ? [{ id: 'snapshot-export', label: 'HTML export', title: 'Interactive HTML Export' }] : []),
+            { id: 'config', label: 'Config', title: 'Config Backup & Restore' },
+        ];
+
+        function withPreservedFocus(container, fn) {
+            if (!container) {
+                fn();
+                return;
+            }
+            const active = document.activeElement;
+            let state = null;
+            if (active && container.contains(active)) {
+                let selStart = null;
+                let selEnd = null;
+                try {
+                    if (typeof active.selectionStart === 'number') {
+                        selStart = active.selectionStart;
+                        selEnd = active.selectionEnd;
+                    }
+                } catch {
+                    // ignore non-selectable input types
+                }
+                const aaClass = Array.from(active.classList || []).find((c) => c.startsWith('aa-')) || '';
+                state = {
+                    id: active.id || '',
+                    tag: active.tagName || '',
+                    aaClass,
+                    value: typeof active.value === 'string' ? active.value : null,
+                    name: active.getAttribute ? active.getAttribute('name') : null,
+                    dataIdx: active.getAttribute ? active.getAttribute('data-idx') : null,
+                    dataFieldId: active.getAttribute ? active.getAttribute('data-field-id') : null,
+                    dataModel: active.getAttribute ? active.getAttribute('data-model') : null,
+                    dataGroup: active.getAttribute ? active.getAttribute('data-group') : null,
+                    selStart,
+                    selEnd,
+                };
+            }
+            fn();
+            if (!state) return;
+            let target = null;
+            if (state.id) {
+                const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(state.id) : state.id;
+                target = container.querySelector(`#${escId}`);
+            }
+            if (!target && state.name && state.value !== null) {
+                target = Array.from(container.querySelectorAll(`input[name="${state.name}"]`)).find((el) => el.value === state.value) || null;
+            }
+            if (!target && state.aaClass) {
+                const candidates = Array.from(container.querySelectorAll(`.${state.aaClass}`));
+                target = candidates.find((el) => {
+                    if (state.dataIdx !== null && el.getAttribute('data-idx') !== state.dataIdx) return false;
+                    if (state.dataFieldId !== null && el.getAttribute('data-field-id') !== state.dataFieldId) return false;
+                    if (state.dataModel !== null && el.getAttribute('data-model') !== state.dataModel) return false;
+                    if (state.dataGroup !== null && el.getAttribute('data-group') !== state.dataGroup) return false;
+                    if (state.value !== null && typeof el.value === 'string' && el.value !== state.value) return false;
+                    return true;
+                }) || null;
+            }
+            if (target && typeof target.focus === 'function') {
+                try {
+                    target.focus({ preventScroll: true });
+                    if (state.selStart !== null && typeof target.setSelectionRange === 'function') {
+                        target.setSelectionRange(state.selStart, state.selEnd);
+                    }
+                } catch {
+                    // ignore focus/selection errors on incompatible inputs
+                }
+            }
+        }
+
+        function closeExportMenu({ restoreFocus = false } = {}) {
+            exportMenuOpen = false;
+            const menu = document.getElementById('aa-helper-export-menu');
+            const btn = document.getElementById('aa-helper-export-menu-btn');
+            if (menu) menu.classList.remove('is-open');
+            if (btn) {
+                btn.setAttribute('aria-expanded', 'false');
+                btn.classList.remove('is-active');
+                if (restoreFocus) btn.focus({ preventScroll: true });
+            }
+        }
+
+        function positionExportMenu() {
+            const menu = document.getElementById('aa-helper-export-menu');
+            const btn = document.getElementById('aa-helper-export-menu-btn');
+            if (!menu || !btn) return;
+            const rect = btn.getBoundingClientRect();
+            const menuW = Math.max(menu.offsetWidth || 230, 230);
+            const menuH = menu.offsetHeight || 160;
+            const rightEdge = Math.min(window.innerWidth - 8, Math.max(menuW + 8, rect.right));
+            const left = Math.max(8, rightEdge - menuW);
+            const bottom = Math.max(8, window.innerHeight - rect.top + 8);
+            menu.style.left = `${Math.round(left)}px`;
+            if (window.innerHeight - bottom - menuH >= 8) {
+                menu.style.bottom = `${Math.round(bottom)}px`;
+                menu.style.top = 'auto';
+            } else {
+                menu.style.top = `${Math.max(8, Math.round(rect.bottom + 8))}px`;
+                menu.style.bottom = 'auto';
+            }
+        }
+
+        function openPanel(name, opener = null, { toggle = true, focusTab = true } = {}) {
+            closeExportMenu();
+            if (toggle && activePanel === name) {
+                closePanel();
+                return;
+            }
+            if (!activePanel) {
+                lastPanelOpener = opener || document.activeElement || null;
+            }
+            activePanel = name;
+            if (name === 'fields') {
+                const table = getTable();
+                if (table) harvestFromReactTable(table, { populateSnapshots: false });
+            } else if (name === 'filters') {
+                const table = getTable();
+                if (table) scanTableFilterMetadata(table);
+                requestParameterData(!parameterDataNeeded());
+            } else if (name === 'analysis') {
+                requestCodingAgentsData();
+                if (parameterDataNeeded()) requestParameterData();
+            } else if (name === 'config') {
+                configPanelStatus = null;
+            }
+            renderActivePanel();
+            updateFloatingUI();
+            if (focusTab) {
+                const panel = document.getElementById('aa-helper-panel');
+                const activeTab = panel?.querySelector(`.zk-tab[data-aa-tab="${name}"]`);
+                if (activeTab && typeof activeTab.focus === 'function') {
+                    activeTab.focus({ preventScroll: true });
+                }
+            }
+        }
+
+        function closePanel({ restoreFocus = true } = {}) {
+            configPanelStatus = null;
+            activePanel = null;
+            renderActivePanel();
+            updateFloatingUI();
+            if (restoreFocus && lastPanelOpener && lastPanelOpener.isConnected && typeof lastPanelOpener.focus === 'function') {
+                lastPanelOpener.focus({ preventScroll: true });
+            }
+            lastPanelOpener = null;
+        }
+
         function getOrCreatePanelElement() {
             let panel = document.getElementById('aa-helper-panel');
             if (panel) return panel;
 
-            panel = document.createElement('div');
+            panel = document.createElement('aside');
             panel.id = 'aa-helper-panel';
+            panel.className = 'zk-drawer';
             panel.setAttribute('role', 'dialog');
             panel.setAttribute('aria-modal', 'false');
-            panel.setAttribute('aria-label', 'AA Leaderboard Helper Panel');
-            panel.style.cssText = [
-                'position: fixed',
-                'right: 16px',
-                'bottom: 68px',
-                'z-index: 9999',
-                'width: 600px',
-                'max-width: calc(100vw - 32px)',
-                'max-height: 78vh',
-                'display: none',
-                'flex-direction: column',
-                'border-radius: 12px',
-                'background: rgba(17, 24, 39, 0.97)',
-                'color: #f9fafb',
-                'box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45)',
-                'border: 1px solid rgba(255, 255, 255, 0.14)',
-                'font-family: system-ui, -apple-system, sans-serif',
-                'font-size: 12px',
-                'backdrop-filter: blur(10px)',
-                'overflow: hidden',
-            ].join(';');
+            panel.setAttribute('aria-labelledby', 'aa-helper-drawer-title');
+            panel.setAttribute('aria-hidden', 'true');
+
+            const tabsHtml = DRAWER_TABS.map(
+                (t) => `<button type="button" class="zk-tab" role="tab" data-aa-tab="${t.id}" aria-selected="false" aria-controls="aa-helper-panel-content" tabindex="-1">${escapeHtml(t.label)}</button>`
+            ).join('');
+
+            panel.innerHTML = `
+                <div class="zk-drawer__top">
+                    <div class="zk-drawer__title-wrap">
+                        <span class="zk-brand">Zakki</span>
+                        <h2 id="aa-helper-drawer-title" class="zk-drawer__title">Helper</h2>
+                    </div>
+                    <button type="button" id="aa-helper-drawer-close" class="zk-btn zk-btn--ghost zk-btn--icon" aria-label="Close panel" title="Close (Esc)">✕</button>
+                </div>
+                <nav class="zk-tabs" role="tablist" aria-label="Helper sections">
+                    ${tabsHtml}
+                </nav>
+                <div id="aa-helper-panel-content" class="zk-drawer__content" role="tabpanel"></div>
+            `;
+
+            panel.querySelector('#aa-helper-drawer-close').addEventListener('click', () => {
+                closePanel();
+            });
+
+            const tabButtons = Array.from(panel.querySelectorAll('.zk-tab'));
+            tabButtons.forEach((btn, idx) => {
+                btn.addEventListener('click', () => {
+                    if (isBusy) return;
+                    openPanel(btn.dataset.aaTab, null, { toggle: false, focusTab: true });
+                });
+                btn.addEventListener('keydown', (e) => {
+                    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+                    e.preventDefault();
+                    let nextIdx = idx;
+                    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+                    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+                    else if (e.key === 'Home') nextIdx = 0;
+                    else if (e.key === 'End') nextIdx = tabButtons.length - 1;
+                    const nextTab = tabButtons[nextIdx];
+                    if (nextTab && !isBusy) {
+                        openPanel(nextTab.dataset.aaTab, null, { toggle: false, focusTab: true });
+                    }
+                });
+            });
+
             document.body.appendChild(panel);
             return panel;
         }
-
-        const MINI_BTN =
-            'cursor:pointer;padding:3px 8px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:#1f2937;color:#e5e7eb;font-size:11px;font-weight:600;';
-        const INPUT_CSS =
-            'background:#111827;color:#f9fafb;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:4px 8px;font-size:12px;outline:none;';
 
         let draggedZakkiFieldId = null;
 
@@ -5274,56 +6304,47 @@ ${'<'}/script>
             }
 
             panel.innerHTML = `
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                        <span style="font-weight:700;font-size:13px;">Header "Zakki" — Field Manager</span>
-                        <span style="font-size:11px;color:#c7d2fe;background:rgba(79,70,229,0.28);padding:2px 8px;border-radius:999px;">
-                            ${activeFields.length} active
-                        </span>
+                <div class="zk-panel-head">
+                    <div class="zk-panel-head__meta">
+                        <span class="zk-badge zk-badge--accent">${activeFields.length} active</span>
+                        <span class="zk-hint">Drag or use arrows to reorder columns</span>
                     </div>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                        <button type="button" id="aa-zf-reset" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Reset Default</button>
-                        <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
-                    </div>
+                    <button type="button" id="aa-zf-reset" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset default</button>
                 </div>
 
-                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
-                    <!-- 1. Drag & Drop Active Column Order -->
-                    <div style="background:rgba(49,46,129,0.28);border:1px solid rgba(129,140,248,0.35);border-radius:8px;padding:10px;">
-                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                            <span style="font-weight:700;color:#e0e7ff;">Urutan Kolom di Header "Zakki" (Drag & Drop)</span>
-                            <span style="font-size:11px;color:#a5b4fc;">Kiri → Kanan</span>
+                <div class="aa-panel-scroll">
+                    <div class="zk-card zk-card--accent">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Column order (left → right)</span>
+                            <span class="zk-hint">${activeFields.length} columns</span>
                         </div>
-                        <div id="aa-zf-order-list" style="display:flex;flex-direction:column;gap:4px;max-height:175px;overflow-y:auto;">
+                        <div id="aa-zf-order-list" class="zk-dnd-list">
                             ${
                                 activeFields.length === 0
-                                    ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada field yang dipilih. Centang field di bawah untuk memunculkan kolom di grup "Zakki".</div>'
+                                    ? '<div class="zk-empty">No columns selected. Check fields below to add them to the Zakki column group.</div>'
                                     : activeFields
                                           .map(
                                               (f, idx) => `
-                                        <div class="aa-zakki-dnd-item" draggable="true" data-field-id="${escapeHtml(f.id)}"
-                                             style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:rgba(17,24,39,0.88);border:1px solid rgba(255,255,255,0.14);cursor:grab;">
-                                            <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                                                <span style="color:#818cf8;font-size:12px;user-select:none;">☰</span>
-                                                <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${
-                                                    f.kind === 'custom' ? 'rgba(16,185,129,0.2)' : 'rgba(59,130,246,0.2)'
-                                                };color:${f.kind === 'custom' ? '#6ee7b7' : '#93c5fd'};">
+                                        <div class="zk-dnd-item aa-zakki-dnd-item" draggable="true" data-field-id="${escapeHtml(f.id)}">
+                                            <div class="zk-dnd-item__main">
+                                                <span class="zk-dnd-item__handle" aria-hidden="true">☰</span>
+                                                <span class="zk-badge ${f.kind === 'custom' ? 'zk-badge--success' : 'zk-badge--accent'}">
                                                     ${f.kind === 'custom' ? 'Custom' : 'Native'}
                                                 </span>
-                                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(
+                                                <span class="zk-dnd-item__name" title="${escapeHtml(f.subLabel ? `${f.label} (${f.subLabel})` : f.label)}">${escapeHtml(
                                                     f.subLabel ? `${f.label} (${f.subLabel})` : f.label
                                                 )}</span>
                                             </div>
-                                            <div style="display:flex;align-items:center;gap:3px;flex-none;">
-                                                <button type="button" class="aa-zf-up" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                            <div class="zk-dnd-item__actions">
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-up" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} left" ${
                                                     idx === 0 ? 'disabled' : ''
                                                 }>↑</button>
-                                                <button type="button" class="aa-zf-down" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-down" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} right" ${
                                                     idx === activeFields.length - 1 ? 'disabled' : ''
                                                 }>↓</button>
-                                                <button type="button" class="aa-zf-rm" data-field-id="${escapeHtml(
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon zk-btn--danger zk-btn--ghost aa-zf-rm" data-field-id="${escapeHtml(
                                                     f.id
-                                                )}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 5px;">×</button>
+                                                )}" aria-label="Remove ${escapeHtml(f.label)}">×</button>
                                             </div>
                                         </div>`
                                           )
@@ -5332,68 +6353,68 @@ ${'<'}/script>
                         </div>
                     </div>
 
-                    <!-- 2. Custom Fields -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;color:#6ee7b7;">Custom Fields (${customEnabledCount}/${CUSTOM_FIELDS.length})</span>
-                            <div style="display:flex;gap:6px;">
-                                <button type="button" id="aa-zf-custom-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-zf-custom-none" style="${MINI_BTN}">Unselect All</button>
+                    <div class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Custom fields <span class="zk-badge zk-badge--neutral">${customEnabledCount}/${CUSTOM_FIELDS.length}</span></span>
+                            <div class="zk-card__actions">
+                                <button type="button" id="aa-zf-custom-all" class="zk-btn zk-btn--sm">Select all</button>
+                                <button type="button" id="aa-zf-custom-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
                             </div>
                         </div>
-                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:5px 10px;">
+                        <div class="zk-check-grid" style="grid-template-columns:repeat(auto-fill,minmax(185px,1fr));max-height:none;">
                             ${CUSTOM_FIELDS.map((f) => {
                                 const label = f.subLabel ? `${f.label} (${f.subLabel})` : f.label;
-                                return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(f.tooltip)}">
+                                return `<label class="zk-check" title="${escapeHtml(f.tooltip)}">
                                     <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
                                         enabledSet.has(f.id) ? 'checked' : ''
                                     } />
-                                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(label)}</span>
+                                    <span class="zk-check__text">${escapeHtml(label)}</span>
                                 </label>`;
                             }).join('')}
                         </div>
                     </div>
 
-                    <!-- 3. Native Website Fields -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;color:#93c5fd;">Native Website Fields (${nativeEnabledCount}/${allNative.length})</span>
-                            <div style="display:flex;align-items:center;gap:6px;">
-                                <input id="aa-zf-native-search" type="text" placeholder="Search field..." value="${escapeHtml(
-                                    nativeFieldSearchTerm
-                                )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
-                                <button type="button" id="aa-zf-native-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-zf-native-none" style="${MINI_BTN}">Unselect All</button>
+                    <div class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Native website fields <span class="zk-badge zk-badge--neutral">${nativeEnabledCount}/${allNative.length}</span></span>
+                            <div class="zk-card__actions">
+                                <button type="button" id="aa-zf-native-all" class="zk-btn zk-btn--sm">Select all</button>
+                                <button type="button" id="aa-zf-native-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
                             </div>
                         </div>
-                        <div class="aa-native-field-list" style="max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
-                            ${nativeGroups
-                                .map((grp) => {
-                                    const allGrpFields = allNative.filter((f) => (f.group || 'Other') === grp.name);
-                                    const grpEnabledCount = allGrpFields.filter((f) => enabledSet.has(f.id)).length;
-                                    return `<div>
-                                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;padding-bottom:3px;border-bottom:1px solid rgba(255,255,255,0.08);">
-                                            <span style="font-size:11px;font-weight:700;color:#bfdbfe;">${escapeHtml(grp.name)} (${grpEnabledCount}/${allGrpFields.length})</span>
-                                            <div style="display:flex;gap:4px;">
-                                                <button type="button" class="aa-zf-group-all" data-group="${escapeHtml(grp.name)}" style="${MINI_BTN};padding:1px 6px;font-size:10px;">All</button>
-                                                <button type="button" class="aa-zf-group-none" data-group="${escapeHtml(grp.name)}" style="${MINI_BTN};padding:1px 6px;font-size:10px;">None</button>
-                                            </div>
-                                        </div>
-                                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:5px 10px;">
-                                            ${grp.fields
-                                                .map((f) => {
-                                                    return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(f.label)}">
-                                                        <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
-                                                            enabledSet.has(f.id) ? 'checked' : ''
-                                                        } />
-                                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(f.label)}</span>
-                                                    </label>`;
-                                                })
-                                                .join('')}
-                                        </div>
-                                    </div>`;
-                                })
-                                .join('')}
+                        <input id="aa-zf-native-search" class="zk-input" type="search" placeholder="Search native fields..." value="${escapeHtml(nativeFieldSearchTerm)}" />
+                        <div class="aa-native-field-list" style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+                            ${
+                                nativeGroups.length === 0
+                                    ? `<div class="zk-empty">${allNative.length === 0 ? 'No native columns detected on the table yet.' : 'No native fields match your search.'}</div>`
+                                    : nativeGroups
+                                          .map((grp) => {
+                                              const allGrpFields = allNative.filter((f) => (f.group || 'Other') === grp.name);
+                                              const grpEnabledCount = allGrpFields.filter((f) => enabledSet.has(f.id)).length;
+                                              return `<div>
+                                                  <div class="zk-card__head" style="padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--zk-border);">
+                                                      <span style="font-size:12px;font-weight:700;color:var(--zk-text-2);">${escapeHtml(grp.name)} (${grpEnabledCount}/${allGrpFields.length})</span>
+                                                      <div class="zk-card__actions">
+                                                          <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-zf-group-all" data-group="${escapeHtml(grp.name)}">All</button>
+                                                          <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-zf-group-none" data-group="${escapeHtml(grp.name)}">None</button>
+                                                      </div>
+                                                  </div>
+                                                  <div class="zk-check-grid" style="max-height:none;">
+                                                      ${grp.fields
+                                                          .map((f) => {
+                                                              return `<label class="zk-check" title="${escapeHtml(f.label)}">
+                                                                  <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${
+                                                                      enabledSet.has(f.id) ? 'checked' : ''
+                                                                  } />
+                                                                  <span class="zk-check__text">${escapeHtml(f.label)}</span>
+                                                              </label>`;
+                                                          })
+                                                          .join('')}
+                                                  </div>
+                                              </div>`;
+                                          })
+                                          .join('')
+                            }
                         </div>
                     </div>
                 </div>
@@ -5404,14 +6425,8 @@ ${'<'}/script>
             const nextNative = panel.querySelector('.aa-native-field-list');
             if (nextNative && prevNativeTop > 0) nextNative.scrollTop = prevNativeTop;
 
-            // Events
-            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
-                activePanel = null;
-                renderActivePanel();
-                updateFloatingUI();
-            });
-
             panel.querySelector('#aa-zf-reset').addEventListener('click', () => {
+                const prevCfg = JSON.stringify({ zakkiFieldsConfig, customSortCol, customSortDir });
                 zakkiFieldsConfig = createDefaultZakkiFieldsConfig();
                 if (customSortCol && !zakkiFieldsConfig.enabled.includes(customSortCol)) {
                     customSortCol = null;
@@ -5419,6 +6434,21 @@ ${'<'}/script>
                 }
                 saveZakkiFieldsConfig();
                 fullSync();
+                showToast('Zakki fields reset to default.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => {
+                        try {
+                            const snap = JSON.parse(prevCfg);
+                            zakkiFieldsConfig = normalizeZakkiFieldsConfig(snap.zakkiFieldsConfig);
+                            customSortCol = snap.customSortCol || null;
+                            customSortDir = snap.customSortDir || null;
+                            saveZakkiFieldsConfig();
+                            fullSync();
+                        } catch {
+                            // ignore
+                        }
+                    },
+                });
             });
 
             const toggleCategory = (ids, select) => {
@@ -5471,14 +6501,8 @@ ${'<'}/script>
 
             const searchEl = panel.querySelector('#aa-zf-native-search');
             searchEl.addEventListener('input', (e) => {
-                const pos = e.target.selectionStart;
                 nativeFieldSearchTerm = e.target.value;
-                renderFieldsManagerPanel(panel);
-                const fresh = document.getElementById('aa-zf-native-search');
-                if (fresh) {
-                    fresh.focus();
-                    if (pos !== null) fresh.setSelectionRange(pos, pos);
-                }
+                withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
             });
 
             panel.querySelectorAll('.aa-zf-cb').forEach((cb) => {
@@ -5530,7 +6554,7 @@ ${'<'}/script>
             panel.querySelectorAll('.aa-zakki-dnd-item').forEach((item) => {
                 item.addEventListener('dragstart', (e) => {
                     draggedZakkiFieldId = item.dataset.fieldId || null;
-                    item.style.opacity = '0.45';
+                    item.classList.add('is-dragging');
                     if (e.dataTransfer) {
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/plain', draggedZakkiFieldId || '');
@@ -5562,8 +6586,7 @@ ${'<'}/script>
                 item.addEventListener('dragend', () => {
                     draggedZakkiFieldId = null;
                     panel.querySelectorAll('.aa-zakki-dnd-item').forEach((el) => {
-                        el.style.opacity = '';
-                        el.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                        el.classList.remove('is-dragging', 'aa-dnd-over-top', 'aa-dnd-over-bottom');
                     });
                 });
             });
@@ -5597,37 +6620,47 @@ ${'<'}/script>
         }
 
         function renderCombinatorButton(id, label, value, title) {
-            const val = value === 'or' ? 'OR' : 'AND';
-            const bg = val === 'OR' ? '#0f766e' : '#1d4ed8';
-            return `<button type="button" id="${escapeHtml(id)}" style="${MINI_BTN};background:${bg};" title="${escapeHtml(title)}">${escapeHtml(label)}: ${val}</button>`;
+            const isOr = value === 'or';
+            return `<button type="button" id="${escapeHtml(id)}" class="zk-seg" title="${escapeHtml(title)}">
+                <span class="zk-seg__label">${escapeHtml(label)}</span>
+                <span class="zk-seg__opts">
+                    <span class="zk-seg__opt${!isOr ? ' is-selected' : ''}">AND</span>
+                    <span class="zk-seg__opt${isOr ? ' is-selected' : ''}">OR</span>
+                </span>
+            </button>`;
         }
 
         function renderParameterFilterSection() {
+            const activeParamCount = filterState.numericRules.filter((r) => r.enabled && PARAMETER_FIELDS.has(r.fieldId)).length;
+            const isOpen = filterSectionOpen.params !== null ? filterSectionOpen.params : activeParamCount > 0;
             const rows = [...PARAMETER_FIELDS].map((fieldId) => {
                 const label = getFieldMeta(fieldId).label;
                 const range = getParameterRange(filterState.numericRules, fieldId);
                 return `<div data-aa-param-field="${escapeHtml(fieldId)}" style="display:flex;flex-direction:column;gap:5px;">
-                    <span style="font-weight:600;">${escapeHtml(label)} (B)</span>
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                        <label style="display:flex;gap:4px;align-items:center;">Min <input class="aa-param-min" aria-label="${escapeHtml(label)} minimum (B)" type="number" min="0" step="any" placeholder="No min" value="${range.min ?? ''}" style="${INPUT_CSS};width:86px;"></label>
-                        <label style="display:flex;gap:4px;align-items:center;">Max <input class="aa-param-max" aria-label="${escapeHtml(label)} maximum (B)" type="number" min="0" step="any" placeholder="No max" value="${range.max ?? ''}" style="${INPUT_CSS};width:86px;"></label>
-                        <label><input class="aa-param-missing" type="checkbox" ${range.includeMissing ? 'checked' : ''}> Include N/A</label>
-                        <button type="button" class="aa-param-apply" style="${MINI_BTN};background:#2563eb;">Apply</button>
-                        <button type="button" class="aa-param-clear" style="${MINI_BTN}">Clear</button>
+                    <span style="font-weight:600;font-size:12.5px;">${escapeHtml(label)} (B)</span>
+                    <div class="zk-row">
+                        <label class="zk-row" style="gap:4px;"><span class="zk-hint">Min</span><input class="zk-input aa-param-min" style="width:82px;" aria-label="${escapeHtml(label)} minimum (B)" type="number" min="0" step="any" placeholder="No min" value="${range.min ?? ''}"></label>
+                        <label class="zk-row" style="gap:4px;"><span class="zk-hint">Max</span><input class="zk-input aa-param-max" style="width:82px;" aria-label="${escapeHtml(label)} maximum (B)" type="number" min="0" step="any" placeholder="No max" value="${range.max ?? ''}"></label>
+                        <label class="zk-check" style="padding:2px 4px;"><input class="aa-param-missing" type="checkbox" ${range.includeMissing ? 'checked' : ''}><span>Include N/A</span></label>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--primary aa-param-apply">Apply</button>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-param-clear">Clear</button>
                     </div>
                 </div>`;
             }).join('');
-            return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
-                    <span style="font-weight:700;">Model Parameter Filters</span>
-                    <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                        ${renderCombinatorButton('aa-fp-param-comb', 'Param Rules', filterState.parameterCombinator, 'AND = wajib cocok Total & Active Parameters; OR = cukup salah satu Total atau Active Parameters')}
-                        ${renderCombinatorButton('aa-fp-param-link', 'Param Link', filterState.parameterLink, 'AND = wajib lolos filter parameter; OR = gabungkan (OR) dengan filter lain')}
+            return `<details class="zk-card" data-aa-section="params"${isOpen ? ' open' : ''}>
+                <summary>
+                    <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Model parameters</span></span>
+                    <span class="zk-badge ${activeParamCount > 0 ? 'zk-badge--accent' : 'zk-badge--neutral'}">${activeParamCount > 0 ? `${activeParamCount} active` : 'All'}</span>
+                </summary>
+                <div class="zk-card__body">
+                    <div class="zk-card__actions">
+                        ${renderCombinatorButton('aa-fp-param-comb', 'Param rules', filterState.parameterCombinator, 'AND = must match both Total & Active Parameters; OR = match either Total or Active Parameters')}
+                        ${renderCombinatorButton('aa-fp-param-link', 'Param link', filterState.parameterLink, 'AND = must pass parameter filter; OR = combine with other filters')}
                     </div>
+                    <div class="zk-hint">Units: billions (B); 1T = 1000 B. Sourced from /models/open-source &amp; AA specs. Missing values are excluded unless Include N/A is checked.${parameterPromise ? ' Loading parameter data…' : ''}</div>
+                    <div style="display:flex;flex-direction:column;gap:10px;">${rows}</div>
                 </div>
-                <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">Units: billions (B); 1T = 1000 B. Sourced from /models/open-source &amp; AA specs. Inclusive bounds. Leave either bound empty for no limit. Missing values are excluded unless Include N/A is checked.${parameterPromise ? ' Loading AA parameter data; results update progressively.' : ''}</div>
-                <div style="display:flex;flex-direction:column;gap:10px;">${rows}</div>
-            </div>`;
+            </details>`;
         }
 
         function bindParameterFilterControls(panel, refresh) {
@@ -5666,31 +6699,40 @@ ${'<'}/script>
         }
 
         function renderNumericFilterSection() {
+            const enabledCount = filterState.numericRules.filter((r) => r.enabled).length;
+            const isOpen = filterSectionOpen.numeric !== null ? filterSectionOpen.numeric : enabledCount > 0;
             const options = getNumericFieldOptions().filter((f) => !PARAMETER_FIELDS.has(f.id)).map((f) => '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.label) + '</option>').join('');
             const rules = filterState.numericRules.map((rule, i) => {
                 const field = getFieldMeta(rule.fieldId);
                 const label = (field?.label || rule.fieldId) + ': ' + (rule.min ?? '−∞') + ' – ' + (rule.max ?? '∞') + (rule.includeMissing ? ' (incl. N/A)' : '');
-                return '<label style="display:flex;gap:6px;align-items:center;"><input class="aa-num-enabled" data-index="' + i + '" type="checkbox" ' + (rule.enabled ? 'checked' : '') + '><span style="flex:1;">' + escapeHtml(label) + '</span><button type="button" class="aa-num-delete" data-index="' + i + '" style="' + MINI_BTN + '">×</button></label>';
+                return '<div class="zk-row" style="justify-content:space-between;"><label class="zk-check" style="flex:1;"><input class="aa-num-enabled" data-index="' + i + '" type="checkbox" ' + (rule.enabled ? 'checked' : '') + '><span class="zk-check__text">' + escapeHtml(label) + '</span></label><button type="button" class="zk-btn zk-btn--sm zk-btn--icon zk-btn--danger zk-btn--ghost aa-num-delete" data-index="' + i + '" aria-label="Remove numeric rule">×</button></div>';
             }).join('');
-            return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
-                    <span style="font-weight:700;">Numeric ranges</span>
-                    <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                        ${renderCombinatorButton('aa-fp-num-comb', 'Numeric Rules', filterState.numericCombinator, 'AND = wajib lolos semua aturan numeric; OR = cukup salah satu aturan numeric')}
-                        ${renderCombinatorButton('aa-fp-num-link', 'Numeric Link', filterState.numericLink, 'AND = wajib lolos numeric ranges; OR = gabungkan (OR) dengan filter lain')}
+            return `<details class="zk-card" data-aa-section="numeric"${isOpen ? ' open' : ''}>
+                <summary>
+                    <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Numeric ranges</span></span>
+                    <span class="zk-badge ${enabledCount > 0 ? 'zk-badge--accent' : 'zk-badge--neutral'}">${enabledCount > 0 ? `${enabledCount} active` : 'None'}</span>
+                </summary>
+                <div class="zk-card__body">
+                    <div class="zk-card__actions">
+                        ${renderCombinatorButton('aa-fp-num-comb', 'Numeric rules', filterState.numericCombinator, 'AND = must match all numeric rules; OR = match any numeric rule')}
+                        ${renderCombinatorButton('aa-fp-num-link', 'Numeric link', filterState.numericLink, 'AND = must pass numeric ranges; OR = combine with other filters')}
                     </div>
+                    <div class="zk-hint">Canonical units: percentages 0–100, currency USD, time in minutes or seconds as labeled. When Numeric link is AND, Special cases do not bypass numeric ranges.</div>
+                    <div class="zk-row">
+                        <select id="aa-num-field" class="zk-select" style="flex:1;min-width:145px;">${options}</select>
+                        <input id="aa-num-min" class="zk-input" style="width:76px;" type="number" step="any" placeholder="Min">
+                        <input id="aa-num-max" class="zk-input" style="width:76px;" type="number" step="any" placeholder="Max">
+                    </div>
+                    <div class="zk-row" style="justify-content:space-between;">
+                        <label class="zk-check" style="padding:2px 4px;"><input id="aa-num-missing" type="checkbox"><span>Include N/A</span></label>
+                        <div class="zk-card__actions">
+                            <button type="button" id="aa-num-add" class="zk-btn zk-btn--sm zk-btn--primary">Add rule</button>
+                            <button type="button" id="aa-num-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${filterState.numericRules.length ? '' : 'disabled'}>Clear all</button>
+                        </div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:4px;">${rules || '<div class="zk-empty">No numeric constraints added.</div>'}</div>
                 </div>
-                <div style="font-size:11px;color:#9ca3af;margin-bottom:6px;">Canonical units: percentages use 0–100, currency USD, time minutes or seconds as labeled. When Numeric Link is AND, Special Cases do not bypass numeric ranges.</div>
-                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                    <select id="aa-num-field" style="${INPUT_CSS};flex:1;min-width:145px;">${options}</select>
-                    <input id="aa-num-min" type="number" step="any" placeholder="Min" style="${INPUT_CSS};width:84px;">
-                    <input id="aa-num-max" type="number" step="any" placeholder="Max" style="${INPUT_CSS};width:84px;">
-                    <label><input id="aa-num-missing" type="checkbox"> Include N/A</label>
-                    <button type="button" id="aa-num-add" style="${MINI_BTN}">Add</button>
-                    <button type="button" id="aa-num-clear" style="${MINI_BTN}">Clear all numeric</button>
-                </div>
-                <div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;">${rules || '<span style="color:#9ca3af;">No numeric constraints</span>'}</div>
-            </div>`;
+            </details>`;
         }
 
         function bindNumericFilterControls(panel, refresh) {
@@ -5702,7 +6744,7 @@ ${'<'}/script>
                 filterState.numericLink = filterState.numericLink === 'or' ? 'and' : 'or';
                 refresh();
             });
-            panel.querySelector('#aa-num-add').addEventListener('click', () => {
+            const addNumericRule = () => {
                 const fieldId = panel.querySelector('#aa-num-field').value;
                 const minInput = panel.querySelector('#aa-num-min');
                 const maxInput = panel.querySelector('#aa-num-max');
@@ -5712,25 +6754,44 @@ ${'<'}/script>
                 if (!rule || !minInput.validity.valid || !maxInput.validity.valid) { showToast('Enter a valid minimum and/or maximum (min ≤ max).', 'warning'); return; }
                 filterState.numericRules.push(rule);
                 refresh();
+            };
+            panel.querySelector('#aa-num-add').addEventListener('click', addNumericRule);
+            for (const inp of [panel.querySelector('#aa-num-min'), panel.querySelector('#aa-num-max')]) {
+                inp?.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') { e.preventDefault(); addNumericRule(); }
+                });
+            }
+            panel.querySelector('#aa-num-clear').addEventListener('click', () => {
+                const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
+                filterState.numericRules = [];
+                refresh();
+                showToast('Cleared all numeric rules.', 'info', 6500, { label: 'Undo', onClick: () => restoreFilterUndoSnapshot(prev) });
             });
-            panel.querySelector('#aa-num-clear').addEventListener('click', () => { filterState.numericRules = []; refresh(); });
             panel.querySelectorAll('.aa-num-enabled').forEach((el) => el.addEventListener('change', () => { const rule = filterState.numericRules[Number(el.dataset.index)]; if (rule) { rule.enabled = el.checked; refresh(); } }));
             panel.querySelectorAll('.aa-num-delete').forEach((el) => el.addEventListener('click', () => { filterState.numericRules.splice(Number(el.dataset.index), 1); refresh(); }));
         }
 
         function renderLicenseFilterSection() {
             const license = filterState.license;
+            const isActive = license.mode !== 'all';
+            const isOpen = filterSectionOpen.license !== null ? filterSectionOpen.license : isActive;
             const options = [['all', 'All licenses'], ['open', 'Open (open weights)'], ['proprietary', 'Proprietary (non-open)'], ['unknown', 'Unknown / N/A']];
-            return `<div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
-                    <strong>License</strong>
-                    ${renderCombinatorButton('aa-fp-license-link', 'License Link', license.combinator, 'AND = restrict positive filters to this license. OR = also include models with this license.')}
+            const badgeText = license.mode === 'all' ? 'All' : license.mode === 'open' ? 'Open' : license.mode === 'proprietary' ? 'Proprietary' : 'Unknown';
+            return `<details class="zk-card" data-aa-section="license"${isOpen ? ' open' : ''}>
+                <summary>
+                    <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>License</span></span>
+                    <span class="zk-badge ${isActive ? 'zk-badge--accent' : 'zk-badge--neutral'}">${badgeText}</span>
+                </summary>
+                <div class="zk-card__body">
+                    <div class="zk-card__actions">
+                        ${renderCombinatorButton('aa-fp-license-link', 'License link', license.combinator, 'AND = restrict positive filters to this license. OR = also include models with this license.')}
+                    </div>
+                    <div class="zk-check-grid" style="grid-template-columns:repeat(auto-fill,minmax(175px,1fr));max-height:none;">
+                        ${options.map(([id,label]) => '<label class="zk-check"><input type="radio" name="aa-fp-license" value="' + id + '"' + (license.mode === id ? ' checked' : '') + '><span class="zk-check__text">' + label + '</span></label>').join('')}
+                    </div>
+                    <div class="zk-hint">Uses the leaderboard License column (open weights, not necessarily open-source).</div>
                 </div>
-                <div style="display:flex;flex-wrap:wrap;gap:6px 14px;">
-                    ${options.map(([id,label]) => '<label style="display:flex;align-items:center;gap:4px;"><input type="radio" name="aa-fp-license" value="' + id + '"' + (license.mode === id ? ' checked' : '') + '> ' + label + '</label>').join('')}
-                </div>
-                <div style="font-size:11px;color:#9ca3af;margin-top:6px;">Uses the leaderboard License column (open weights, not necessarily open-source). AND/OR links to Creator + Variant + Manual Include. Hard AND numeric ranges and Manual Exclude still apply; Special Cases remain always-show overrides.</div>
-            </div>`;
+            </details>`;
         }
 
         function getManualModelChoices(models, items, query = '', selectedOnly = false) {
@@ -5775,8 +6836,8 @@ ${'<'}/script>
         }
 
         function renderManualModelChoices(choices) {
-            if (!choices.length) return '<span style="font-size:11px;color:#9ca3af;">No matching models.</span>';
-            return choices.map((choice) => '<label style="display:flex;align-items:flex-start;gap:5px;min-width:0;overflow-wrap:anywhere;padding:2px 0;"><input class="aa-fp-manual-cb" type="checkbox" value="' + escapeHtml(choice.name) + '"' + (choice.enabled ? ' checked' : '') + '><span>' + escapeHtml(choice.name) + (!choice.known ? ' <span style="color:#9ca3af;font-size:10px;">(saved name/keyword)</span>' : '') + '</span></label>').join('');
+            if (!choices.length) return '<div class="zk-empty" style="grid-column:1 / -1;">No matching models.</div>';
+            return choices.map((choice) => '<label class="zk-check" title="' + escapeHtml(choice.name) + '"><input class="aa-fp-manual-cb" type="checkbox" value="' + escapeHtml(choice.name) + '"' + (choice.enabled ? ' checked' : '') + '><span class="zk-check__text">' + escapeHtml(choice.name) + (!choice.known ? ' <span class="zk-hint">(saved)</span>' : '') + '</span></label>').join('');
         }
 
         function updateManualSelectionUI(panel, refreshList = true) {
@@ -5792,8 +6853,15 @@ ${'<'}/script>
             }
             const total = getManualModelChoices(getSortedModels(), filterState.manual.items).length;
             const selected = getManualModelChoices(getSortedModels(), filterState.manual.items, '', true).length;
-            panel.querySelector('#aa-fp-manual-count').textContent = selected + '/' + total + ' selected';
-            panel.querySelector('#aa-fp-manual-result-count').textContent = choices.length + ' matching results';
+            const countEl = panel.querySelector('#aa-fp-manual-count');
+            if (countEl) countEl.textContent = selected + '/' + total + ' selected';
+            const resEl = panel.querySelector('#aa-fp-manual-result-count');
+            if (resEl) resEl.textContent = choices.length + ' matching results';
+            const summaryBadge = panel.querySelector('#aa-fp-manual-summary-badge');
+            if (summaryBadge) {
+                summaryBadge.textContent = selected > 0 ? `${selected} selected` : 'None';
+                summaryBadge.className = `zk-badge ${selected > 0 ? 'zk-badge--accent' : 'zk-badge--neutral'}`;
+            }
         }
 
         function renderFilterPanel(panel) {
@@ -5824,29 +6892,30 @@ ${'<'}/script>
 
             const allModels = getSortedModels();
             const manualChoices = manualModelChoices();
+            const manualSelectedCount = getManualModelChoices(allModels, filterState.manual.items, '', true).length;
             const specialEnabledCount = filterState.specialCases.filter((i) => i.enabled).length;
+            const specialOpen = filterSectionOpen.special !== null ? filterSectionOpen.special : specialEnabledCount > 0;
+            const isIncludeManual = filterState.manual.includeMode === 'include';
 
             panel.innerHTML = `
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                        <span style="font-weight:700;font-size:13px;">Custom Filters & Presets</span>
-                        <span style="font-size:11px;color:#93c5fd;background:rgba(59,130,246,0.18);padding:2px 8px;border-radius:999px;">
-                            Showing ${filterCounts.visible} / ${filterCounts.total} rows
-                        </span>
+                <div class="zk-panel-head">
+                    <div class="zk-panel-head__meta">
+                        <span class="zk-badge zk-badge--accent">Showing ${filterCounts.visible} / ${filterCounts.total} rows</span>
+                        <span class="zk-hint">Changes apply instantly</span>
                     </div>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                        <button type="button" id="aa-fp-reset-all" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Reset All</button>
-                        <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
-                    </div>
+                    <button type="button" id="aa-fp-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset all</button>
                 </div>
 
-                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
+                <div class="aa-panel-scroll">
                     <!-- Presets -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="font-weight:700;margin-bottom:6px;color:#e5e7eb;">Presets</div>
-                        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-                            <select id="aa-fp-preset-select" style="${INPUT_CSS};flex:1;min-width:140px;">
-                                <option value="">-- Select Preset --</option>
+                    <div class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Presets</span>
+                            ${activePresetName && presets[activePresetName] ? `<span class="zk-badge zk-badge--accent">${escapeHtml(activePresetName)}</span>` : ''}
+                        </div>
+                        <div class="zk-row">
+                            <select id="aa-fp-preset-select" class="zk-select" style="flex:1;min-width:140px;">
+                                <option value="">-- Select preset --</option>
                                 ${presetNames
                                     .map(
                                         (name) =>
@@ -5854,138 +6923,173 @@ ${'<'}/script>
                                     )
                                     .join('')}
                             </select>
-                            <input id="aa-fp-preset-name" type="text" placeholder="Preset name..." value="${escapeHtml(activePresetName)}" style="${INPUT_CSS};width:150px;" />
-                            <button type="button" id="aa-fp-preset-save" style="${MINI_BTN};background:#2563eb;border-color:#3b82f6;">Save</button>
-                            <button type="button" id="aa-fp-preset-delete" style="${MINI_BTN};background:#991b1b;border-color:#dc2626;" ${
+                            <button type="button" id="aa-fp-preset-delete" class="zk-btn zk-btn--sm zk-btn--danger" ${
                                 activePresetName && presets[activePresetName] ? '' : 'disabled'
                             }>Delete</button>
                         </div>
+                        <div class="zk-row">
+                            <input id="aa-fp-preset-name" class="zk-input" style="flex:1;min-width:140px;" type="text" placeholder="Save current filters as preset..." value="${escapeHtml(activePresetName)}" />
+                            <button type="button" id="aa-fp-preset-save" class="zk-btn zk-btn--sm zk-btn--primary">Save</button>
+                        </div>
                     </div>
+
+                    <!-- Creator -->
+                    <details class="zk-card" data-aa-section="creators"${filterSectionOpen.creators ? ' open' : ''}>
+                        <summary>
+                            <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Creator</span></span>
+                            <span class="zk-badge ${filterState.creators.mode === 'custom' ? 'zk-badge--accent' : 'zk-badge--neutral'}">${selectedCreatorsCount}/${allCreators.length}</span>
+                        </summary>
+                        <div class="zk-card__body">
+                            <div class="zk-card__head">
+                                ${renderCombinatorButton('aa-fp-creator-link', 'Creator link', filterState.creators.combinator, 'AND = must match Creator & Variant; OR = match Creator OR Variant (when both are active)')}
+                                <div class="zk-card__actions">
+                                    <button type="button" id="aa-fp-creator-all" class="zk-btn zk-btn--sm">Select all</button>
+                                    <button type="button" id="aa-fp-creator-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
+                                </div>
+                            </div>
+                            <input id="aa-fp-creator-search" class="zk-input" type="search" placeholder="Search creator..." value="${escapeHtml(creatorSearchTerm)}" />
+                            <div class="aa-fp-creator-list zk-check-grid">
+                                ${
+                                    filteredCreators.length === 0
+                                        ? '<div class="zk-empty" style="grid-column:1 / -1;">No creators match your search.</div>'
+                                        : filteredCreators
+                                              .map((c) => {
+                                                  const checked = filterState.creators.mode === 'all' || filterState.creators.selected.includes(c);
+                                                  return `<label class="zk-check" title="${escapeHtml(c)}">
+                                                      <input type="checkbox" class="aa-fp-creator-cb" value="${escapeHtml(c)}" ${checked ? 'checked' : ''} />
+                                                      <span class="zk-check__text">${escapeHtml(c)}</span>
+                                                  </label>`;
+                                              })
+                                              .join('')
+                                }
+                            </div>
+                        </div>
+                    </details>
+
+                    <!-- Variant / Effort -->
+                    <details class="zk-card" data-aa-section="variants"${filterSectionOpen.variants ? ' open' : ''}>
+                        <summary>
+                            <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Variant / Effort</span></span>
+                            <span class="zk-badge ${filterState.variants.mode === 'custom' ? 'zk-badge--accent' : 'zk-badge--neutral'}">${selectedVariantsCount}/${allVariants.length}</span>
+                        </summary>
+                        <div class="zk-card__body">
+                            <div class="zk-card__head">
+                                <div class="zk-card__actions">
+                                    ${renderCombinatorButton('aa-fp-variant-match', 'Tag match', filterState.variants.matchMode, 'OR = match any selected tag (e.g. Reasoning OR High); AND = must match all selected tags')}
+                                    ${renderCombinatorButton('aa-fp-variant-link', 'Variant link', filterState.variants.combinator, 'AND = must match Creator & Variant; OR = match Creator OR Variant')}
+                                </div>
+                                <div class="zk-card__actions">
+                                    <button type="button" id="aa-fp-variant-all" class="zk-btn zk-btn--sm">Select all</button>
+                                    <button type="button" id="aa-fp-variant-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
+                                </div>
+                            </div>
+                            <div class="zk-check-grid">
+                                ${allVariants
+                                    .map((v) => {
+                                        const checked = filterState.variants.mode === 'all' || filterState.variants.selected.includes(v);
+                                        return `<label class="zk-check" title="${escapeHtml(v)}">
+                                            <input type="checkbox" class="aa-fp-variant-cb" value="${escapeHtml(v)}" ${checked ? 'checked' : ''} />
+                                            <span class="zk-check__text">${escapeHtml(v)}</span>
+                                        </label>`;
+                                    })
+                                    .join('')}
+                            </div>
+                        </div>
+                    </details>
+
+                    ${renderLicenseFilterSection()}
+
+                    <!-- Model names (manual) -->
+                    <details class="zk-card" data-aa-section="manual"${filterSectionOpen.manual ? ' open' : ''}>
+                        <summary>
+                            <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Model names</span></span>
+                            <span id="aa-fp-manual-summary-badge" class="zk-badge ${manualSelectedCount > 0 ? 'zk-badge--accent' : 'zk-badge--neutral'}">${manualSelectedCount > 0 ? `${manualSelectedCount} selected` : 'None'}</span>
+                        </summary>
+                        <div class="zk-card__body">
+                            <div class="zk-card__head">
+                                <div class="zk-card__actions">
+                                    <button type="button" id="aa-fp-manual-mode" class="zk-seg" title="Include or exclude the selected models">
+                                        <span class="zk-seg__label">Mode</span>
+                                        <span class="zk-seg__opts">
+                                            <span class="zk-seg__opt${isIncludeManual ? ' is-selected' : ''}">Include</span>
+                                            <span class="zk-seg__opt${!isIncludeManual ? ' is-selected' : ''}">Exclude</span>
+                                        </span>
+                                    </button>
+                                    ${renderCombinatorButton('aa-fp-manual-comb', 'Manual link', filterState.manual.combinator, 'How Include combines with Creator & Variant: OR = add to results; AND = must match both')}
+                                </div>
+                                <span id="aa-fp-manual-count" class="zk-hint"></span>
+                            </div>
+                            <div class="zk-row">
+                                <input id="aa-fp-manual-search" class="zk-input" style="flex:1;min-width:140px;" type="search" placeholder="Search model names..." value="${escapeHtml(manualSearchTerm)}">
+                                <label class="zk-check" style="padding:2px 6px;white-space:nowrap;"><input id="aa-fp-manual-selected-only" type="checkbox" ${manualSelectedOnly ? 'checked' : ''}><span>Selected only</span></label>
+                            </div>
+                            <div class="zk-card__head">
+                                <span id="aa-fp-manual-result-count" class="zk-hint"></span>
+                                <div class="zk-card__actions">
+                                    <button type="button" id="aa-fp-manual-all" class="zk-btn zk-btn--sm">Select results</button>
+                                    <button type="button" id="aa-fp-manual-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect results</button>
+                                    <button type="button" id="aa-fp-manual-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Clear all</button>
+                                </div>
+                            </div>
+                            <div class="aa-fp-manual-list zk-check-grid">
+                                ${renderManualModelChoices(manualChoices)}
+                            </div>
+                            <div class="zk-hint">Bulk actions apply only to the current search results; Clear all removes every manual selection.</div>
+                            <details>
+                                <summary class="zk-hint" style="cursor:pointer;">Optional: add custom names or legacy keywords</summary>
+                                <input id="aa-fp-manual-keyword" class="zk-input" style="width:100%;margin-top:6px;" type="text" placeholder="Paste comma/newline-separated names or keywords, press Enter">
+                            </details>
+                            <datalist id="aa-fp-model-datalist">
+                                ${allModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
+                            </datalist>
+                        </div>
+                    </details>
 
                     ${renderParameterFilterSection()}
                     ${renderNumericFilterSection()}
-                    ${renderLicenseFilterSection()}
-                    <!-- 1. Creator -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;">1. Creator (${selectedCreatorsCount}/${allCreators.length})</span>
-                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                                ${renderCombinatorButton('aa-fp-creator-link', 'Creator Link', filterState.creators.combinator, 'AND = wajib cocok Creator & Variant; OR = cocok Creator ATAU Variant (saat keduanya aktif)')}
-                                <input id="aa-fp-creator-search" type="text" placeholder="Search creator..." value="${escapeHtml(
-                                    creatorSearchTerm
-                                )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
-                                <button type="button" id="aa-fp-creator-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-fp-creator-none" style="${MINI_BTN}">Unselect All</button>
-                            </div>
-                        </div>
-                        <div class="aa-fp-creator-list" style="max-height:135px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:4px 8px;">
-                            ${filteredCreators
-                                .map((c) => {
-                                    const checked = filterState.creators.mode === 'all' || filterState.creators.selected.includes(c);
-                                    return `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                                        <input type="checkbox" class="aa-fp-creator-cb" value="${escapeHtml(c)}" ${checked ? 'checked' : ''} />
-                                        <span style="overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(c)}">${escapeHtml(c)}</span>
-                                    </label>`;
-                                })
-                                .join('')}
-                        </div>
-                    </div>
 
-                    <!-- 2. Variant / Effort -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;">2. Variant / Effort (${selectedVariantsCount}/${allVariants.length})</span>
-                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                                ${renderCombinatorButton('aa-fp-variant-match', 'Variant Match', filterState.variants.matchMode, 'OR = cocok salah satu tag variant (misal Reasoning ATAU High); AND = wajib cocok semua tag yang dipilih (misal Reasoning DAN High)')}
-                                ${renderCombinatorButton('aa-fp-variant-link', 'Variant Link', filterState.variants.combinator, 'AND = wajib cocok Creator & Variant; OR = cocok Creator ATAU Variant (saat keduanya aktif)')}
-                                <button type="button" id="aa-fp-variant-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-fp-variant-none" style="${MINI_BTN}">Unselect All</button>
+                    <!-- Special Cases -->
+                    <details class="zk-card zk-card--warning" data-aa-section="special"${specialOpen ? ' open' : ''}>
+                        <summary>
+                            <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Special cases (always show)</span></span>
+                            <span class="zk-badge ${specialEnabledCount > 0 ? 'zk-badge--warning' : 'zk-badge--neutral'}">${specialEnabledCount}/${filterState.specialCases.length}</span>
+                        </summary>
+                        <div class="zk-card__body">
+                            <div class="zk-card__head">
+                                <span class="zk-hint">Override: selected Model + Variant stays visible even if unchecked in Creator/Variant filters.</span>
+                                <div class="zk-card__actions">
+                                    <button type="button" id="aa-fp-special-all" class="zk-btn zk-btn--sm">Select all</button>
+                                    <button type="button" id="aa-fp-special-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
+                                    <button type="button" id="aa-fp-special-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Clear</button>
+                                </div>
+                            </div>
+                            <div class="zk-row">
+                                <input id="aa-fp-special-model" class="zk-input" style="flex:1;min-width:150px;" list="aa-fp-model-datalist" type="text" placeholder="Model name (e.g. Qwen3.8 27B)..." />
+                                <select id="aa-fp-special-variant" class="zk-select" style="min-width:120px;">
+                                    <option value="__any__">Any Variant</option>
+                                    ${allVariants.map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('')}
+                                </select>
+                                <button type="button" id="aa-fp-special-add" class="zk-btn zk-btn--sm zk-btn--primary">Add</button>
+                            </div>
+                            <div style="max-height:115px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
+                                ${
+                                    filterState.specialCases.length === 0
+                                        ? '<div class="zk-empty" style="width:100%;">No special cases added.</div>'
+                                        : filterState.specialCases
+                                              .map((it, idx) => {
+                                                  const vLabel = it.variant === '__any__' ? 'Any Variant' : it.variant;
+                                                  return `<span class="aa-filter-chip" style="padding:3px 8px;">
+                                                    <input type="checkbox" class="aa-fp-special-cb" data-idx="${idx}" ${it.enabled ? 'checked' : ''} />
+                                                    <span>${escapeHtml(it.model)}</span>
+                                                    <span class="zk-badge zk-badge--warning">${escapeHtml(vLabel)}</span>
+                                                    <button type="button" class="aa-fp-special-del" data-idx="${idx}" aria-label="Remove ${escapeHtml(it.model)}">×</button>
+                                                  </span>`;
+                                              })
+                                              .join('')
+                                }
                             </div>
                         </div>
-                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:4px 8px;">
-                            ${allVariants
-                                .map((v) => {
-                                    const checked = filterState.variants.mode === 'all' || filterState.variants.selected.includes(v);
-                                    return `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-                                        <input type="checkbox" class="aa-fp-variant-cb" value="${escapeHtml(v)}" ${checked ? 'checked' : ''} />
-                                        <span>${escapeHtml(v)}</span>
-                                    </label>`;
-                                })
-                                .join('')}
-                        </div>
-                    </div>
-
-                    <!-- 3. Manual Model Name List -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;">3. Manual Model Name (<span id="aa-fp-manual-count"></span>)</span>
-                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                                <button type="button" id="aa-fp-manual-mode" style="${MINI_BTN};background:${
-                                    filterState.manual.includeMode === 'include' ? '#065f46' : '#9a3412'
-                                };">${filterState.manual.includeMode === 'include' ? 'Mode: Include' : 'Mode: Exclude'}</button>
-                                ${renderCombinatorButton('aa-fp-manual-comb', 'Manual Link', filterState.manual.combinator, 'Cara gabung Manual Name (Include) dengan filter Creator & Variant: OR = tambah ke hasil Creator+Variant; AND = wajib cocok semua')}
-                                <button type="button" id="aa-fp-manual-all" style="${MINI_BTN}">Select All Results</button>
-                                <button type="button" id="aa-fp-manual-none" style="${MINI_BTN}">Unselect All Results</button>
-                                <button type="button" id="aa-fp-manual-clear" style="${MINI_BTN};background:#7f1d1d;">Clear All</button>
-                            </div>
-                        </div>
-                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
-                            <input id="aa-fp-manual-search" type="search" placeholder="Search model names..." value="${escapeHtml(manualSearchTerm)}" style="${INPUT_CSS};flex:1;min-width:140px;">
-                            <label style="white-space:nowrap;"><input id="aa-fp-manual-selected-only" type="checkbox" ${manualSelectedOnly ? 'checked' : ''}> Selected only</label>
-                        </div>
-                        <div id="aa-fp-manual-result-count" style="color:#9ca3af;font-size:11px;margin-bottom:6px;"></div>
-                        <div class="aa-fp-manual-list" style="max-height:235px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px 8px;">
-                            ${renderManualModelChoices(manualChoices)}
-                        </div>
-                        <div style="font-size:11px;color:#9ca3af;margin-top:6px;">Check or uncheck models directly. Bulk actions apply only to the current search results; Clear All removes every manual selection.</div>
-                        <details style="margin-top:6px;">
-                            <summary style="cursor:pointer;color:#9ca3af;">Optional: add custom names / legacy keywords</summary>
-                            <input id="aa-fp-manual-keyword" type="text" placeholder="Paste names or keywords, press Enter" style="${INPUT_CSS};box-sizing:border-box;width:100%;margin-top:5px;">
-                        </details>
-                        <datalist id="aa-fp-model-datalist">
-                            ${allModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
-                        </datalist>
-                    </div>
-
-                    <!-- 4. Special Cases -->
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px;">
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-                            <span style="font-weight:700;color:#fcd34d;">4. Special Cases — Always Show (OR Override) (${specialEnabledCount}/${filterState.specialCases.length})</span>
-                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                                <button type="button" id="aa-fp-special-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-fp-special-none" style="${MINI_BTN}">Unselect All</button>
-                                <button type="button" id="aa-fp-special-clear" style="${MINI_BTN};background:#7f1d1d;">Clear</button>
-                            </div>
-                        </div>
-                        <div style="font-size:11px;color:#9ca3af;margin-bottom:8px;">
-                            Exception override: selected Model + Variant will still appear even if unchecked in Creator/Variant filters.
-                        </div>
-                        <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
-                            <input id="aa-fp-special-model" list="aa-fp-model-datalist" type="text" placeholder="Model name (e.g. Qwen3.8 27B)..." style="${INPUT_CSS};flex:1;min-width:170px;" />
-                            <select id="aa-fp-special-variant" style="${INPUT_CSS};min-width:140px;">
-                                <option value="__any__">Any Variant</option>
-                                ${allVariants.map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('')}
-                            </select>
-                            <button type="button" id="aa-fp-special-add" style="${MINI_BTN};background:#d97706;border-color:#f59e0b;color:#fff;padding:4px 12px;">Add</button>
-                        </div>
-                        <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:6px;">
-                            ${
-                                filterState.specialCases.length === 0
-                                    ? '<span style="color:#9ca3af;font-size:11px;">No special cases added.</span>'
-                                    : filterState.specialCases
-                                          .map((it, idx) => {
-                                              const vLabel = it.variant === '__any__' ? 'Any Variant' : it.variant;
-                                              return `<span style="display:inline-flex;align-items:center;gap:5px;background:#111827;border:1px solid rgba(245,158,11,0.45);border-radius:999px;padding:2px 8px;">
-                                                <input type="checkbox" class="aa-fp-special-cb" data-idx="${idx}" ${it.enabled ? 'checked' : ''} />
-                                                <span>${escapeHtml(it.model)}</span>
-                                                <span style="font-size:10px;background:rgba(245,158,11,0.22);color:#fcd34d;padding:1px 6px;border-radius:999px;">${escapeHtml(vLabel)}</span>
-                                                <button type="button" class="aa-fp-special-del" data-idx="${idx}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 2px;">×</button>
-                                              </span>`;
-                                          })
-                                          .join('')
-                            }
-                        </div>
-                    </div>
+                    </details>
                 </div>
             `;
 
@@ -5994,12 +7098,19 @@ ${'<'}/script>
             const nextCreatorList = panel.querySelector('.aa-fp-creator-list');
             if (nextCreatorList && prevCreatorTop > 0) nextCreatorList.scrollTop = prevCreatorTop;
             const nextManualList = panel.querySelector('.aa-fp-manual-list');
-            nextManualList.scrollTop = prevManualTop;
+            if (nextManualList) nextManualList.scrollTop = prevManualTop;
             updateManualSelectionUI(panel, false);
-            if (focusedManual !== null) {
+            if (focusedManual !== null && nextManualList) {
                 const checkbox = Array.from(nextManualList.querySelectorAll('.aa-fp-manual-cb')).find((el) => el.value === focusedManual);
                 if (checkbox) checkbox.focus({preventScroll:true});
             }
+
+            panel.querySelectorAll('details[data-aa-section]').forEach((det) => {
+                det.addEventListener('toggle', () => {
+                    const sec = det.getAttribute('data-aa-section');
+                    if (sec) filterSectionOpen[sec] = det.open;
+                });
+            });
 
             const refreshFilters = () => {
                 saveFilterState();
@@ -6017,25 +7128,24 @@ ${'<'}/script>
                 refreshFilters();
             });
 
-            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
-                activePanel = null;
-                renderActivePanel();
-                updateFloatingUI();
-            });
-
             panel.querySelector('#aa-fp-reset-all').addEventListener('click', () => {
+                const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                 filterState = createDefaultFilterState();
                 manualSearchTerm = '';
                 manualSelectedOnly = false;
                 saveActivePresetName('');
                 refreshFilters();
+                showToast('All filters reset.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => restoreFilterUndoSnapshot(prev),
+                });
             });
 
             panel.querySelector('#aa-fp-preset-select').addEventListener('change', (e) => {
                 const name = e.target.value;
                 if (!name) {
                     saveActivePresetName('');
-                    renderFilterPanel(panel);
+                    withPreservedFocus(panel, () => renderFilterPanel(panel));
                     return;
                 }
                 const loaded = loadPresets();
@@ -6049,35 +7159,44 @@ ${'<'}/script>
             panel.querySelector('#aa-fp-preset-save').addEventListener('click', () => {
                 const name = cleanText(panel.querySelector('#aa-fp-preset-name').value);
                 if (!name) {
-                    showToast('Masukkan nama preset terlebih dahulu.', 'warning');
+                    showToast('Enter a preset name first.', 'warning');
                     return;
                 }
                 const allPresets = loadPresets();
                 allPresets[name] = normalizeFilterState(filterState);
                 savePresets(allPresets);
                 saveActivePresetName(name);
-                renderFilterPanel(panel);
+                withPreservedFocus(panel, () => renderFilterPanel(panel));
+                showToast(`Preset "${name}" saved.`, 'success');
             });
 
             panel.querySelector('#aa-fp-preset-delete').addEventListener('click', () => {
                 if (!activePresetName) return;
                 const allPresets = loadPresets();
                 if (!allPresets[activePresetName]) return;
-                delete allPresets[activePresetName];
+                const deletedName = activePresetName;
+                const prevPresetsJson = JSON.stringify(allPresets);
+                delete allPresets[deletedName];
                 savePresets(allPresets);
                 saveActivePresetName('');
-                renderFilterPanel(panel);
+                withPreservedFocus(panel, () => renderFilterPanel(panel));
+                showToast(`Deleted preset "${deletedName}".`, 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => {
+                        try {
+                            savePresets(JSON.parse(prevPresetsJson));
+                            saveActivePresetName(deletedName);
+                            if (activePanel === 'filters') renderActivePanel();
+                        } catch {
+                            // ignore
+                        }
+                    },
+                });
             });
 
             panel.querySelector('#aa-fp-creator-search').addEventListener('input', (e) => {
-                const pos = e.target.selectionStart;
                 creatorSearchTerm = e.target.value;
-                renderFilterPanel(panel);
-                const fresh = document.getElementById('aa-fp-creator-search');
-                if (fresh) {
-                    fresh.focus();
-                    if (pos !== null) fresh.setSelectionRange(pos, pos);
-                }
+                withPreservedFocus(panel, () => renderFilterPanel(panel));
             });
 
             panel.querySelector('#aa-fp-creator-link').addEventListener('click', () => {
@@ -6165,9 +7284,14 @@ ${'<'}/script>
             panel.querySelector('#aa-fp-manual-all').addEventListener('click', () => updateManual(manualModelChoices(), true));
             panel.querySelector('#aa-fp-manual-none').addEventListener('click', () => updateManual(manualModelChoices(), false));
             panel.querySelector('#aa-fp-manual-clear').addEventListener('click', () => {
+                const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                 filterState.manual.items = [];
                 updateManualSelectionUI(panel);
                 refreshFilters();
+                showToast('Cleared all manual model selections.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => restoreFilterUndoSnapshot(prev),
+                });
             });
             panel.querySelector('.aa-fp-manual-list').addEventListener('change', (e) => {
                 if (!e.target.matches('.aa-fp-manual-cb')) return;
@@ -6199,18 +7323,25 @@ ${'<'}/script>
                 refreshFilters();
             });
             panel.querySelector('#aa-fp-special-clear').addEventListener('click', () => {
+                const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                 filterState.specialCases = [];
                 refreshFilters();
+                showToast('Cleared all special cases.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => restoreFilterUndoSnapshot(prev),
+                });
             });
 
             const addSpecial = () => {
-                const model = cleanText(panel.querySelector('#aa-fp-special-model').value);
+                const inputEl = panel.querySelector('#aa-fp-special-model');
+                const model = cleanText(inputEl.value);
                 const variant = panel.querySelector('#aa-fp-special-variant').value || '__any__';
                 if (!model) return;
                 const exists = filterState.specialCases.some(
                     (it) => it.model.toLowerCase() === model.toLowerCase() && it.variant.toLowerCase() === variant.toLowerCase()
                 );
                 if (!exists) filterState.specialCases.push({ model, variant, enabled: true });
+                inputEl.value = '';
                 refreshFilters();
             };
 
@@ -6264,7 +7395,7 @@ ${'<'}/script>
 
         function importUserConfigObject(parsed) {
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                throw new Error('Format JSON config tidak valid.');
+                throw new Error('Invalid JSON config format.');
             }
             const hasKnownKey =
                 parsed.schema === 'aa-leaderboard-helper-config' ||
@@ -6279,7 +7410,7 @@ ${'<'}/script>
             if (parsed.schema !== undefined && parsed.schema !== 'aa-leaderboard-helper-config') throw new Error('Unknown config schema');
             if (parsed.version !== undefined && ![1, 2].includes(parsed.version)) throw new Error('Unsupported config version');
             if (!hasKnownKey) {
-                throw new Error('File JSON tidak berisi konfigurasi AA Leaderboard Helper.');
+                throw new Error('JSON file does not contain an AA Leaderboard Helper configuration.');
             }
 
             if (typeof parsed.showZakki === 'boolean') {
@@ -6342,6 +7473,8 @@ ${'<'}/script>
         let configPanelStatus = null; // { ok: boolean, text: string } | null
 
         function renderConfigPanel(panel) {
+            const prevBody = panel.querySelector('.aa-panel-scroll');
+            const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
             const prevPasteEl = panel.querySelector('#aa-cfg-paste-input');
             const prevPasteVal = prevPasteEl ? prevPasteEl.value : '';
             const prevPasteSelStart = prevPasteEl ? prevPasteEl.selectionStart : null;
@@ -6354,60 +7487,51 @@ ${'<'}/script>
             const activeFiltersCount = countActiveFilterSections();
 
             const statusHtml = configPanelStatus
-                ? `<div style="padding:8px 10px;border-radius:6px;font-size:11px;font-weight:600;border:1px solid ${
-                      configPanelStatus.ok ? 'rgba(34,197,94,0.45)' : 'rgba(239,68,68,0.45)'
-                  };background:${configPanelStatus.ok ? 'rgba(22,163,74,0.18)' : 'rgba(220,38,38,0.18)'};color:${
-                      configPanelStatus.ok ? '#86efac' : '#fca5a5'
-                  };">${escapeHtml(configPanelStatus.text)}</div>`
+                ? `<div class="zk-alert ${configPanelStatus.ok ? 'zk-alert--success' : 'zk-alert--danger'}">${escapeHtml(configPanelStatus.text)}</div>`
                 : '';
 
             panel.innerHTML = `
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid rgba(255,255,255,0.12);">
-                    <div>
-                        <div style="font-size:14px;font-weight:700;">Sync Config (Export / Import)</div>
-                        <div style="font-size:11px;color:#9ca3af;">Ekstrak pengaturan ke file .json untuk dipindahkan ke device lain</div>
+                <div class="zk-panel-head">
+                    <div class="zk-panel-head__meta">
+                        <span class="zk-badge zk-badge--neutral">${presetCount} presets</span>
+                        <span class="zk-hint">Export or import settings as JSON</span>
                     </div>
-                    <button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button>
                 </div>
-                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+                <div class="aa-panel-scroll">
                     ${statusHtml}
-                    <div style="padding:10px 12px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:8px;">
-                        <div style="font-weight:700;color:#e5e7eb;">1. Extract / Export Config</div>
-                        <div style="font-size:11px;color:#9ca3af;">
-                            Mencakup: <strong style="color:#f3f4f6;">Zakki</strong> (${showZakki ? 'ON' : 'OFF'}),
-                            <strong style="color:#f3f4f6;">Hide Native</strong> (${hideNative ? 'ON' : 'OFF'}),
-                            <strong style="color:#f3f4f6;">${activeFieldsCount}</strong> Zakki fields &amp; urutannya,
-                            <strong style="color:#f3f4f6;">Filter</strong> (${filterEnabled ? 'ON' : 'OFF'}, ${activeFiltersCount} aktif),
-                            <strong style="color:#f3f4f6;">${presetCount}</strong> presets, dan
-                            <strong style="color:#f3f4f6;">Priority</strong> (${priorityEnabled ? 'ON' : 'OFF'}, ${priorityModels.length} model).
+                    <div class="zk-card">
+                        <span class="zk-card__title">1. Export config</span>
+                        <div class="zk-hint">
+                            Includes: <strong>Zakki</strong> (${showZakki ? 'ON' : 'OFF'}),
+                            <strong>Hide Native</strong> (${hideNative ? 'ON' : 'OFF'}),
+                            <strong>${activeFieldsCount}</strong> Zakki fields &amp; order,
+                            <strong>Filter</strong> (${filterEnabled ? 'ON' : 'OFF'}, ${activeFiltersCount} active),
+                            <strong>${presetCount}</strong> presets, and
+                            <strong>Priority</strong> (${priorityEnabled ? 'ON' : 'OFF'}, ${priorityModels.length} models).
                         </div>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                            <button type="button" id="aa-cfg-download" style="${MINI_BTN}background:#2563eb;border-color:#60a5fa;">Download Config (.json)</button>
-                            <button type="button" id="aa-cfg-copy" style="${MINI_BTN}">Copy JSON</button>
+                        <div class="zk-row">
+                            <button type="button" id="aa-cfg-download" class="zk-btn zk-btn--sm zk-btn--primary">Download config (.json)</button>
+                            <button type="button" id="aa-cfg-copy" class="zk-btn zk-btn--sm">Copy JSON</button>
                         </div>
                     </div>
 
-                    <div style="padding:10px 12px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:8px;">
-                        <div style="font-weight:700;color:#e5e7eb;">2. Upload / Import Config</div>
-                        <div style="font-size:11px;color:#9ca3af;">Pilih file <code>.json</code> hasil export dari device lain, atau paste JSON langsung di bawah.</div>
-                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                            <input type="file" id="aa-cfg-file-input" accept=".json,application/json" style="display:none;" />
-                            <button type="button" id="aa-cfg-upload-btn" style="${MINI_BTN}background:#0f766e;border-color:#14b8a6;">Upload Config (.json)</button>
+                    <div class="zk-card">
+                        <span class="zk-card__title">2. Import config</span>
+                        <div class="zk-hint">Choose an exported <code>.json</code> file from another device, or paste JSON directly below.</div>
+                        <div class="zk-row">
+                            <input type="file" id="aa-cfg-file-input" accept=".json,application/json" hidden />
+                            <button type="button" id="aa-cfg-upload-btn" class="zk-btn zk-btn--sm">Upload config (.json)</button>
                         </div>
-                        <textarea id="aa-cfg-paste-input" rows="4" placeholder="Atau paste isi JSON config di sini..." style="${INPUT_CSS}width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;resize:vertical;"></textarea>
-                        <div style="display:flex;justify-content:flex-end;">
-                            <button type="button" id="aa-cfg-paste-apply" style="${MINI_BTN}">Apply Pasted JSON</button>
+                        <textarea id="aa-cfg-paste-input" class="zk-textarea" rows="5" placeholder="Or paste JSON config here..."></textarea>
+                        <div class="zk-row" style="justify-content:flex-end;">
+                            <button type="button" id="aa-cfg-paste-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply pasted JSON</button>
                         </div>
                     </div>
                 </div>
             `;
 
-            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
-                configPanelStatus = null;
-                activePanel = null;
-                renderActivePanel();
-                updateFloatingUI();
-            });
+            const nextBody = panel.querySelector('.aa-panel-scroll');
+            if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
 
             panel.querySelector('#aa-cfg-download').addEventListener('click', () => {
                 try {
@@ -6421,10 +7545,10 @@ ${'<'}/script>
                     a.click();
                     a.remove();
                     setTimeout(() => URL.revokeObjectURL(url), 10000);
-                    configPanelStatus = { ok: true, text: 'File config .json berhasil didownload.' };
+                    configPanelStatus = { ok: true, text: 'Config .json downloaded successfully.' };
                     renderActivePanel();
                 } catch (err) {
-                    configPanelStatus = { ok: false, text: `Gagal download config: ${err && err.message ? err.message : err}` };
+                    configPanelStatus = { ok: false, text: `Failed to download config: ${err && err.message ? err.message : err}` };
                     renderActivePanel();
                 }
             });
@@ -6433,7 +7557,7 @@ ${'<'}/script>
                 try {
                     if (navigator.clipboard && navigator.clipboard.writeText) {
                         await navigator.clipboard.writeText(jsonStr);
-                        configPanelStatus = { ok: true, text: 'Config JSON berhasil disalin ke clipboard.' };
+                        configPanelStatus = { ok: true, text: 'Config JSON copied to clipboard.' };
                     } else {
                         const ta = panel.querySelector('#aa-cfg-paste-input');
                         if (ta) {
@@ -6441,10 +7565,10 @@ ${'<'}/script>
                             ta.select();
                             document.execCommand && document.execCommand('copy');
                         }
-                        configPanelStatus = { ok: true, text: 'Config JSON siap disalin dari kotak teks.' };
+                        configPanelStatus = { ok: true, text: 'Config JSON placed in the text box to copy.' };
                     }
                 } catch (err) {
-                    configPanelStatus = { ok: false, text: `Gagal menyalin config: ${err && err.message ? err.message : err}` };
+                    configPanelStatus = { ok: false, text: `Failed to copy config: ${err && err.message ? err.message : err}` };
                 }
                 renderActivePanel();
             });
@@ -6453,10 +7577,10 @@ ${'<'}/script>
                 try {
                     const parsed = JSON.parse(String(rawText || '').trim());
                     importUserConfigObject(parsed);
-                    configPanelStatus = { ok: true, text: 'Config berhasil di-import & langsung diterapkan!' };
+                    configPanelStatus = { ok: true, text: 'Config imported and applied.' };
                     await fullSync();
                 } catch (err) {
-                    configPanelStatus = { ok: false, text: `Gagal import config: ${err && err.message ? err.message : err}` };
+                    configPanelStatus = { ok: false, text: `Failed to import config: ${err && err.message ? err.message : err}` };
                     renderActivePanel();
                 }
             };
@@ -6471,7 +7595,7 @@ ${'<'}/script>
                 const reader = new FileReader();
                 reader.onload = () => applyJsonText(reader.result);
                 reader.onerror = () => {
-                    configPanelStatus = { ok: false, text: 'Gagal membaca file config.' };
+                    configPanelStatus = { ok: false, text: 'Failed to read config file.' };
                     renderActivePanel();
                 };
                 reader.readAsText(file);
@@ -6559,58 +7683,47 @@ ${'<'}/script>
             const filteredOutCount = priorityModels.filter((m) => !filteredLowerSet.has(m.toLowerCase())).length;
 
             panel.innerHTML = `
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.12);background:rgba(31,41,55,0.75);">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                        <span style="font-weight:700;font-size:13px;">Priority Models (Pin di Atas)</span>
-                        <span style="font-size:11px;color:#fde68a;background:rgba(217,119,6,0.28);padding:2px 8px;border-radius:999px;">
-                            ${priorityModels.length} pinned
-                        </span>
+                <div class="zk-panel-head">
+                    <div class="zk-panel-head__meta">
+                        <span class="zk-badge zk-badge--warning">${priorityModels.length} pinned</span>
                     </div>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                        <button type="button" id="aa-prio-clear-filtered" style="${MINI_BTN};${
-                            filteredOutCount > 0 ? 'background:#92400e;border-color:#f59e0b;' : 'opacity:0.5;cursor:not-allowed;'
-                        }" ${filteredOutCount === 0 ? 'disabled' : ''} title="Hapus model dari urutan prioritas yang sudah terbuang oleh filter">Clear Terfilter (${filteredOutCount})</button>
-                        <button type="button" id="aa-prio-clear" style="${MINI_BTN};background:#7f1d1d;border-color:#ef4444;">Clear All</button>
-                        <button type="button" id="aa-panel-close" style="${MINI_BTN};padding:3px 9px;">✕</button>
+                    <div class="zk-card__actions">
+                        <button type="button" id="aa-prio-clear-filtered" class="zk-btn zk-btn--sm" ${filteredOutCount === 0 ? 'disabled' : ''} title="Remove pinned models that are currently hidden by active filters">Remove filtered (${filteredOutCount})</button>
+                        <button type="button" id="aa-prio-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${priorityModels.length === 0 ? 'disabled' : ''}>Clear all</button>
                     </div>
                 </div>
 
-                <div class="aa-panel-scroll" style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
-                    <div style="background:rgba(120,53,15,0.24);border:1px solid rgba(245,158,11,0.35);border-radius:8px;padding:10px;">
-                        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                            <span style="font-weight:700;color:#fef3c7;">Urutan Prioritas (Drag &amp; Drop)</span>
-                            <span style="font-size:11px;color:#fcd34d;">Paling Atas → Bawah</span>
+                <div class="aa-panel-scroll">
+                    <div class="zk-card zk-card--warning">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Pinned order (top → bottom)</span>
+                            <span class="zk-hint">Drag or use arrows</span>
                         </div>
-                        <div id="aa-prio-order-list" style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;">
+                        <div id="aa-prio-order-list" class="zk-dnd-list">
                             ${
                                 priorityModels.length === 0
-                                    ? '<div style="color:#9ca3af;font-size:11px;padding:4px 0;">Belum ada model prioritas. Centang model dari daftar hasil filter di bawah untuk menaruhnya di paling atas tabel.</div>'
+                                    ? '<div class="zk-empty">No pinned models yet. Select models below to pin them at the top of the leaderboard.</div>'
                                     : priorityModels
                                           .map((name, idx) => {
                                               const isHiddenByFilter = !filteredLowerSet.has(name.toLowerCase());
                                               return `
-                                                <div class="aa-zakki-dnd-item aa-prio-dnd-item" draggable="true" data-model="${escapeHtml(name)}"
-                                                     style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;background:rgba(17,24,39,0.88);border:1px solid rgba(255,255,255,0.14);cursor:grab;">
-                                                    <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                                                        <span style="color:#f59e0b;font-size:12px;user-select:none;">☰</span>
-                                                        <span style="font-size:10px;color:#fcd34d;font-weight:700;">#${idx + 1}</span>
-                                                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
-                                                        ${
-                                                            isHiddenByFilter
-                                                                ? '<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(107,114,128,0.3);color:#9ca3af;">terfilter</span>'
-                                                                : ''
-                                                        }
+                                                <div class="zk-dnd-item aa-zakki-dnd-item aa-prio-dnd-item" draggable="true" data-model="${escapeHtml(name)}">
+                                                    <div class="zk-dnd-item__main">
+                                                        <span class="zk-dnd-item__handle" aria-hidden="true">☰</span>
+                                                        <span class="zk-badge zk-badge--warning">#${idx + 1}</span>
+                                                        <span class="zk-dnd-item__name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+                                                        ${isHiddenByFilter ? '<span class="zk-badge zk-badge--neutral">filtered out</span>' : ''}
                                                     </div>
-                                                    <div style="display:flex;align-items:center;gap:3px;flex-none;">
-                                                        <button type="button" class="aa-prio-up" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                    <div class="zk-dnd-item__actions">
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-prio-up" data-idx="${idx}" aria-label="Move ${escapeHtml(name)} up" ${
                                                             idx === 0 ? 'disabled' : ''
                                                         }>↑</button>
-                                                        <button type="button" class="aa-prio-down" data-idx="${idx}" style="${MINI_BTN};padding:1px 6px;" ${
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-prio-down" data-idx="${idx}" aria-label="Move ${escapeHtml(name)} down" ${
                                                             idx === priorityModels.length - 1 ? 'disabled' : ''
                                                         }>↓</button>
-                                                        <button type="button" class="aa-prio-rm" data-model="${escapeHtml(
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon zk-btn--danger zk-btn--ghost aa-prio-rm" data-model="${escapeHtml(
                                                             name
-                                                        )}" style="cursor:pointer;background:none;border:none;color:#f87171;font-weight:700;padding:0 5px;">×</button>
+                                                        )}" aria-label="Unpin ${escapeHtml(name)}">×</button>
                                                     </div>
                                                 </div>`;
                                           })
@@ -6619,27 +7732,25 @@ ${'<'}/script>
                         </div>
                     </div>
 
-                    <div style="background:rgba(31,41,55,0.55);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:10px;">
-                        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
-                            <span style="font-weight:700;color:#93c5fd;">Model Hasil Filter Saat Ini (${filteredModels.length})</span>
-                            <div style="display:flex;align-items:center;gap:6px;">
-                                <input id="aa-prio-search" type="text" placeholder="Search model..." value="${escapeHtml(
-                                    prioritySearchTerm
-                                )}" style="${INPUT_CSS};width:130px;padding:2px 7px;font-size:11px;" />
-                                <button type="button" id="aa-prio-all" style="${MINI_BTN}">Select All</button>
-                                <button type="button" id="aa-prio-none" style="${MINI_BTN}">Unselect All</button>
+                    <div class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Matching models <span class="zk-badge zk-badge--neutral">${filteredModels.length}</span></span>
+                            <div class="zk-card__actions">
+                                <button type="button" id="aa-prio-all" class="zk-btn zk-btn--sm">Select all</button>
+                                <button type="button" id="aa-prio-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
                             </div>
                         </div>
-                        <div class="aa-prio-filtered-list" style="max-height:220px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:5px 10px;">
+                        <input id="aa-prio-search" class="zk-input" type="search" placeholder="Search visible models..." value="${escapeHtml(prioritySearchTerm)}" />
+                        <div class="aa-prio-filtered-list zk-check-grid">
                             ${
                                 visibleList.length === 0
-                                    ? '<div style="color:#9ca3af;font-size:11px;">Tidak ada model yang lolos filter saat ini.</div>'
+                                    ? '<div class="zk-empty" style="grid-column:1 / -1;">No models match the current filter.</div>'
                                     : visibleList
                                           .map((name) => {
                                               const checked = prioLowerSet.has(name.toLowerCase());
-                                              return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;" title="${escapeHtml(name)}">
+                                              return `<label class="zk-check" title="${escapeHtml(name)}">
                                                   <input type="checkbox" class="aa-prio-cb" value="${escapeHtml(name)}" ${checked ? 'checked' : ''} />
-                                                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(name)}</span>
+                                                  <span class="zk-check__text">${escapeHtml(name)}</span>
                                               </label>`;
                                           })
                                           .join('')
@@ -6654,33 +7765,47 @@ ${'<'}/script>
             const nextList = panel.querySelector('.aa-prio-filtered-list');
             if (nextList && prevListTop > 0) nextList.scrollTop = prevListTop;
 
-            panel.querySelector('#aa-panel-close').addEventListener('click', () => {
-                activePanel = null;
-                renderActivePanel();
-                updateFloatingUI();
-            });
-
             panel.querySelector('#aa-prio-clear-filtered').addEventListener('click', () => {
+                const prev = JSON.stringify(priorityModels);
                 if (prunePriorityModelsAgainstFilter(getTable())) {
                     fullSync();
+                    showToast('Removed filtered-out pinned models.', 'info', 6500, {
+                        label: 'Undo',
+                        onClick: () => {
+                            try {
+                                priorityModels = normalizePriorityModels(JSON.parse(prev));
+                                savePriorityModels();
+                                fullSync();
+                            } catch {
+                                // ignore
+                            }
+                        },
+                    });
                 }
             });
 
             panel.querySelector('#aa-prio-clear').addEventListener('click', () => {
+                const prev = JSON.stringify(priorityModels);
                 priorityModels = [];
                 savePriorityModels();
                 fullSync();
+                showToast('Cleared all pinned priority models.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => {
+                        try {
+                            priorityModels = normalizePriorityModels(JSON.parse(prev));
+                            savePriorityModels();
+                            fullSync();
+                        } catch {
+                            // ignore
+                        }
+                    },
+                });
             });
 
             panel.querySelector('#aa-prio-search').addEventListener('input', (e) => {
-                const pos = e.target.selectionStart;
                 prioritySearchTerm = e.target.value || '';
-                renderPriorityPanel(panel);
-                const inp = panel.querySelector('#aa-prio-search');
-                if (inp) {
-                    inp.focus();
-                    if (pos !== null) inp.setSelectionRange(pos, pos);
-                }
+                withPreservedFocus(panel, () => renderPriorityPanel(panel));
             });
 
             panel.querySelector('#aa-prio-all').addEventListener('click', () => {
@@ -6746,7 +7871,7 @@ ${'<'}/script>
             panel.querySelectorAll('.aa-prio-dnd-item').forEach((item) => {
                 item.addEventListener('dragstart', (e) => {
                     draggedPriorityModel = item.dataset.model || null;
-                    item.style.opacity = '0.5';
+                    item.classList.add('is-dragging');
                     if (e.dataTransfer) {
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/plain', draggedPriorityModel || '');
@@ -6754,8 +7879,7 @@ ${'<'}/script>
                 });
                 item.addEventListener('dragend', () => {
                     draggedPriorityModel = null;
-                    item.style.opacity = '1';
-                    panel.querySelectorAll('.aa-prio-dnd-item').forEach((el) => el.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom'));
+                    panel.querySelectorAll('.aa-prio-dnd-item').forEach((el) => el.classList.remove('is-dragging', 'aa-dnd-over-top', 'aa-dnd-over-bottom'));
                 });
                 item.addEventListener('dragover', (e) => {
                     if (!draggedPriorityModel || draggedPriorityModel === item.dataset.model) return;
@@ -6842,7 +7966,7 @@ ${'<'}/script>
                 const min = valid.reduce((a,c) => Math.min(a,c.value), Infinity);
                 const max = valid.reduce((a,c) => Math.max(a,c.value), -Infinity);
                 if (max === min) continue;
-                for (const cell of valid) cell.td.style.backgroundColor = 'rgba(59,130,246,' + (0.05 + 0.24 * (cell.value-min)/(max-min)).toFixed(3) + ')';
+                for (const cell of valid) cell.td.style.backgroundColor = 'rgba(79,70,229,' + (0.05 + 0.21 * (cell.value-min)/(max-min)).toFixed(3) + ')';
             }
         }
 
@@ -6861,6 +7985,7 @@ ${'<'}/script>
 
         function renderAnalysisPanel(panel) {
             const previousScroll = panel.querySelector('.aa-panel-scroll')?.scrollTop || 0;
+            const previousCompareScroll = panel.querySelector('.aa-an-compare-list')?.scrollTop || 0;
             const rows = getVisibleAnalysisRows(getTable());
             const frontier = computeParetoFrontier(rows);
             const valid = rows.filter((row) => Number.isFinite(row.quality) && Number.isFinite(row.cost));
@@ -6875,70 +8000,195 @@ ${'<'}/script>
             const format = (v) => Number.isFinite(v) ? v.toLocaleString('en-US', { maximumFractionDigits: 5 }) : 'N/A';
             const qualityLabel = getFieldMeta(analysisPrefs.qualityField)?.label || 'Quality';
             const costLabel = getFieldMeta(analysisPrefs.costField)?.label || 'Cost';
-            const rowHtml = (row) => '<tr><td style="padding:4px;">' + escapeHtml(row.label) + '</td><td style="padding:4px;text-align:right;">' + format(row.quality) + '</td><td style="padding:4px;text-align:right;">' + format(row.cost) + '</td></tr>';
-            const tableHeader = '<thead><tr><th style="text-align:left;">Model / variant</th><th>' + escapeHtml(qualityLabel) + '</th><th>' + escapeHtml(costLabel) + '</th></tr></thead>';
-            let chart = '';
+            const rowHtml = (row) => '<tr><td>' + escapeHtml(row.label) + '</td><td class="zk-num">' + format(row.quality) + '</td><td class="zk-num">' + format(row.cost) + '</td></tr>';
+            const tableHeader = '<thead><tr><th>Model / variant</th><th class="zk-num">' + escapeHtml(qualityLabel) + '</th><th class="zk-num">' + escapeHtml(costLabel) + '</th></tr></thead>';
+            let chart = '<div class="zk-empty">Not enough numeric data to plot Pareto frontier.</div>';
             if (valid.length) {
                 const minX = valid.reduce((a,r) => Math.min(a,r.cost), Infinity), maxX = valid.reduce((a,r) => Math.max(a,r.cost), -Infinity);
                 const minY = valid.reduce((a,r) => Math.min(a,r.quality), Infinity), maxY = valid.reduce((a,r) => Math.max(a,r.quality), -Infinity);
-                const x = (v) => 35 + (maxX === minX ? 145 : (v-minX)/(maxX-minX)*290);
-                const y = (v) => 185 - (maxY === minY ? 80 : (v-minY)/(maxY-minY)*160);
+                const x = (v) => 48 + (maxX === minX ? 148 : (v-minX)/(maxX-minX)*296);
+                const y = (v) => 202 - (maxY === minY ? 92 : (v-minY)/(maxY-minY)*184);
                 const frontKeys = new Set(frontier.map((r) => r.key));
-                const points = valid.map((row) => '<circle cx="' + x(row.cost).toFixed(2) + '" cy="' + y(row.quality).toFixed(2) + '" r="' + (frontKeys.has(row.key) ? 4 : 2.5) + '" fill="' + (frontKeys.has(row.key) ? '#2dd4bf' : '#9ca3af') + '"><title>' + escapeHtml(row.label + ' | ' + format(row.quality) + ' / ' + format(row.cost)) + '</title></circle>').join('');
-                chart = '<svg viewBox="0 0 350 215" width="100%" role="img" aria-label="Quality versus cost Pareto scatterplot"><path d="M35 20 V185 H325" fill="none" stroke="#9ca3af"/>' + points + '<text x="35" y="201" font-size="9" fill="#d1d5db">' + escapeHtml(format(minX)) + '</text><text x="325" y="201" text-anchor="end" font-size="9" fill="#d1d5db">' + escapeHtml(format(maxX)) + '</text><text x="30" y="25" text-anchor="end" font-size="9" fill="#d1d5db">' + escapeHtml(format(maxY)) + '</text><text x="30" y="185" text-anchor="end" font-size="9" fill="#d1d5db">' + escapeHtml(format(minY)) + '</text></svg>';
+                const gridLines = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+                    const gx = (48 + t * 296).toFixed(1);
+                    const gy = (18 + t * 184).toFixed(1);
+                    return `<line x1="${gx}" y1="18" x2="${gx}" y2="202" stroke="#e2e8f0" stroke-width="1"/><line x1="48" y1="${gy}" x2="344" y2="${gy}" stroke="#e2e8f0" stroke-width="1"/>`;
+                }).join('');
+                const frontierLinePoints = frontier
+                    .slice()
+                    .sort((a, b) => a.cost - b.cost || a.quality - b.quality)
+                    .map((r) => `${x(r.cost).toFixed(2)},${y(r.quality).toFixed(2)}`)
+                    .join(' ');
+                const frontierPolyline = frontier.length >= 2
+                    ? `<polyline points="${frontierLinePoints}" fill="none" stroke="#4f46e5" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>`
+                    : '';
+                const points = valid.map((row) => {
+                    const isFront = frontKeys.has(row.key);
+                    return `<circle cx="${x(row.cost).toFixed(2)}" cy="${y(row.quality).toFixed(2)}" r="${isFront ? 4.5 : 2.8}" fill="${isFront ? '#4f46e5' : '#94a3b8'}"${isFront ? ' stroke="#ffffff" stroke-width="1"' : ''}><title>${escapeHtml(row.label + ' | ' + format(row.quality) + ' / ' + format(row.cost))}</title></circle>`;
+                }).join('');
+                chart = `<svg viewBox="0 0 360 250" width="100%" role="img" aria-label="Quality versus cost Pareto scatterplot" style="background:#ffffff;border:1px solid var(--zk-border);border-radius:8px;display:block;">
+                    ${gridLines}
+                    <path d="M48 18 V202 H344" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
+                    ${frontierPolyline}
+                    ${points}
+                    <text x="48" y="216" font-size="9" fill="#475569">${escapeHtml(format(minX))}</text>
+                    <text x="344" y="216" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(maxX))}</text>
+                    <text x="43" y="23" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(maxY))}</text>
+                    <text x="43" y="202" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(minY))}</text>
+                    <text x="196" y="238" text-anchor="middle" font-size="10" font-weight="600" fill="#334155">${escapeHtml(costLabel)} (lower is better)</text>
+                    <text x="14" y="110" text-anchor="middle" font-size="10" font-weight="600" fill="#334155" transform="rotate(-90 14 110)">${escapeHtml(qualityLabel)} (higher is better)</text>
+                </svg>`;
             }
-            const compareOptions = rows.map((row) => '<option value="' + escapeHtml(row.key) + '"' + (comparisonKeys.has(row.key) ? ' selected' : '') + '>' + escapeHtml(row.label) + '</option>').join('');
+            const compareQuery = compareSearchTerm.trim().toLowerCase();
+            const compareChoices = compareQuery
+                ? rows.filter((row) => row.label.toLowerCase().includes(compareQuery))
+                : rows;
+            const atCompareLimit = comparisonKeys.size >= 8;
+            const compareListHtml = compareChoices.length === 0
+                ? '<div class="zk-empty" style="grid-column:1 / -1;">No matching visible variants.</div>'
+                : compareChoices.map((row) => {
+                    const checked = comparisonKeys.has(row.key);
+                    const disabled = !checked && atCompareLimit;
+                    return `<label class="zk-check" title="${escapeHtml(row.label)}"><input type="checkbox" class="aa-an-compare-cb" value="${escapeHtml(row.key)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span class="zk-check__text">${escapeHtml(row.label)}</span></label>`;
+                }).join('');
             const comparison = rows.filter((row) => comparisonKeys.has(row.key)).slice(0,8);
             const compareFields = Array.from(new Set([analysisPrefs.qualityField, analysisPrefs.costField, 'native:intelligenceIndex', 'native:timePerTask', 'native:outputSpeed', ...getActiveZakkiFields().map((f) => f.id)])).filter((id) => id !== 'native:actions').slice(0,12);
-            const comparisonHtml = comparison.length ? '<div style="overflow:auto;"><table style="width:100%;font-size:11px;border-collapse:collapse;"><thead><tr><th>Field</th>' + comparison.map((row) => '<th style="padding:4px;">' + escapeHtml(row.label) + '</th>').join('') + '</tr></thead><tbody>' + compareFields.map((id) => {
+            const comparisonHtml = comparison.length ? '<div class="zk-table-wrap"><table class="zk-table zk-table--sticky-first"><thead><tr><th>Field</th>' + comparison.map((row) => '<th class="zk-num">' + escapeHtml(row.label) + '</th>').join('') + '</tr></thead><tbody>' + compareFields.map((id) => {
                 const field = getFieldMeta(id);
-                return field ? '<tr><td style="padding:4px;">' + escapeHtml(field.label) + '</td>' + comparison.map((row) => '<td style="padding:4px;text-align:right;">' + escapeHtml(resolveFieldCell(field,row.modelName,row.variantName).text) + '</td>').join('') + '</tr>' : '';
-            }).join('') + '</tbody></table></div>' : '<div style="color:#9ca3af;">Select up to 8 visible model variants to compare.</div>';
+                return field ? '<tr><td>' + escapeHtml(field.label) + '</td>' + comparison.map((row) => '<td class="zk-num">' + escapeHtml(resolveFieldCell(field,row.modelName,row.variantName).text) + '</td>').join('') + '</tr>' : '';
+            }).join('') + '</tbody></table></div>' : '<div class="zk-empty">Select up to 8 visible variants above to compare side by side.</div>';
             const baseline = readAnalysisBaseline();
-            let baselineHtml = '<span style="color:#9ca3af;">No baseline saved.</span>';
+            let baselineHtml = '<div class="zk-empty">No baseline saved.</div>';
             if (baseline) {
-                if (baseline.method !== getAnalysisMethodSignature()) baselineHtml = '<span style="color:#fbbf24;">Baseline methodology differs; save a new baseline to compare.</span>';
+                if (baseline.method !== getAnalysisMethodSignature()) baselineHtml = '<div class="zk-alert zk-alert--warning">Baseline methodology differs from current preferences; save a new baseline to compare.</div>';
                 else {
                     const before = new Map(baseline.rows.filter((row) => typeof row?.key === 'string').map((row) => [row.key,row]));
                     const diff = valid.filter((row) => before.has(row.key) && Number.isFinite(before.get(row.key).quality) && Number.isFinite(before.get(row.key).cost)).map((row) => ({ ...row, dq: row.quality-before.get(row.key).quality, dc: row.cost-before.get(row.key).cost })).sort((a,b) => Math.abs(b.dq)-Math.abs(a.dq));
-                    baselineHtml = '<div>Baseline: ' + escapeHtml(baseline.timestamp || '') + ' · ' + diff.length + ' comparable variants</div><div style="max-height:180px;overflow:auto;"><table style="width:100%;font-size:11px;"><thead><tr><th>Model</th><th>Δ quality</th><th>Δ cost</th></tr></thead><tbody>' + diff.slice(0,30).map((row) => '<tr><td>' + escapeHtml(row.label) + '</td><td style="text-align:right;">' + format(row.dq) + '</td><td style="text-align:right;">' + format(row.dc) + '</td></tr>').join('') + '</tbody></table></div>';
+                    baselineHtml = '<div class="zk-hint">Baseline: ' + escapeHtml(baseline.timestamp || '') + ' · ' + diff.length + ' comparable variants</div><div class="zk-table-wrap" style="max-height:190px;"><table class="zk-table"><thead><tr><th>Model</th><th class="zk-num">Δ quality</th><th class="zk-num">Δ cost</th></tr></thead><tbody>' + diff.slice(0,30).map((row) => {
+                        const dqCls = row.dq > 0 ? 'zk-delta-pos' : row.dq < 0 ? 'zk-delta-neg' : '';
+                        const dcCls = row.dc < 0 ? 'zk-delta-pos' : row.dc > 0 ? 'zk-delta-neg' : '';
+                        return '<tr><td>' + escapeHtml(row.label) + '</td><td class="zk-num ' + dqCls + '">' + (row.dq > 0 ? '+' : '') + format(row.dq) + '</td><td class="zk-num ' + dcCls + '">' + (row.dc > 0 ? '+' : '') + format(row.dc) + '</td></tr>';
+                    }).join('') + '</tbody></table></div>';
                 }
             }
             panel.innerHTML = `
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #374151;"><strong>Model Analysis</strong><button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button></div>
-                <div class="aa-panel-scroll" style="padding:14px;display:flex;flex-direction:column;gap:14px;overflow:auto;">
-                    <section style="display:flex;flex-direction:column;gap:6px;">
-                        <strong>Analysis preferences</strong>
-                        <label>Quality (higher is better) <select id="aa-an-quality" style="${INPUT_CSS};max-width:100%;">${fieldOptions(analysisPrefs.qualityField)}</select></label>
-                        <label>Cost (lower is better) <select id="aa-an-cost" style="${INPUT_CSS};max-width:100%;">${fieldOptions(analysisPrefs.costField)}</select></label>
-                        <label>Agent aggregation <select id="aa-an-mode" style="${INPUT_CSS};">${modeOptions}</select></label>
-                        <label>Specific agent <select id="aa-an-agent" style="${INPUT_CSS};max-width:100%;">${agentOptions}</select></label>
-                        <label>FrontierCode weight (%) <input type="number" min="0" max="100" step="1" id="aa-an-weight" value="${analysisPrefs.frontierWeight}" style="${INPUT_CSS};width:80px;"> · Terminal-Bench = 100 − Frontier</label>
-                        <label><input id="aa-an-heat" type="checkbox" ${analysisPrefs.heatmap?'checked':''}> Relative-value heatmap (higher values darker, not a quality judgment)</label>
-                        <strong>Custom formula (canonical units; no JavaScript execution)</strong>
-                        <div style="display:flex;flex-wrap:wrap;gap:5px;"><select id="aa-an-left" style="${INPUT_CSS};flex:1;">${fieldOptions(analysisPrefs.formula.left,true)}</select><select id="aa-an-op" style="${INPUT_CSS};">${opOptions}</select><select id="aa-an-right" style="${INPUT_CSS};flex:1;">${fieldOptions(analysisPrefs.formula.right,true)}</select></div>
-                        <div style="font-size:11px;color:#9ca3af;">Enable Custom Formula or Coding Agent Count in Zakki Fields to show columns. Formula results combine raw units; choose compatible metrics.</div>
-                        <button type="button" id="aa-an-apply" style="${MINI_BTN};background:#2563eb;">Apply preferences</button>
+                <div class="zk-panel-head">
+                    <div class="zk-panel-head__meta">
+                        <span class="zk-badge zk-badge--accent">${rows.length} visible</span>
+                        <span class="zk-badge zk-badge--neutral">${frontier.length} Pareto</span>
+                    </div>
+                </div>
+                <div class="aa-panel-scroll">
+                    <section id="aa-an-prefs-card" class="zk-card">
+                        <span class="zk-card__title">Analysis preferences</span>
+                        <div class="zk-grid-2">
+                            <label class="zk-field"><span class="zk-field__label">Quality (higher is better)</span><select id="aa-an-quality" class="zk-select">${fieldOptions(analysisPrefs.qualityField)}</select></label>
+                            <label class="zk-field"><span class="zk-field__label">Cost (lower is better)</span><select id="aa-an-cost" class="zk-select">${fieldOptions(analysisPrefs.costField)}</select></label>
+                            <label class="zk-field"><span class="zk-field__label">Agent aggregation</span><select id="aa-an-mode" class="zk-select">${modeOptions}</select></label>
+                            <label class="zk-field"><span class="zk-field__label">Specific agent</span><select id="aa-an-agent" class="zk-select" ${analysisPrefs.agentMode === 'specific' ? '' : 'disabled'}>${agentOptions}</select></label>
+                        </div>
+                        <div class="zk-row" style="justify-content:space-between;">
+                            <label class="zk-row" style="gap:6px;"><span class="zk-field__label">FrontierCode weight (%)</span><input type="number" min="0" max="100" step="1" id="aa-an-weight" class="zk-input" style="width:74px;" value="${analysisPrefs.frontierWeight}"></label>
+                            <span id="aa-an-weight-hint" class="zk-hint">Terminal-Bench: ${100 - analysisPrefs.frontierWeight}%</span>
+                        </div>
+                        <label class="zk-check"><input id="aa-an-heat" type="checkbox" ${analysisPrefs.heatmap?'checked':''}><span class="zk-check__text">Relative-value heatmap (higher values darker)</span></label>
+                        <span class="zk-field__label">Custom formula (canonical units; no JavaScript execution)</span>
+                        <div class="zk-row">
+                            <select id="aa-an-left" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(analysisPrefs.formula.left,true)}</select>
+                            <select id="aa-an-op" class="zk-select" style="width:58px;">${opOptions}</select>
+                            <select id="aa-an-right" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(analysisPrefs.formula.right,true)}</select>
+                        </div>
+                        <div class="zk-hint">Enable Custom Formula or Coding Agent Count in Fields to show columns.</div>
+                        <div class="zk-row" style="justify-content:space-between;">
+                            <button type="button" id="aa-an-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply preferences</button>
+                            <span id="aa-an-dirty-badge" class="zk-badge zk-badge--warning"${analysisDirty ? '' : ' hidden'}>Unsaved changes</span>
+                        </div>
                     </section>
-                    <section style="display:flex;flex-direction:column;gap:6px;">
-                        <strong>Column width</strong>
-                        <div style="display:flex;flex-wrap:wrap;gap:5px;"><select id="aa-an-width-field" style="${INPUT_CSS};flex:1;">${fieldOptions(fields[0]?.id)}</select><input type="number" min="70" max="500" step="1" id="aa-an-width" placeholder="px" style="${INPUT_CSS};width:90px;"><button type="button" id="aa-an-width-apply" style="${MINI_BTN}">Apply</button><button type="button" id="aa-an-width-reset" style="${MINI_BTN}">Reset</button></div>
+
+                    <section class="zk-card">
+                        <span class="zk-card__title">Column width</span>
+                        <div class="zk-row">
+                            <select id="aa-an-width-field" class="zk-select" style="flex:1;min-width:140px;">${fieldOptions(fields[0]?.id)}</select>
+                            <input type="number" min="70" max="500" step="1" id="aa-an-width" class="zk-input" style="width:80px;" placeholder="px">
+                            <button type="button" id="aa-an-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
+                            <button type="button" id="aa-an-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
+                        </div>
                     </section>
-                    <section><strong>Pareto frontier</strong><div style="color:#9ca3af;font-size:11px;">${valid.length} / ${rows.length} visible variants with both values; ${frontier.length} nondominated. Teal = Pareto frontier. Horizontal: ${escapeHtml(costLabel)}; vertical: ${escapeHtml(qualityLabel)}.</div>${chart}<div style="max-height:220px;overflow:auto;"><table style="width:100%;font-size:11px;">${tableHeader}<tbody>${frontier.slice(0,40).map(rowHtml).join('')}</tbody></table></div></section>
-                    <section><strong>Compare selected models</strong><div style="font-size:11px;color:#9ca3af;">Ctrl/Command-click to select up to 8 variants.</div><select multiple size="5" id="aa-an-compare" style="${INPUT_CSS};width:100%;">${compareOptions}</select>${comparisonHtml}</section>
-                    <section><strong>Historical comparison</strong><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" id="aa-an-save-baseline" style="${MINI_BTN}">Save current baseline</button><button type="button" id="aa-an-clear-baseline" style="${MINI_BTN}">Clear baseline</button></div>${baselineHtml}</section>
+
+                    <section class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Pareto frontier</span>
+                            <span class="zk-badge zk-badge--accent">${frontier.length} nondominated</span>
+                        </div>
+                        <div class="zk-hint">${valid.length} / ${rows.length} visible variants with both values. Indigo = Pareto frontier.</div>
+                        ${chart}
+                        <div class="zk-table-wrap"><table class="zk-table">${tableHeader}<tbody>${frontier.slice(0,40).map(rowHtml).join('')}</tbody></table></div>
+                    </section>
+
+                    <section class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Compare models</span>
+                            <div class="zk-card__actions">
+                                <span class="zk-badge zk-badge--accent">${comparisonKeys.size} / 8 selected</span>
+                                <button type="button" id="aa-an-compare-clear" class="zk-btn zk-btn--sm zk-btn--ghost" ${comparisonKeys.size === 0 ? 'disabled' : ''}>Clear</button>
+                            </div>
+                        </div>
+                        <input id="aa-an-compare-search" class="zk-input" type="search" placeholder="Search visible variants to compare..." value="${escapeHtml(compareSearchTerm)}">
+                        <div class="aa-an-compare-list zk-check-grid" style="max-height:150px;">${compareListHtml}</div>
+                        ${comparisonHtml}
+                    </section>
+
+                    <section class="zk-card">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Historical baseline</span>
+                            <div class="zk-card__actions">
+                                <button type="button" id="aa-an-save-baseline" class="zk-btn zk-btn--sm zk-btn--primary">Save baseline</button>
+                                <button type="button" id="aa-an-clear-baseline" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${baseline ? '' : 'disabled'}>Clear</button>
+                            </div>
+                        </div>
+                        ${baselineHtml}
+                    </section>
                 </div>`;
-            panel.querySelector('#aa-panel-close').addEventListener('click', () => { activePanel = null; renderActivePanel(); updateFloatingUI(); });
             const scroll = panel.querySelector('.aa-panel-scroll');
             if (scroll) scroll.scrollTop = previousScroll;
+            const compareListEl = panel.querySelector('.aa-an-compare-list');
+            if (compareListEl && previousCompareScroll > 0) compareListEl.scrollTop = previousCompareScroll;
+
+            const prefsCard = panel.querySelector('#aa-an-prefs-card');
+            const markDirty = () => {
+                analysisDirty = true;
+                const badge = panel.querySelector('#aa-an-dirty-badge');
+                if (badge) badge.hidden = false;
+            };
+            prefsCard?.querySelectorAll('select, input').forEach((el) => {
+                el.addEventListener('change', markDirty);
+                if (el.tagName === 'INPUT') el.addEventListener('input', markDirty);
+            });
+
+            const modeSel = panel.querySelector('#aa-an-mode');
+            const agentSel = panel.querySelector('#aa-an-agent');
+            modeSel.addEventListener('change', () => {
+                agentSel.disabled = modeSel.value !== 'specific';
+            });
+            const weightInp = panel.querySelector('#aa-an-weight');
+            const weightHint = panel.querySelector('#aa-an-weight-hint');
+            weightInp.addEventListener('input', () => {
+                const v = weightInp.valueAsNumber;
+                if (Number.isFinite(v) && v >= 0 && v <= 100 && weightHint) {
+                    weightHint.textContent = `Terminal-Bench: ${100 - v}%`;
+                }
+            });
+
             panel.querySelector('#aa-an-apply').addEventListener('click', () => {
                 const weightInput = panel.querySelector('#aa-an-weight');
                 if (weightInput.value === '' || !weightInput.validity.valid) { showToast('FrontierCode weight must be between 0 and 100.', 'warning'); return; }
                 const mode = panel.querySelector('#aa-an-mode').value, agent = panel.querySelector('#aa-an-agent').value;
                 if (mode === 'specific' && !agent) { showToast('Select a specific agent first.', 'warning'); return; }
+                analysisDirty = false;
                 analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, qualityField:panel.querySelector('#aa-an-quality').value, costField:panel.querySelector('#aa-an-cost').value, agentMode:mode, agentName:agent, frontierWeight:weightInput.valueAsNumber, heatmap:panel.querySelector('#aa-an-heat').checked, formula:{left:panel.querySelector('#aa-an-left').value, right:panel.querySelector('#aa-an-right').value, op:panel.querySelector('#aa-an-op').value} });
                 saveAnalysisPrefs();
                 fullSync();
+                showToast('Analysis preferences applied.', 'success');
             });
             const widthField = panel.querySelector('#aa-an-width-field'), widthInput = panel.querySelector('#aa-an-width');
             const syncWidth = () => { widthInput.value = analysisPrefs.widths[widthField.value] || ''; };
@@ -6948,64 +8198,167 @@ ${'<'}/script>
                 analysisPrefs.widths[widthField.value] = widthInput.valueAsNumber; saveAnalysisPrefs(); fullSync();
             });
             panel.querySelector('#aa-an-width-reset').addEventListener('click', () => { delete analysisPrefs.widths[widthField.value]; saveAnalysisPrefs(); fullSync(); });
-            panel.querySelector('#aa-an-compare').addEventListener('change', (e) => {
-                const selected = Array.from(e.target.selectedOptions).slice(0,8).map((o) => o.value);
-                comparisonKeys.clear(); selected.forEach((key) => comparisonKeys.add(key)); renderAnalysisPanel(panel);
+
+            const bindCompareCheckboxes = () => {
+                panel.querySelectorAll('.aa-an-compare-cb').forEach((cb) => {
+                    cb.addEventListener('change', () => {
+                        if (cb.checked) {
+                            if (comparisonKeys.size >= 8) {
+                                cb.checked = false;
+                                showToast('You can compare up to 8 variants at once.', 'warning');
+                                return;
+                            }
+                            comparisonKeys.add(cb.value);
+                        } else {
+                            comparisonKeys.delete(cb.value);
+                        }
+                        withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+                    });
+                });
+            };
+            bindCompareCheckboxes();
+
+            panel.querySelector('#aa-an-compare-search').addEventListener('input', (e) => {
+                compareSearchTerm = e.target.value;
+                const listEl = panel.querySelector('.aa-an-compare-list');
+                if (!listEl) return;
+                const q = compareSearchTerm.trim().toLowerCase();
+                const filtered = q ? rows.filter((row) => row.label.toLowerCase().includes(q)) : rows;
+                const atLimit = comparisonKeys.size >= 8;
+                listEl.innerHTML = filtered.length === 0
+                    ? '<div class="zk-empty" style="grid-column:1 / -1;">No matching visible variants.</div>'
+                    : filtered.map((row) => {
+                        const checked = comparisonKeys.has(row.key);
+                        const disabled = !checked && atLimit;
+                        return `<label class="zk-check" title="${escapeHtml(row.label)}"><input type="checkbox" class="aa-an-compare-cb" value="${escapeHtml(row.key)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span class="zk-check__text">${escapeHtml(row.label)}</span></label>`;
+                    }).join('');
+                listEl.scrollTop = 0;
+                bindCompareCheckboxes();
             });
+            panel.querySelector('#aa-an-compare-clear').addEventListener('click', () => {
+                comparisonKeys.clear();
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+            });
+
             panel.querySelector('#aa-an-save-baseline').addEventListener('click', () => {
                 if (!valid.length) { showToast('No comparable numeric rows to save.', 'warning'); return; }
                 const serialized = JSON.stringify({version:1,timestamp:new Date().toISOString(),method:getAnalysisMethodSignature(),rows:valid.map(({key,quality,cost})=>({key,quality,cost}))});
                 safeSetStorage(KEYS.analysisBaseline,serialized);
                 if (safeGetStorage(KEYS.analysisBaseline) !== serialized) showToast('Could not save baseline (storage unavailable or quota exceeded).', 'error');
                 else showToast('Baseline saved.', 'success');
-                renderAnalysisPanel(panel);
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
             });
-            panel.querySelector('#aa-an-clear-baseline').addEventListener('click', () => { safeRemoveStorage(KEYS.analysisBaseline); renderAnalysisPanel(panel); });
+            panel.querySelector('#aa-an-clear-baseline').addEventListener('click', () => {
+                const prev = safeGetStorage(KEYS.analysisBaseline);
+                safeRemoveStorage(KEYS.analysisBaseline);
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+                if (prev) {
+                    showToast('Baseline cleared.', 'info', 6500, {
+                        label: 'Undo',
+                        onClick: () => {
+                            safeSetStorage(KEYS.analysisBaseline, prev);
+                            if (activePanel === 'analysis') renderActivePanel();
+                        },
+                    });
+                }
+            });
         }
 
         function renderSnapshotExportPanel(panel) {
             panel.innerHTML = `
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #374151;">
-                    <strong>Interactive HTML export</strong>
-                    <button type="button" id="aa-panel-close" style="${MINI_BTN}">Tutup</button>
+                <div class="zk-panel-head">
+                    <div class="zk-panel-head__meta">
+                        <span class="zk-badge zk-badge--accent">Self-contained snapshot</span>
+                    </div>
                 </div>
-                <div class="aa-panel-scroll" style="padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto;">
-                    <label><input type="checkbox" id="aa-snapshot-config" checked> Include personal filters, presets, priorities, field order and analysis preferences</label>
-                    <label><input type="checkbox" id="aa-snapshot-all" checked> Include all model groups (unchecked: groups passing current filter, including all their variants)</label>
-                    <label><input type="checkbox" id="aa-snapshot-offline"> Offline mode: embed SheetJS, inline accessible styles, block external asset requests</label>
-                    <div style="color:#9ca3af;font-size:11px;">Offline export requires internet while creating the file; remote logos/fonts may be omitted and appearance can differ. Lightweight export can load external assets. Review sharing settings first.</div>
-                    <button type="button" id="aa-snapshot-run" style="${MINI_BTN};background:#2563eb;">Export HTML</button>
+                <div class="aa-panel-scroll">
+                    <div class="zk-card">
+                        <span class="zk-card__title">Export options</span>
+                        <label class="zk-check zk-check--block">
+                            <input type="checkbox" id="aa-snapshot-config" checked>
+                            <div>
+                                <div style="font-weight:600;color:var(--zk-text);">Include personal configuration</div>
+                                <div class="zk-hint">Embed filters, presets, pinned priorities, field order, and analysis preferences.</div>
+                            </div>
+                        </label>
+                        <label class="zk-check zk-check--block">
+                            <input type="checkbox" id="aa-snapshot-all" checked>
+                            <div>
+                                <div style="font-weight:600;color:var(--zk-text);">Include all model groups</div>
+                                <div class="zk-hint">Unchecked: export only groups passing the current filter (including their variants).</div>
+                            </div>
+                        </label>
+                        <label class="zk-check zk-check--block">
+                            <input type="checkbox" id="aa-snapshot-offline">
+                            <div>
+                                <div style="font-weight:600;color:var(--zk-text);">Offline mode</div>
+                                <div class="zk-hint">Embed SheetJS, inline accessible styles, and block external asset requests via CSP.</div>
+                            </div>
+                        </label>
+                    </div>
+                    <div class="zk-alert zk-alert--warning">
+                        Offline export requires internet access while creating the file. Remote logos and fonts may be omitted, and layout can differ slightly from the live page.
+                    </div>
+                    <button type="button" id="aa-snapshot-run" class="zk-btn zk-btn--primary">Export HTML</button>
                 </div>`;
-            panel.querySelector('#aa-panel-close').addEventListener('click', () => { activePanel = null; renderActivePanel(); updateFloatingUI(); });
             panel.querySelector('#aa-snapshot-run').addEventListener('click', () => {
                 if (isBusy) return;
                 const options = { includeConfig: panel.querySelector('#aa-snapshot-config').checked, includeAllModels: panel.querySelector('#aa-snapshot-all').checked, offline: panel.querySelector('#aa-snapshot-offline').checked };
-                activePanel = null;
-                renderActivePanel();
+                closePanel({ restoreFocus: false });
                 exportToWebHtml(options);
             });
         }
 
         function renderActivePanel() {
             const panel = getOrCreatePanelElement();
+            const content = panel.querySelector('#aa-helper-panel-content');
+            const titleEl = panel.querySelector('#aa-helper-drawer-title');
             if (!activePanel) {
-                panel.style.display = 'none';
+                panel.classList.remove('is-open');
+                panel.setAttribute('aria-hidden', 'true');
+                if (document.body) document.body.classList.remove('aa-helper-drawer-open');
                 return;
             }
-            panel.style.display = 'flex';
-            const bar = document.getElementById('aa-helper-bar');
-            if (bar) panel.style.bottom = (bar.offsetHeight + 24) + 'px';
-            if (activePanel === 'fields') renderFieldsManagerPanel(panel);
-            else if (activePanel === 'filters') renderFilterPanel(panel);
-            else if (activePanel === 'priority') renderPriorityPanel(panel);
-            else if (activePanel === 'config') renderConfigPanel(panel);
-            else if (activePanel === 'snapshot-export') renderSnapshotExportPanel(panel);
-            else if (activePanel === 'analysis') renderAnalysisPanel(panel);
+            panel.classList.add('is-open');
+            panel.removeAttribute('aria-hidden');
+            if (document.body) document.body.classList.add('aa-helper-drawer-open');
+
+            const meta = DRAWER_TABS.find((t) => t.id === activePanel);
+            if (titleEl) titleEl.textContent = meta ? meta.title : 'Helper';
+            panel.querySelectorAll('.zk-tab').forEach((tab) => {
+                const isSel = tab.dataset.aaTab === activePanel;
+                tab.setAttribute('aria-selected', String(isSel));
+                tab.tabIndex = isSel ? 0 : -1;
+            });
+
+            if (!content) return;
+            withPreservedFocus(content, () => {
+                if (activePanel === 'fields') renderFieldsManagerPanel(content);
+                else if (activePanel === 'filters') renderFilterPanel(content);
+                else if (activePanel === 'priority') renderPriorityPanel(content);
+                else if (activePanel === 'config') renderConfigPanel(content);
+                else if (activePanel === 'snapshot-export') renderSnapshotExportPanel(content);
+                else if (activePanel === 'analysis') renderAnalysisPanel(content);
+            });
         }
 
         // ---------------------------------------------------------------------
-        // Floating Bottom-Right Control Bar
+        // Floating Bottom-Right Control Dock
         // ---------------------------------------------------------------------
+
+        function restoreFilterUndoSnapshot(prevJson) {
+            try {
+                const snap = JSON.parse(prevJson);
+                filterState = normalizeFilterState(snap.filterState);
+                manualSearchTerm = snap.manualSearchTerm || '';
+                manualSelectedOnly = Boolean(snap.manualSelectedOnly);
+                saveActivePresetName(snap.activePresetName || '');
+                saveFilterState();
+                fullSync();
+            } catch {
+                // ignore malformed undo snapshot
+            }
+        }
 
         function renderFilterChipsBar(table) {
             try {
@@ -7023,8 +8376,8 @@ ${'<'}/script>
                 };
 
                 if (!filterEnabled) {
-                    chips.push('<span class="aa-filter-chip" style="border-color:rgba(245,158,11,0.45);color:#fde68a;">Filters: OFF</span>');
-                    chips.push('<button type="button" id="aa-chip-enable-filter" class="aa-chip-action">Turn ON</button>');
+                    chips.push('<span class="aa-filter-chip aa-filter-chip--off">Filters: OFF</span>');
+                    chips.push('<button type="button" id="aa-chip-enable-filter" class="zk-btn zk-btn--sm">Turn ON</button>');
                 } else {
                     if (filterState.creators.mode === 'custom') {
                         const sel = filterState.creators.selected;
@@ -7055,14 +8408,16 @@ ${'<'}/script>
                 }
 
                 const prioCount = priorityEnabled ? priorityModels.length : 0;
-                const prioHtml = prioCount > 0 ? `<span class="aa-chip-count" style="background:rgba(180,83,9,0.45);border-color:rgba(245,158,11,0.45);color:#fef3c7;">★ ${prioCount} pinned</span>` : '';
-                const resetBtnHtml = filterEnabled && chips.length > 1 ? '<button type="button" id="aa-chip-reset-all" class="aa-chip-action">Reset Filters</button>' : '';
+                const prioHtml = prioCount > 0 ? `<span class="aa-chip-count aa-chip-count--pinned">★ ${prioCount} pinned</span>` : '';
+                const resetBtnHtml = filterEnabled && chips.length > 0 ? '<button type="button" id="aa-chip-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset filters</button>' : '';
+                const editBtnHtml = '<button type="button" id="aa-chip-edit-filters" class="zk-btn zk-btn--sm zk-btn--ghost">Edit filters</button>';
 
                 chipsBar.innerHTML = `
                     <span class="aa-chip-count">${filterCounts.visible}/${filterCounts.total} rows</span>
                     ${prioHtml}
                     ${chips.join('')}
                     ${resetBtnHtml}
+                    ${editBtnHtml}
                 `;
 
                 const enableBtn = chipsBar.querySelector('#aa-chip-enable-filter');
@@ -7073,27 +8428,45 @@ ${'<'}/script>
                         await fullSync();
                     });
                 }
+                const editBtn = chipsBar.querySelector('#aa-chip-edit-filters');
+                if (editBtn) {
+                    editBtn.addEventListener('click', () => {
+                        openPanel('filters', editBtn, { toggle: false });
+                    });
+                }
                 const resetAllBtn = chipsBar.querySelector('#aa-chip-reset-all');
                 if (resetAllBtn) {
                     resetAllBtn.addEventListener('click', () => {
+                        const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                         filterState = createDefaultFilterState();
+                        manualSearchTerm = '';
+                        manualSelectedOnly = false;
                         saveActivePresetName('');
                         saveFilterState();
                         fullSync();
+                        showToast('All filters reset.', 'info', 6500, {
+                            label: 'Undo',
+                            onClick: () => restoreFilterUndoSnapshot(prev),
+                        });
                     });
                 }
                 chipsBar.querySelectorAll('[data-aa-chip-clear]').forEach((btn) => {
                     btn.addEventListener('click', () => {
                         const k = btn.dataset.aaChipClear;
+                        const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                         if (k === 'creators') filterState.creators = { mode: 'all', selected: [] };
                         else if (k === 'variants') filterState.variants = { mode: 'all', selected: [] };
-                        else if (k === 'license') filterState.license = { mode: 'all', link: 'and' };
+                        else if (k === 'license') filterState.license = { mode: 'all', combinator: 'and' };
                         else if (k === 'manual') filterState.manual.items = [];
                         else if (k === 'special') filterState.specialCases = [];
                         else if (k === 'rules') filterState.numericRules = [];
                         saveActivePresetName('');
                         saveFilterState();
                         fullSync();
+                        showToast(`Cleared ${k} filter.`, 'info', 6500, {
+                            label: 'Undo',
+                            onClick: () => restoreFilterUndoSnapshot(prev),
+                        });
                     });
                 });
             } catch {
@@ -7106,35 +8479,74 @@ ${'<'}/script>
 
             const bar = document.createElement('div');
             bar.id = 'aa-helper-bar';
+            if (dockCollapsed) bar.classList.add('aa-bar-collapsed');
 
-            const btnStyle = [
-                'cursor: pointer',
-                'border: 1px solid rgba(255,255,255,0.18)',
-                'border-radius: 6px',
-                'padding: 6px 10px',
-                'font-size: 12px',
-                'font-weight: 600',
-                'color: #ffffff',
-                'background: #1f2937',
-                'transition: background 0.15s ease',
-                'white-space: nowrap',
-            ].join(';');
-
-            const mkBtn = (id, title, onClick) => {
+            const mkBtn = (id, title, onClick, className = 'zk-btn') => {
                 const b = document.createElement('button');
                 b.id = id;
                 b.type = 'button';
-                b.style.cssText = btnStyle;
+                b.className = className;
                 if (title) b.title = title;
                 b.addEventListener('click', onClick);
                 return b;
             };
 
-            const expandBtn = mkBtn('aa-helper-expand-btn', 'Expand atau Collapse semua baris model', () => {
+            const mkSwitch = (id, labelText, title, onClick) => {
+                const b = document.createElement('button');
+                b.id = id;
+                b.type = 'button';
+                b.className = 'zk-switch';
+                b.setAttribute('role', 'switch');
+                b.setAttribute('aria-checked', 'false');
+                if (title) b.title = title;
+                const track = document.createElement('span');
+                track.className = 'zk-switch__track';
+                const thumb = document.createElement('span');
+                thumb.className = 'zk-switch__thumb';
+                track.appendChild(thumb);
+                const lbl = document.createElement('span');
+                lbl.textContent = labelText;
+                b.append(track, lbl);
+                b.addEventListener('click', onClick);
+                return b;
+            };
+
+            const brand = document.createElement('span');
+            brand.className = 'zk-brand';
+            brand.textContent = 'Zakki';
+
+            const rowsBadge = document.createElement('span');
+            rowsBadge.id = 'aa-helper-rows-badge';
+            rowsBadge.className = 'zk-badge zk-badge--neutral';
+            rowsBadge.textContent = '0/0 rows';
+
+            const filterToggleBtn = mkSwitch('aa-helper-filter-toggle-btn', 'Filter', 'Enable or disable active filters without clearing settings', async () => {
+                if (isBusy) return;
+                filterEnabled = !filterEnabled;
+                safeSetStorage(KEYS.filterEnabled, String(filterEnabled));
+                await fullSync();
+            });
+
+            const filterBtn = mkBtn('aa-helper-filter-btn', 'Open Filters & Presets (Alt+Shift+F)', () => {
+                if (!isBusy) openPanel('filters', filterBtn);
+            });
+
+            const priorityToggleBtn = mkSwitch('aa-helper-priority-toggle-btn', 'Priority', 'Enable or disable pinning priority models to top', async () => {
+                if (isBusy) return;
+                priorityEnabled = !priorityEnabled;
+                safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
+                await fullSync();
+            });
+
+            const priorityBtn = mkBtn('aa-helper-priority-btn', 'Choose and reorder priority pinned models', () => {
+                if (!isBusy) openPanel('priority', priorityBtn);
+            });
+
+            const expandBtn = mkBtn('aa-helper-expand-btn', 'Expand or collapse all model rows (Alt+Shift+E)', () => {
                 if (!isBusy) toggleExpandAll();
             });
 
-            const zakkiToggleBtn = mkBtn('aa-helper-zakki-toggle-btn', 'Tampilkan/sembunyikan grup header "Zakki"', async () => {
+            const zakkiToggleBtn = mkSwitch('aa-helper-zakki-toggle-btn', 'Zakki columns', 'Show or hide custom Zakki columns on the table', async () => {
                 if (isBusy) return;
                 showZakki = !showZakki;
                 safeSetStorage(KEYS.showZakki, String(showZakki));
@@ -7147,7 +8559,7 @@ ${'<'}/script>
                 await fullSync();
             });
 
-            const hideNativeBtn = mkBtn('aa-helper-native-toggle-btn', 'Sembunyikan semua header & kolom bawaan website kecuali Model & Zakki', () => {
+            const hideNativeBtn = mkSwitch('aa-helper-native-toggle-btn', 'Hide native', 'Hide native website columns except Model and Zakki columns', () => {
                 if (isBusy) return;
                 hideNative = !hideNative;
                 safeSetStorage(KEYS.hideNative, String(hideNative));
@@ -7155,125 +8567,151 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Pilih & atur urutan field di dalam header "Zakki"', () => {
-                activePanel = activePanel === 'fields' ? null : 'fields';
-                if (activePanel === 'fields') {
-                    const table = getTable();
-                    if (table) harvestFromReactTable(table, { populateSnapshots: false });
-                }
-                renderActivePanel();
-                updateFloatingUI();
+            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Configure and reorder columns inside Zakki group', () => {
+                if (!isBusy) openPanel('fields', fieldsBtn);
             });
 
-            const filterToggleBtn = mkBtn('aa-helper-filter-toggle-btn', 'Aktifkan/nonaktifkan Filter tanpa menghapus setting filter', async () => {
-                if (isBusy) return;
-                filterEnabled = !filterEnabled;
-                safeSetStorage(KEYS.filterEnabled, String(filterEnabled));
-                await fullSync();
-            });
-
-            const filterBtn = mkBtn('aa-helper-filter-btn', 'Filter Creator, Variant, Manual List & Presets', () => {
-                activePanel = activePanel === 'filters' ? null : 'filters';
-                if (activePanel === 'filters') {
-                    const table = getTable();
-                    if (table) scanTableFilterMetadata(table);
-                    requestParameterData(!parameterDataNeeded());
-                }
-                renderActivePanel();
-                updateFloatingUI();
-            });
-
-            const priorityToggleBtn = mkBtn('aa-helper-priority-toggle-btn', 'Aktifkan/nonaktifkan Priority Models tanpa menghapus daftar prioritas', async () => {
-                if (isBusy) return;
-                priorityEnabled = !priorityEnabled;
-                safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
-                await fullSync();
-            });
-
-            const priorityBtn = mkBtn('aa-helper-priority-btn', 'Pilih & atur urutan model prioritas di atas tabel (dari hasil filter)', () => {
-                activePanel = activePanel === 'priority' ? null : 'priority';
-                renderActivePanel();
-                updateFloatingUI();
-            });
-
-            const exportBtn = mkBtn('aa-helper-export-btn', 'Export semua variant yang cocok dengan filter ke Excel', () => {
-                if (!isBusy) exportToXlsx({ allVariants: true });
-            });
-            const exportViewBtn = mkBtn('aa-helper-export-view-btn', 'Export tampilan saat ini ke Excel tanpa expand semua model', () => {
-                if (!isBusy) exportToXlsx({ allVariants: false });
-            });
-            exportViewBtn.textContent = 'Export View .xlsx';
-
-            const analysisBtn = mkBtn('aa-helper-analysis-btn', 'Model Analysis: Pareto, comparison, formula, metrics and baseline (Alt+Shift+A)', () => {
-                if (isBusy) return;
-                activePanel = activePanel === 'analysis' ? null : 'analysis';
-                if (activePanel === 'analysis') {
-                    requestCodingAgentsData();
-                    if (parameterDataNeeded()) requestParameterData();
-                }
-                renderActivePanel(); updateFloatingUI();
+            const analysisBtn = mkBtn('aa-helper-analysis-btn', 'Model Analysis: Pareto, comparison, formula, and baseline (Alt+Shift+A)', () => {
+                if (!isBusy) openPanel('analysis', analysisBtn);
             });
             analysisBtn.textContent = 'Analysis';
-            const agentStatusBtn = mkBtn('aa-helper-agent-status-btn', 'Status Coding Agent data; click to refresh', async () => {
+
+            const exportMenuBtn = mkBtn('aa-helper-export-menu-btn', 'Export Excel, Interactive HTML, or Config backup', () => {
+                if (isBusy) return;
+                if (exportMenuOpen) {
+                    closeExportMenu();
+                } else {
+                    exportMenuOpen = true;
+                    const menu = document.getElementById('aa-helper-export-menu');
+                    if (menu) {
+                        menu.classList.add('is-open');
+                        positionExportMenu();
+                    }
+                    exportMenuBtn.setAttribute('aria-expanded', 'true');
+                    exportMenuBtn.classList.add('is-active');
+                }
+            });
+            exportMenuBtn.textContent = 'Export ▾';
+            exportMenuBtn.setAttribute('aria-haspopup', 'menu');
+            exportMenuBtn.setAttribute('aria-expanded', 'false');
+
+            const agentStatusBtn = mkBtn('aa-helper-agent-status-btn', 'Coding Agent data status; click to refresh', async () => {
                 if (isBusy || IS_EXPORTED_SNAPSHOT || codingAgentsPromise) return;
                 const pending = ensureCodingAgentsData(true);
                 updateFloatingUI();
                 await pending;
                 await fullSync();
-            });
-            const configBtn = mkBtn('aa-helper-config-btn', 'Extract / Upload Config (.json) untuk sinkronisasi antar device', () => {
-                configPanelStatus = null;
-                activePanel = activePanel === 'config' ? null : 'config';
-                renderActivePanel();
-                updateFloatingUI();
-            });
+            }, 'zk-btn zk-btn--sm');
+
+            const statusPill = document.createElement('span');
+            statusPill.id = 'aa-helper-status';
+            statusPill.className = 'zk-status-pill';
+            statusPill.setAttribute('role', 'status');
+            statusPill.setAttribute('aria-live', 'polite');
+            statusPill.hidden = true;
+
+            const collapseBarBtn = mkBtn('aa-helper-bar-collapse-btn', 'Collapse or expand Zakki toolbar', () => {
+                closeExportMenu();
+                dockCollapsed = bar.classList.toggle('aa-bar-collapsed');
+                safeSetStorage(KEYS.dockCollapsed, String(dockCollapsed));
+                collapseBarBtn.textContent = dockCollapsed ? '☰ Controls' : '▾';
+                collapseBarBtn.setAttribute('aria-expanded', String(!dockCollapsed));
+            }, 'zk-btn zk-btn--ghost zk-btn--sm');
+            collapseBarBtn.textContent = dockCollapsed ? '☰ Controls' : '▾';
+            collapseBarBtn.setAttribute('aria-expanded', String(!dockCollapsed));
+
+            const dataGroup = document.createElement('div');
+            dataGroup.className = 'aa-tb-group';
+            dataGroup.append(filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn);
 
             const viewGroup = document.createElement('div');
             viewGroup.className = 'aa-tb-group';
             viewGroup.append(expandBtn, zakkiToggleBtn, hideNativeBtn);
 
-            const dataGroup = document.createElement('div');
-            dataGroup.className = 'aa-tb-group';
-            const filterSplit = document.createElement('div');
-            filterSplit.className = 'aa-split-group';
-            filterSplit.append(filterToggleBtn, filterBtn);
-            const prioSplit = document.createElement('div');
-            prioSplit.className = 'aa-split-group';
-            prioSplit.append(priorityToggleBtn, priorityBtn);
-            dataGroup.append(fieldsBtn, filterSplit, prioSplit, analysisBtn);
-
-            const outputGroup = document.createElement('div');
-            outputGroup.className = 'aa-tb-group';
-            outputGroup.append(exportBtn, exportViewBtn);
-            if (!IS_EXPORTED_SNAPSHOT) {
-                const exportWebBtn = mkBtn('aa-helper-export-web-btn', 'Export interactive HTML snapshot with sharing options', () => {
-                    if (isBusy) return;
-                    activePanel = activePanel === 'snapshot-export' ? null : 'snapshot-export';
-                    renderActivePanel();
-                    updateFloatingUI();
-                });
-                outputGroup.appendChild(exportWebBtn);
-            }
-            if (!IS_EXPORTED_SNAPSHOT) outputGroup.appendChild(agentStatusBtn);
-            outputGroup.appendChild(configBtn);
+            const toolsGroup = document.createElement('div');
+            toolsGroup.className = 'aa-tb-group';
+            toolsGroup.append(fieldsBtn, analysisBtn, exportMenuBtn);
 
             const sep1 = document.createElement('span');
             sep1.className = 'aa-tb-sep';
             const sep2 = document.createElement('span');
             sep2.className = 'aa-tb-sep';
 
-            const collapseBarBtn = mkBtn('aa-helper-bar-collapse-btn', 'Sembunyikan/tampilkan toolbar Zakki', () => {
-                const collapsed = bar.classList.toggle('aa-bar-collapsed');
-                collapseBarBtn.textContent = collapsed ? '☰ Zakki' : '▾';
-                collapseBarBtn.setAttribute('aria-expanded', String(!collapsed));
-            });
-            collapseBarBtn.textContent = '▾';
-            collapseBarBtn.setAttribute('aria-expanded', 'true');
-            collapseBarBtn.style.padding = '6px 8px';
-
-            bar.append(viewGroup, sep1, dataGroup, sep2, outputGroup, collapseBarBtn);
+            bar.append(brand, rowsBadge, dataGroup, sep1, viewGroup, sep2, toolsGroup);
+            if (!IS_EXPORTED_SNAPSHOT) bar.append(agentStatusBtn);
+            bar.append(statusPill, collapseBarBtn);
             document.body.appendChild(bar);
+
+            // Export Popover Menu
+            if (!document.getElementById('aa-helper-export-menu')) {
+                const menu = document.createElement('div');
+                menu.id = 'aa-helper-export-menu';
+                menu.className = 'zk-menu';
+                menu.setAttribute('role', 'menu');
+                menu.setAttribute('aria-labelledby', 'aa-helper-export-menu-btn');
+
+                const mkMenuItem = (id, label, title, onClick) => {
+                    const b = document.createElement('button');
+                    b.id = id;
+                    b.type = 'button';
+                    b.className = 'zk-menu__item';
+                    b.setAttribute('role', 'menuitem');
+                    b.textContent = label;
+                    if (title) b.title = title;
+                    b.addEventListener('click', () => {
+                        closeExportMenu();
+                        onClick(b);
+                    });
+                    return b;
+                };
+
+                const exportViewBtn = mkMenuItem('aa-helper-export-view-btn', 'Excel — current view', 'Export current table view to Excel without expanding all models', () => {
+                    if (!isBusy) exportToXlsx({ allVariants: false });
+                });
+                const exportBtn = mkMenuItem('aa-helper-export-btn', 'Excel — all matching variants', 'Export all matching model variants to Excel', () => {
+                    if (!isBusy) exportToXlsx({ allVariants: true });
+                });
+                menu.append(exportViewBtn, exportBtn);
+
+                if (!IS_EXPORTED_SNAPSHOT) {
+                    const sepHtml = document.createElement('div');
+                    sepHtml.className = 'zk-menu__sep';
+                    const exportWebBtn = mkMenuItem('aa-helper-export-web-btn', 'Interactive HTML…', 'Export interactive HTML snapshot with sharing options', (btn) => {
+                        if (!isBusy) openPanel('snapshot-export', btn, { toggle: false });
+                    });
+                    menu.append(sepHtml, exportWebBtn);
+                }
+
+                const sepCfg = document.createElement('div');
+                sepCfg.className = 'zk-menu__sep';
+                const configBtn = mkMenuItem('aa-helper-config-btn', 'Config backup / restore…', 'Export or import configuration (.json) across devices', (btn) => {
+                    if (!isBusy) openPanel('config', btn, { toggle: false });
+                });
+                menu.append(sepCfg, configBtn);
+
+                document.body.appendChild(menu);
+
+                document.addEventListener('pointerdown', (e) => {
+                    if (!exportMenuOpen) return;
+                    if (menu.contains(e.target) || exportMenuBtn.contains(e.target)) return;
+                    closeExportMenu();
+                });
+            }
+
             updateFloatingUI();
+        }
+
+        function setBtnWithBadge(btn, label, countText = null) {
+            btn.textContent = '';
+            const lbl = document.createElement('span');
+            lbl.textContent = label;
+            btn.appendChild(lbl);
+            if (countText !== null && countText !== '') {
+                const badge = document.createElement('span');
+                badge.className = 'zk-badge zk-badge--accent';
+                badge.textContent = String(countText);
+                btn.appendChild(badge);
+            }
         }
 
         function updateFloatingUI(statusText = null) {
@@ -7285,30 +8723,53 @@ ${'<'}/script>
             const filterBtn = document.getElementById('aa-helper-filter-btn');
             const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
+            const exportMenuBtn = document.getElementById('aa-helper-export-menu-btn');
             const exportBtn = document.getElementById('aa-helper-export-btn');
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
             const exportViewBtn = document.getElementById('aa-helper-export-view-btn');
             const configBtn = document.getElementById('aa-helper-config-btn');
             const agentStatusBtn = document.getElementById('aa-helper-agent-status-btn');
             const analysisBtn = document.getElementById('aa-helper-analysis-btn');
+            const rowsBadge = document.getElementById('aa-helper-rows-badge');
+            const statusPill = document.getElementById('aa-helper-status');
             if (!expandBtn || !zakkiBtn || !nativeBtn || !fieldsBtn || !filterBtn || !exportBtn) return;
 
             const table = getTable();
             const state = getExpandState(table);
             const busy = isBusy || Boolean(statusText);
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
+            if (rowsBadge) {
+                rowsBadge.textContent = `${filterCounts.visible}/${filterCounts.total} rows`;
+            }
+
+            if (statusPill) {
+                if (busy) {
+                    statusPill.hidden = false;
+                    statusPill.textContent = '';
+                    const spin = document.createElement('span');
+                    spin.className = 'zk-spinner';
+                    const txt = document.createElement('span');
+                    txt.textContent = statusText || 'Working…';
+                    statusPill.append(spin, txt);
+                } else {
+                    statusPill.hidden = true;
+                    statusPill.textContent = '';
+                }
+            }
+
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
             const panel = document.getElementById('aa-helper-panel');
             if (panel) panel.inert = busy;
+
             if (agentStatusBtn) {
                 const dotColor =
                     codingAgentsStatus === 'ready'
-                        ? '#22c55e'
+                        ? '#10b981'
                         : codingAgentsStatus === 'loading'
-                          ? '#3b82f6'
+                          ? '#4f46e5'
                           : codingAgentsStatus === 'partial' || codingAgentsStatus === 'stale'
                             ? '#f59e0b'
                             : '#ef4444';
@@ -7321,67 +8782,43 @@ ${'<'}/script>
                 agentStatusBtn.disabled = busy || codingAgentsStatus === 'loading';
                 agentStatusBtn.title = 'Coding Agents: ' + codingAgentsStatus + (codingAgentsLastSuccessAt ? '\nLast success: ' + new Date(codingAgentsLastSuccessAt).toLocaleString() : '') + (codingAgentsError ? '\n' + codingAgentsError : '') + '\nClick to refresh';
             }
-            if (busy) {
-                if (statusText) expandBtn.textContent = statusText;
-                return;
-            }
 
-            expandBtn.disabled = state.total === 0;
-            if (state.total === 0) expandBtn.textContent = 'Expand All (0)';
-            else if (state.collapsed.length > 0) expandBtn.textContent = `Expand All (${state.expanded.length}/${state.total})`;
-            else expandBtn.textContent = `Collapse All (${state.total}/${state.total})`;
+            expandBtn.disabled = busy || state.total === 0;
+            if (state.total === 0) expandBtn.textContent = 'Expand all (0)';
+            else if (state.collapsed.length > 0) expandBtn.textContent = `Expand all (${state.expanded.length}/${state.total})`;
+            else expandBtn.textContent = `Collapse all (${state.total})`;
 
-            zakkiBtn.textContent = showZakki ? 'Zakki: ON' : 'Zakki: OFF';
-            zakkiBtn.setAttribute('aria-pressed', String(showZakki));
-            zakkiBtn.style.background = showZakki ? '#4338ca' : '#374151';
-            zakkiBtn.style.borderColor = showZakki ? '#818cf8' : 'rgba(255,255,255,0.18)';
+            if (busy) return;
 
-            nativeBtn.textContent = hideNative ? 'Hide Native: ON' : 'Hide Native: OFF';
-            nativeBtn.setAttribute('aria-pressed', String(hideNative));
-            nativeBtn.style.background = hideNative ? '#0f766e' : '#374151';
-            nativeBtn.style.borderColor = hideNative ? '#14b8a6' : 'rgba(255,255,255,0.18)';
+            zakkiBtn.setAttribute('aria-checked', String(showZakki));
+            nativeBtn.setAttribute('aria-checked', String(hideNative));
 
             const activeFieldCount = getActiveZakkiFields().length;
-            fieldsBtn.textContent = `Zakki Fields (${activeFieldCount})`;
-            fieldsBtn.style.background = activePanel === 'fields' ? '#2563eb' : '#1f2937';
-            fieldsBtn.style.borderColor = activePanel === 'fields' ? '#60a5fa' : 'rgba(255,255,255,0.18)';
+            setBtnWithBadge(fieldsBtn, 'Fields', activeFieldCount > 0 ? activeFieldCount : null);
+            fieldsBtn.classList.toggle('is-active', activePanel === 'fields');
 
             const activeFilters = countActiveFilterSections();
             if (filterToggleBtn) {
-                filterToggleBtn.textContent = filterEnabled ? 'Filter: ON' : 'Filter: OFF';
-                filterToggleBtn.setAttribute('aria-pressed', String(filterEnabled));
-                filterToggleBtn.style.background = filterEnabled ? '#b45309' : '#374151';
-                filterToggleBtn.style.borderColor = filterEnabled ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+                filterToggleBtn.setAttribute('aria-checked', String(filterEnabled));
             }
-            filterBtn.textContent = activeFilters > 0 ? `Filters (${activeFilters})` : 'Filters';
-            filterBtn.style.background = activePanel === 'filters' ? '#2563eb' : filterEnabled && activeFilters > 0 ? '#92400e' : '#1f2937';
-            filterBtn.style.borderColor = filterEnabled && activeFilters > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+            setBtnWithBadge(filterBtn, 'Filters', activeFilters > 0 ? activeFilters : null);
+            filterBtn.classList.toggle('is-active', activePanel === 'filters');
 
             if (priorityToggleBtn) {
-                priorityToggleBtn.textContent = priorityEnabled ? 'Priority: ON' : 'Priority: OFF';
-                priorityToggleBtn.setAttribute('aria-pressed', String(priorityEnabled));
-                priorityToggleBtn.style.background = priorityEnabled ? '#92400e' : '#374151';
-                priorityToggleBtn.style.borderColor = priorityEnabled ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+                priorityToggleBtn.setAttribute('aria-checked', String(priorityEnabled));
             }
             if (priorityBtn) {
-                priorityBtn.textContent = priorityModels.length > 0 ? `Priority (${priorityModels.length})` : 'Priority';
-                priorityBtn.style.background = activePanel === 'priority' ? '#2563eb' : priorityEnabled && priorityModels.length > 0 ? '#78350f' : '#1f2937';
-                priorityBtn.style.borderColor = priorityEnabled && priorityModels.length > 0 ? '#f59e0b' : 'rgba(255,255,255,0.18)';
+                setBtnWithBadge(priorityBtn, 'Priority', priorityModels.length > 0 ? priorityModels.length : null);
+                priorityBtn.classList.toggle('is-active', activePanel === 'priority');
             }
 
             exportBtn.disabled = state.total === 0 && !table;
-            exportBtn.textContent = 'Export All .xlsx';
             if (exportViewBtn) exportViewBtn.disabled = !table;
-            if (exportWebBtn) {
-                exportWebBtn.disabled = state.total === 0 && !table;
-                exportWebBtn.textContent = 'Export Web (.html)';
+            if (exportWebBtn) exportWebBtn.disabled = state.total === 0 && !table;
+            if (exportMenuBtn) {
+                exportMenuBtn.classList.toggle('is-active', exportMenuOpen || activePanel === 'snapshot-export' || activePanel === 'config');
             }
-            if (analysisBtn) analysisBtn.style.background = activePanel === 'analysis' ? '#2563eb' : '#1f2937';
-            if (configBtn) {
-                configBtn.textContent = 'Config';
-                configBtn.style.background = activePanel === 'config' ? '#2563eb' : '#1f2937';
-                configBtn.style.borderColor = activePanel === 'config' ? '#60a5fa' : 'rgba(255,255,255,0.18)';
-            }
+            if (analysisBtn) analysisBtn.classList.toggle('is-active', activePanel === 'analysis');
         }
 
         // ---------------------------------------------------------------------
@@ -7595,14 +9032,17 @@ ${'<'}/script>
                     if (['a','f','e'].includes(key)) {
                         e.preventDefault();
                         if (key === 'e') toggleExpandAll();
-                        else { activePanel = activePanel === (key === 'a' ? 'analysis' : 'filters') ? null : (key === 'a' ? 'analysis' : 'filters'); if (activePanel === 'analysis') { requestCodingAgentsData(); if (parameterDataNeeded()) requestParameterData(); } else if (activePanel === 'filters') { requestParameterData(!parameterDataNeeded()); } renderActivePanel(); updateFloatingUI(); }
+                        else openPanel(key === 'a' ? 'analysis' : 'filters');
                     }
                 }
-                if (e.key === 'Escape' && activePanel && !isBusy) {
-                    configPanelStatus = null;
-                    activePanel = null;
-                    renderActivePanel();
-                    updateFloatingUI();
+                if (e.key === 'Escape' && !isBusy) {
+                    if (exportMenuOpen) {
+                        closeExportMenu({ restoreFocus: true });
+                        return;
+                    }
+                    if (activePanel) {
+                        closePanel();
+                    }
                 }
             });
 
@@ -7640,7 +9080,9 @@ ${'<'}/script>
                     const panel = document.getElementById('aa-helper-panel');
                     if (!table) {
                         if (bar) bar.style.display = 'none';
-                        if (panel) panel.style.display = 'none';
+                        if (panel) panel.classList.remove('is-open');
+                        if (document.body) document.body.classList.remove('aa-helper-drawer-open');
+                        closeExportMenu();
                         activePanel = null;
                         return;
                     }

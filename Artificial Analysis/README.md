@@ -1,6 +1,23 @@
-# Artificial Analysis Leaderboard Helper — 2.3.1
+# Artificial Analysis Leaderboard Helper — 2.4.0
 
-This branch is a stability and analytics update of 2.2.5. The installable artifact remains `aa-leaderboard-helper.user.js`; no additional runtime framework is required.
+This branch is a UI/UX and stability update of 2.3.5. The installable artifact remains `aa-leaderboard-helper.user.js`; no additional runtime framework is required.
+
+## 2.4.0 — UI/UX redesign (Light-only)
+
+- **Light-only design system:** Scoped `--zk-*` design tokens with high-contrast white/slate surfaces and indigo accents (`#4f46e5`). Removed dark-mode helper overrides so the helper UI stays light and comfortable for the eyes even if the host site is in dark mode. Exported HTML snapshots strip `dark` classes and use a light banner.
+- **Compact dock & Export menu:** Bottom-right dock with switch toggles (`Filter`, `Priority`, `Zakki columns`, `Hide native`), live row count badge, persistent collapse state, dedicated busy status pill (`#aa-helper-status`), and an `Export ▾` popover menu (`Excel — current view`, `Excel — all matching variants`, `Interactive HTML…`, `Config backup / restore…`).
+- **Tabbed side drawer:** Single slide-over drawer (`Filters`, `Fields`, `Priority`, `Analysis`, `HTML export`, `Config`) with `ArrowLeft`/`ArrowRight`/`Home`/`End` tab navigation, `Escape` hierarchy (closes export menu first, then drawer), focus restoration on close, and `withPreservedFocus` across re-renders.
+- **Redesigned panels:** Collapsible `<details>` filter sections with segmented `AND`/`OR` and `Include`/`Exclude` controls; searchable 8-max checkbox picker replacing the Ctrl-click `<select multiple>` in Analysis; light-mode Pareto SVG chart with gridlines, frontier polyline, and axis titles; and live `Unsaved changes` indicator.
+- **Undo toasts:** Destructive actions (Reset all filters, chip clears, manual/special/numeric clears, delete preset, reset Zakki fields, clear priority, clear baseline) show an Undo toast to restore the previous state.
+- **Bug fixes (B1–B8):**
+  - **B1:** `Reset filters` button on the chips bar now appears whenever at least 1 filter chip is active (previously required `> 1`).
+  - **B2:** Busy progress text renders in `#aa-helper-status` instead of overwriting the `Expand all` button label.
+  - **B3:** Clearing the License chip now resets `filterState.license.combinator` instead of an unused `link` property.
+  - **B4:** Input focus and caret position are preserved across panel re-renders (`withPreservedFocus`), and `#aa-an-compare-search` filters in-place without detaching.
+  - **B5:** `Specific agent` dropdown in Analysis is disabled unless `Agent aggregation` is `specific` and updates immediately on change.
+  - **B6:** Standardized all UI copy, tooltips, and toast/error messages to English.
+  - **B7:** Removed legacy bottom-offset panel positioning in favor of the full-height drawer, and added scoped `[hidden]` CSS rules so hidden badges/status pills never render.
+  - **B8:** Initialized inactive-by-default filter section open states to `null` so active sections auto-open on initial render while respecting user toggles, and removed stale `#aa-panel-close` handlers.
 
 ## 2.3.1 — License and manual selection
 
@@ -41,7 +58,7 @@ The test harness loads the actual userscript source and instruments its private 
 - [ ] Export View and Export All XLSX, inspect raw numeric values and URLs in Excel, and compare row counts against the intended mode.
 - [ ] Export HTML in full, filtered, privacy and offline modes. Open offline HTML with network disabled; verify XLSX export and interactive sorting/filtering/expand/collapse.
 - [ ] Collapse native columns, change model expansion, then reopen columns in HTML snapshots. Verify detached cells and rowspans remain aligned.
-- [ ] Verify narrow viewport, dark mode, keyboard access, and performance on a large table.
+- [ ] Verify narrow viewport, light theme renders correctly even when the site is in dark mode, keyboard access, and performance on a large table.
 
 ## Remaining architectural work / known limitations
 
