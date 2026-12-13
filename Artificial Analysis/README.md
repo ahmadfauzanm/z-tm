@@ -1,6 +1,25 @@
-# Artificial Analysis Leaderboard Helper — 2.4.0
+# Artificial Analysis Leaderboard Helper — 2.4.1
 
-This branch is a UI/UX and stability update of 2.3.5. The installable artifact remains `aa-leaderboard-helper.user.js`; no additional runtime framework is required.
+This branch is a UI/UX, analysis, and accessibility update of 2.4.0. The installable artifact remains `aa-leaderboard-helper.user.js`; no additional runtime framework is required.
+
+## 2.4.1 — Analysis, Filter Chips, Keyboard & Toast Polish
+
+- **Analysis panel state & comparison upgrades:**
+  - Unsaved Analysis preference edits (`analysisDraft`) are now preserved across panel re-renders (e.g. toggling Compare checkboxes, saving a baseline, or background table syncs) instead of being silently reset while the `Unsaved changes` badge remains visible.
+  - Column width field selection persists across re-renders.
+  - Filtered-out models in `comparisonKeys` no longer lock out the 8-variant comparison cap; the badge displays visible selections (`X / 8 selected`) and notes any hidden selections.
+  - Pareto scatterplot draws frontier points above non-frontier points, adds a one-click **Compare Pareto** button (selects up to 8 nondominated variants), and the side-by-side comparison table highlights the best value per metric row (highest for scores/speed, lowest for cost/time).
+- **Enhanced Filter Chips bar:**
+  - Splits Parameter filters (`Params (Total): 7–70B` / `Params: N rules`) and Numeric filters (`Numeric: N`) into separate chips with independent clear + Undo actions.
+  - Displays an active **Preset** badge and an active **Custom Sort** chip (including multi-key count) with a one-click `×` reset back to native order.
+  - Clicking a filter chip label opens the Filters drawer directly to that section and expands it; focus inside the chips bar is preserved across re-renders.
+- **Keyboard, Accessibility & Safety:**
+  - WAI-ARIA keyboard navigation in the Export popover menu (`ArrowDown`/`ArrowUp`/`Home`/`End`, `Tab` to close, `ArrowDown`/`ArrowUp` on the Export button to open and focus first item, and reposition on window resize).
+  - Additional shortcuts: `Alt+Shift+P` (Priority) and `Alt+Shift+Z` (Zakki Fields) alongside `Alt+Shift+A`, `Alt+Shift+F`, and `Alt+Shift+E`.
+  - Pressing `Enter` in the preset name input saves the preset immediately.
+  - Toast auto-dismiss timers pause on hover/focus (so Undo actions don't vanish under the cursor) and stack size is capped at 4.
+  - Config import now shows a 10-second **Undo** toast to restore the previous configuration.
+  - Drawer sets `aria-hidden="true"` when auto-hidden on table unmount.
 
 ## 2.4.0 — UI/UX redesign (Light-only)
 

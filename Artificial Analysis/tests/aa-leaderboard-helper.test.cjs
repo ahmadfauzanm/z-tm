@@ -25,6 +25,7 @@ async function runRegressionSuite(source, env = {}) {
         'runWithoutObserving','computeParetoFrontier','ensureCodingAgentsData','codingAgentIndexStore','sweAtlasScoreStore',
         'extractNextRscText','extractJsonArraysByKey','fullSync','drainSyncQueue','absolutizeUrl','loadPresets','importUserConfigObject',
         'rememberReactParameters','getParameterSlug','parameterStore','parseParameterDetails','ensureOpenSourceParameterData','ensureParameterData','resolveSameOriginPath','resolveFieldCell','getFieldMeta',
+        'isLowerBetterField','findBestCompareIndices','formatParameterChipSummary',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
         'setBusy: (v) => { isBusy = v; }','overrideSync: (fn) => { syncOnce = fn; }',
@@ -282,6 +283,12 @@ async function runRegressionSuite(source, env = {}) {
         check('relative URL resolves',api.absolutizeUrl('/models/test','https://artificialanalysis.ai')==='https://artificialanalysis.ai/models/test');
         check('data HTML URL rejected',api.absolutizeUrl('data:text/html,hi','https://artificialanalysis.ai')==='');
     }else skipped.push('3 WHATWG URL checks (Node/browser URL constructor unavailable in this isolate)');
+    check('isLowerBetterField identifies cost/time fields', api.isLowerBetterField('native:price') && api.isLowerBetterField('native:timePerTask') && api.isLowerBetterField('custom:cost-per-time'));
+    check('isLowerBetterField keeps ratio and score fields higher-is-better', !api.isLowerBetterField('custom:cai-per-cost') && !api.isLowerBetterField('custom:aa-cai') && !api.isLowerBetterField('native:outputSpeed'));
+    check('findBestCompareIndices highlights highest score', [...api.findBestCompareIndices([60, 85, 85, null], false)].join(',') === '1,2');
+    check('findBestCompareIndices highlights lowest cost', [...api.findBestCompareIndices([12.5, 4.2, 8.0], true)].join(',') === '1');
+    check('findBestCompareIndices skips all-equal or single valid value', api.findBestCompareIndices([10, 10], false).size === 0 && api.findBestCompareIndices([10, null], false).size === 0);
+    check('formatParameterChipSummary formats single and multiple parameter rules', api.formatParameterChipSummary([{ fieldId: 'custom:total-params', min: 7, max: 70, enabled: true }]) === 'Params (Total): 7–70B' && api.formatParameterChipSummary([{ fieldId: 'custom:total-params', min: 7, max: null, enabled: true }, { fieldId: 'custom:active-params', min: null, max: 10, enabled: true }]) === 'Params: 2 rules');
     return {passed,skipped};
 }
 

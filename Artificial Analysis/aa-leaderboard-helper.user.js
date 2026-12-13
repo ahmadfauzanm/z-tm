@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.4.0
-// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import, and XLSX/HTML Export. Light, accessible UI: dock + tabbed drawer, undo, export menu.
+// @version      2.4.1
+// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import with Undo, and XLSX/HTML Export. Light, accessible UI: dock + tabbed drawer, undo toasts, export menu.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -784,6 +784,8 @@
         let exportMenuOpen = false;
         let lastPanelOpener = null;
         let analysisDirty = false;
+        let analysisDraft = null;
+        let selectedWidthFieldId = '';
         const filterSectionOpen = {
             creators: true,
             variants: true,
@@ -828,6 +830,10 @@
                 msgSpan.textContent = String(message || '');
                 toast.appendChild(msgSpan);
                 const dismiss = () => {
+                    if (dismissTimer) {
+                        clearTimeout(dismissTimer);
+                        dismissTimer = null;
+                    }
                     if (toast.parentNode) toast.remove();
                 };
                 if (action && action.label && typeof action.onClick === 'function') {
@@ -851,8 +857,31 @@
                 closeBtn.textContent = '×';
                 closeBtn.addEventListener('click', dismiss);
                 toast.appendChild(closeBtn);
+                while (container.children.length >= 4 && container.firstElementChild) {
+                    container.firstElementChild.remove();
+                }
                 container.appendChild(toast);
-                if (durationMs > 0) setTimeout(dismiss, durationMs);
+                let dismissTimer = null;
+                let remainingMs = durationMs > 0 ? durationMs : 0;
+                let timerStartedAt = 0;
+                const startTimer = () => {
+                    if (remainingMs <= 0) return;
+                    timerStartedAt = Date.now();
+                    dismissTimer = setTimeout(dismiss, remainingMs);
+                };
+                const pauseTimer = () => {
+                    if (!dismissTimer) return;
+                    clearTimeout(dismissTimer);
+                    dismissTimer = null;
+                    remainingMs = Math.max(800, remainingMs - (Date.now() - timerStartedAt));
+                };
+                if (remainingMs > 0) {
+                    toast.addEventListener('mouseenter', pauseTimer);
+                    toast.addEventListener('mouseleave', startTimer);
+                    toast.addEventListener('focusin', pauseTimer);
+                    toast.addEventListener('focusout', startTimer);
+                    startTimer();
+                }
             } catch {
                 // ignore in headless/minimal mock environments
             }
@@ -1823,7 +1852,32 @@
                     color: var(--zk-warning);
                     font-weight: 600;
                 }
-                .aa-filter-chip button {
+                .aa-filter-chip--sort {
+                    background: var(--zk-accent-soft);
+                    border-color: #c7d2fe;
+                    color: var(--zk-accent-text);
+                    font-weight: 600;
+                }
+                .aa-filter-chip--preset {
+                    background: #ecfdf5;
+                    border-color: #a7f3d0;
+                    color: #047857;
+                    font-weight: 600;
+                }
+                .aa-filter-chip__label {
+                    background: none;
+                    border: none;
+                    color: inherit;
+                    font: inherit;
+                    padding: 0;
+                    cursor: pointer;
+                    text-align: left;
+                }
+                .aa-filter-chip__label:hover {
+                    text-decoration: underline;
+                }
+                .aa-filter-chip [data-aa-chip-clear],
+                .aa-filter-chip [data-aa-sort-clear] {
                     background: none;
                     border: none;
                     color: var(--zk-muted);
@@ -1834,8 +1888,14 @@
                     line-height: 1;
                     border-radius: 999px;
                 }
-                .aa-filter-chip button:hover {
+                .aa-filter-chip [data-aa-chip-clear]:hover,
+                .aa-filter-chip [data-aa-sort-clear]:hover {
                     color: var(--zk-danger);
+                }
+                .zk-compare-best {
+                    background: #ecfdf5;
+                    color: #047857;
+                    font-weight: 700;
                 }
 
                 /* Toasts */
@@ -7156,7 +7216,7 @@ ${'<'}/script>
                 }
             });
 
-            panel.querySelector('#aa-fp-preset-save').addEventListener('click', () => {
+            const savePreset = () => {
                 const name = cleanText(panel.querySelector('#aa-fp-preset-name').value);
                 if (!name) {
                     showToast('Enter a preset name first.', 'warning');
@@ -7168,6 +7228,13 @@ ${'<'}/script>
                 saveActivePresetName(name);
                 withPreservedFocus(panel, () => renderFilterPanel(panel));
                 showToast(`Preset "${name}" saved.`, 'success');
+            };
+            panel.querySelector('#aa-fp-preset-save').addEventListener('click', savePreset);
+            panel.querySelector('#aa-fp-preset-name').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    savePreset();
+                }
             });
 
             panel.querySelector('#aa-fp-preset-delete').addEventListener('click', () => {
@@ -7576,9 +7643,22 @@ ${'<'}/script>
             const applyJsonText = async (rawText) => {
                 try {
                     const parsed = JSON.parse(String(rawText || '').trim());
+                    const prevSnapshot = JSON.stringify(exportUserConfigObject());
                     importUserConfigObject(parsed);
                     configPanelStatus = { ok: true, text: 'Config imported and applied.' };
                     await fullSync();
+                    showToast('Configuration imported.', 'success', 10000, {
+                        label: 'Undo',
+                        onClick: async () => {
+                            try {
+                                importUserConfigObject(JSON.parse(prevSnapshot));
+                                configPanelStatus = { ok: true, text: 'Previous configuration restored.' };
+                                await fullSync();
+                            } catch {
+                                // ignore
+                            }
+                        },
+                    });
                 } catch (err) {
                     configPanelStatus = { ok: false, text: `Failed to import config: ${err && err.message ? err.message : err}` };
                     renderActivePanel();
@@ -7983,6 +8063,37 @@ ${'<'}/script>
             } catch { return null; }
         }
 
+        function isLowerBetterField(fieldId) {
+            const id = String(fieldId || '').toLowerCase();
+            if (!id) return false;
+            if (id.includes('per-cost') || id.includes('percost')) return false;
+            return (
+                id.includes('cost') ||
+                id.includes('price') ||
+                id.includes('latency') ||
+                id.includes('time') ||
+                id.includes('ttft') ||
+                id.includes('duration')
+            );
+        }
+
+        function findBestCompareIndices(nums, lowerIsBetter = false) {
+            const best = new Set();
+            let target = lowerIsBetter ? Infinity : -Infinity;
+            let validCount = 0;
+            for (const v of nums) {
+                if (!Number.isFinite(v)) continue;
+                validCount += 1;
+                if (lowerIsBetter ? v < target : v > target) target = v;
+            }
+            if (validCount < 2 || !Number.isFinite(target)) return best;
+            nums.forEach((v, idx) => {
+                if (Number.isFinite(v) && Math.abs(v - target) < 1e-12) best.add(idx);
+            });
+            if (best.size === validCount) best.clear();
+            return best;
+        }
+
         function renderAnalysisPanel(panel) {
             const previousScroll = panel.querySelector('.aa-panel-scroll')?.scrollTop || 0;
             const previousCompareScroll = panel.querySelector('.aa-an-compare-list')?.scrollTop || 0;
@@ -7990,13 +8101,16 @@ ${'<'}/script>
             const frontier = computeParetoFrontier(rows);
             const valid = rows.filter((row) => Number.isFinite(row.quality) && Number.isFinite(row.cost));
             const fields = getNumericFieldOptions();
+            const activeDraft = analysisDirty && analysisDraft ? analysisDraft : analysisPrefs;
+            const draftFormula = activeDraft.formula || analysisPrefs.formula;
+            const draftWeight = Number.isFinite(activeDraft.frontierWeight) ? activeDraft.frontierWeight : analysisPrefs.frontierWeight;
             const fieldOptions = (selected, omitFormula = false) => fields.filter((f) => !omitFormula || f.id !== 'custom:formula').map((f) => '<option value="' + escapeHtml(f.id) + '"' + (f.id === selected ? ' selected' : '') + '>' + escapeHtml(f.label) + '</option>').join('');
             const agents = new Set();
             for (const store of [codingAgentIndexStore, sweAtlasScoreStore]) for (const entry of store.exact.values()) for (const item of entry.entries || []) if (item.agent) agents.add(item.agent);
-            if (analysisPrefs.agentName) agents.add(analysisPrefs.agentName);
-            const agentOptions = '<option value="">Select agent</option>' + Array.from(agents).sort((a,b) => a.localeCompare(b)).map((name) => '<option value="' + escapeHtml(name) + '"' + (name === analysisPrefs.agentName ? ' selected' : '') + '>' + escapeHtml(name) + '</option>').join('');
-            const modeOptions = [['best','Best agent'],['mean','Mean of per-agent best'],['median','Median of per-agent best'],['specific','Specific agent']].map(([id,label]) => '<option value="' + id + '"' + (analysisPrefs.agentMode === id ? ' selected' : '') + '>' + label + '</option>').join('');
-            const opOptions = ['+', '-', '*', '/'].map((op) => '<option value="' + op + '"' + (analysisPrefs.formula.op === op ? ' selected' : '') + '>' + op + '</option>').join('');
+            if (activeDraft.agentName) agents.add(activeDraft.agentName);
+            const agentOptions = '<option value="">Select agent</option>' + Array.from(agents).sort((a,b) => a.localeCompare(b)).map((name) => '<option value="' + escapeHtml(name) + '"' + (name === activeDraft.agentName ? ' selected' : '') + '>' + escapeHtml(name) + '</option>').join('');
+            const modeOptions = [['best','Best agent'],['mean','Mean of per-agent best'],['median','Median of per-agent best'],['specific','Specific agent']].map(([id,label]) => '<option value="' + id + '"' + (activeDraft.agentMode === id ? ' selected' : '') + '>' + label + '</option>').join('');
+            const opOptions = ['+', '-', '*', '/'].map((op) => '<option value="' + op + '"' + (draftFormula.op === op ? ' selected' : '') + '>' + op + '</option>').join('');
             const format = (v) => Number.isFinite(v) ? v.toLocaleString('en-US', { maximumFractionDigits: 5 }) : 'N/A';
             const qualityLabel = getFieldMeta(analysisPrefs.qualityField)?.label || 'Quality';
             const costLabel = getFieldMeta(analysisPrefs.costField)?.label || 'Cost';
@@ -8022,7 +8136,11 @@ ${'<'}/script>
                 const frontierPolyline = frontier.length >= 2
                     ? `<polyline points="${frontierLinePoints}" fill="none" stroke="#4f46e5" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>`
                     : '';
-                const points = valid.map((row) => {
+                const orderedPoints = [
+                    ...valid.filter((row) => !frontKeys.has(row.key)),
+                    ...valid.filter((row) => frontKeys.has(row.key)),
+                ];
+                const points = orderedPoints.map((row) => {
                     const isFront = frontKeys.has(row.key);
                     return `<circle cx="${x(row.cost).toFixed(2)}" cy="${y(row.quality).toFixed(2)}" r="${isFront ? 4.5 : 2.8}" fill="${isFront ? '#4f46e5' : '#94a3b8'}"${isFront ? ' stroke="#ffffff" stroke-width="1"' : ''}><title>${escapeHtml(row.label + ' | ' + format(row.quality) + ' / ' + format(row.cost))}</title></circle>`;
                 }).join('');
@@ -8039,11 +8157,14 @@ ${'<'}/script>
                     <text x="14" y="110" text-anchor="middle" font-size="10" font-weight="600" fill="#334155" transform="rotate(-90 14 110)">${escapeHtml(qualityLabel)} (higher is better)</text>
                 </svg>`;
             }
+            const visibleRowKeySet = new Set(rows.map((r) => r.key));
+            const visibleSelectedCount = Array.from(comparisonKeys).filter((k) => visibleRowKeySet.has(k)).length;
+            const hiddenSelectedCount = Math.max(0, comparisonKeys.size - visibleSelectedCount);
             const compareQuery = compareSearchTerm.trim().toLowerCase();
             const compareChoices = compareQuery
                 ? rows.filter((row) => row.label.toLowerCase().includes(compareQuery))
                 : rows;
-            const atCompareLimit = comparisonKeys.size >= 8;
+            const atCompareLimit = visibleSelectedCount >= 8;
             const compareListHtml = compareChoices.length === 0
                 ? '<div class="zk-empty" style="grid-column:1 / -1;">No matching visible variants.</div>'
                 : compareChoices.map((row) => {
@@ -8055,7 +8176,10 @@ ${'<'}/script>
             const compareFields = Array.from(new Set([analysisPrefs.qualityField, analysisPrefs.costField, 'native:intelligenceIndex', 'native:timePerTask', 'native:outputSpeed', ...getActiveZakkiFields().map((f) => f.id)])).filter((id) => id !== 'native:actions').slice(0,12);
             const comparisonHtml = comparison.length ? '<div class="zk-table-wrap"><table class="zk-table zk-table--sticky-first"><thead><tr><th>Field</th>' + comparison.map((row) => '<th class="zk-num">' + escapeHtml(row.label) + '</th>').join('') + '</tr></thead><tbody>' + compareFields.map((id) => {
                 const field = getFieldMeta(id);
-                return field ? '<tr><td>' + escapeHtml(field.label) + '</td>' + comparison.map((row) => '<td class="zk-num">' + escapeHtml(resolveFieldCell(field,row.modelName,row.variantName).text) + '</td>').join('') + '</tr>' : '';
+                if (!field) return '';
+                const resolved = comparison.map((row) => resolveFieldCell(field, row.modelName, row.variantName));
+                const bestIndices = findBestCompareIndices(resolved.map((c) => c.num), isLowerBetterField(id));
+                return '<tr><td>' + escapeHtml(field.label) + '</td>' + resolved.map((cell, idx) => '<td class="zk-num' + (bestIndices.has(idx) ? ' zk-compare-best' : '') + '">' + escapeHtml(cell.text) + '</td>').join('') + '</tr>';
             }).join('') + '</tbody></table></div>' : '<div class="zk-empty">Select up to 8 visible variants above to compare side by side.</div>';
             const baseline = readAnalysisBaseline();
             let baselineHtml = '<div class="zk-empty">No baseline saved.</div>';
@@ -8071,6 +8195,7 @@ ${'<'}/script>
                     }).join('') + '</tbody></table></div>';
                 }
             }
+            const widthFieldSelected = fields.some((f) => f.id === selectedWidthFieldId) ? selectedWidthFieldId : fields[0]?.id;
             panel.innerHTML = `
                 <div class="zk-panel-head">
                     <div class="zk-panel-head__meta">
@@ -8082,21 +8207,21 @@ ${'<'}/script>
                     <section id="aa-an-prefs-card" class="zk-card">
                         <span class="zk-card__title">Analysis preferences</span>
                         <div class="zk-grid-2">
-                            <label class="zk-field"><span class="zk-field__label">Quality (higher is better)</span><select id="aa-an-quality" class="zk-select">${fieldOptions(analysisPrefs.qualityField)}</select></label>
-                            <label class="zk-field"><span class="zk-field__label">Cost (lower is better)</span><select id="aa-an-cost" class="zk-select">${fieldOptions(analysisPrefs.costField)}</select></label>
+                            <label class="zk-field"><span class="zk-field__label">Quality (higher is better)</span><select id="aa-an-quality" class="zk-select">${fieldOptions(activeDraft.qualityField)}</select></label>
+                            <label class="zk-field"><span class="zk-field__label">Cost (lower is better)</span><select id="aa-an-cost" class="zk-select">${fieldOptions(activeDraft.costField)}</select></label>
                             <label class="zk-field"><span class="zk-field__label">Agent aggregation</span><select id="aa-an-mode" class="zk-select">${modeOptions}</select></label>
-                            <label class="zk-field"><span class="zk-field__label">Specific agent</span><select id="aa-an-agent" class="zk-select" ${analysisPrefs.agentMode === 'specific' ? '' : 'disabled'}>${agentOptions}</select></label>
+                            <label class="zk-field"><span class="zk-field__label">Specific agent</span><select id="aa-an-agent" class="zk-select" ${activeDraft.agentMode === 'specific' ? '' : 'disabled'}>${agentOptions}</select></label>
                         </div>
                         <div class="zk-row" style="justify-content:space-between;">
-                            <label class="zk-row" style="gap:6px;"><span class="zk-field__label">FrontierCode weight (%)</span><input type="number" min="0" max="100" step="1" id="aa-an-weight" class="zk-input" style="width:74px;" value="${analysisPrefs.frontierWeight}"></label>
-                            <span id="aa-an-weight-hint" class="zk-hint">Terminal-Bench: ${100 - analysisPrefs.frontierWeight}%</span>
+                            <label class="zk-row" style="gap:6px;"><span class="zk-field__label">FrontierCode weight (%)</span><input type="number" min="0" max="100" step="1" id="aa-an-weight" class="zk-input" style="width:74px;" value="${draftWeight}"></label>
+                            <span id="aa-an-weight-hint" class="zk-hint">Terminal-Bench: ${100 - draftWeight}%</span>
                         </div>
-                        <label class="zk-check"><input id="aa-an-heat" type="checkbox" ${analysisPrefs.heatmap?'checked':''}><span class="zk-check__text">Relative-value heatmap (higher values darker)</span></label>
+                        <label class="zk-check"><input id="aa-an-heat" type="checkbox" ${activeDraft.heatmap?'checked':''}><span class="zk-check__text">Relative-value heatmap (higher values darker)</span></label>
                         <span class="zk-field__label">Custom formula (canonical units; no JavaScript execution)</span>
                         <div class="zk-row">
-                            <select id="aa-an-left" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(analysisPrefs.formula.left,true)}</select>
+                            <select id="aa-an-left" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(draftFormula.left,true)}</select>
                             <select id="aa-an-op" class="zk-select" style="width:58px;">${opOptions}</select>
-                            <select id="aa-an-right" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(analysisPrefs.formula.right,true)}</select>
+                            <select id="aa-an-right" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(draftFormula.right,true)}</select>
                         </div>
                         <div class="zk-hint">Enable Custom Formula or Coding Agent Count in Fields to show columns.</div>
                         <div class="zk-row" style="justify-content:space-between;">
@@ -8108,7 +8233,7 @@ ${'<'}/script>
                     <section class="zk-card">
                         <span class="zk-card__title">Column width</span>
                         <div class="zk-row">
-                            <select id="aa-an-width-field" class="zk-select" style="flex:1;min-width:140px;">${fieldOptions(fields[0]?.id)}</select>
+                            <select id="aa-an-width-field" class="zk-select" style="flex:1;min-width:140px;">${fieldOptions(widthFieldSelected)}</select>
                             <input type="number" min="70" max="500" step="1" id="aa-an-width" class="zk-input" style="width:80px;" placeholder="px">
                             <button type="button" id="aa-an-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
                             <button type="button" id="aa-an-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
@@ -8118,7 +8243,10 @@ ${'<'}/script>
                     <section class="zk-card">
                         <div class="zk-card__head">
                             <span class="zk-card__title">Pareto frontier</span>
-                            <span class="zk-badge zk-badge--accent">${frontier.length} nondominated</span>
+                            <div class="zk-card__actions">
+                                <span class="zk-badge zk-badge--accent">${frontier.length} nondominated</span>
+                                <button type="button" id="aa-an-compare-pareto" class="zk-btn zk-btn--sm" ${frontier.length === 0 ? 'disabled' : ''} title="Select up to 8 Pareto-optimal variants for side-by-side comparison">Compare Pareto</button>
+                            </div>
                         </div>
                         <div class="zk-hint">${valid.length} / ${rows.length} visible variants with both values. Indigo = Pareto frontier.</div>
                         ${chart}
@@ -8129,7 +8257,7 @@ ${'<'}/script>
                         <div class="zk-card__head">
                             <span class="zk-card__title">Compare models</span>
                             <div class="zk-card__actions">
-                                <span class="zk-badge zk-badge--accent">${comparisonKeys.size} / 8 selected</span>
+                                <span class="zk-badge zk-badge--accent">${visibleSelectedCount} / 8 selected${hiddenSelectedCount > 0 ? ` (+${hiddenSelectedCount} hidden)` : ''}</span>
                                 <button type="button" id="aa-an-compare-clear" class="zk-btn zk-btn--sm zk-btn--ghost" ${comparisonKeys.size === 0 ? 'disabled' : ''}>Clear</button>
                             </div>
                         </div>
@@ -8155,8 +8283,25 @@ ${'<'}/script>
             if (compareListEl && previousCompareScroll > 0) compareListEl.scrollTop = previousCompareScroll;
 
             const prefsCard = panel.querySelector('#aa-an-prefs-card');
+            const captureDraft = () => {
+                const wVal = panel.querySelector('#aa-an-weight')?.valueAsNumber;
+                analysisDraft = {
+                    qualityField: panel.querySelector('#aa-an-quality')?.value || analysisPrefs.qualityField,
+                    costField: panel.querySelector('#aa-an-cost')?.value || analysisPrefs.costField,
+                    agentMode: panel.querySelector('#aa-an-mode')?.value || analysisPrefs.agentMode,
+                    agentName: panel.querySelector('#aa-an-agent')?.value || '',
+                    frontierWeight: Number.isFinite(wVal) ? wVal : analysisPrefs.frontierWeight,
+                    heatmap: Boolean(panel.querySelector('#aa-an-heat')?.checked),
+                    formula: {
+                        left: panel.querySelector('#aa-an-left')?.value || analysisPrefs.formula.left,
+                        op: panel.querySelector('#aa-an-op')?.value || analysisPrefs.formula.op,
+                        right: panel.querySelector('#aa-an-right')?.value || analysisPrefs.formula.right,
+                    },
+                };
+            };
             const markDirty = () => {
                 analysisDirty = true;
+                captureDraft();
                 const badge = panel.querySelector('#aa-an-dirty-badge');
                 if (badge) badge.hidden = false;
             };
@@ -8185,27 +8330,40 @@ ${'<'}/script>
                 const mode = panel.querySelector('#aa-an-mode').value, agent = panel.querySelector('#aa-an-agent').value;
                 if (mode === 'specific' && !agent) { showToast('Select a specific agent first.', 'warning'); return; }
                 analysisDirty = false;
+                analysisDraft = null;
                 analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, qualityField:panel.querySelector('#aa-an-quality').value, costField:panel.querySelector('#aa-an-cost').value, agentMode:mode, agentName:agent, frontierWeight:weightInput.valueAsNumber, heatmap:panel.querySelector('#aa-an-heat').checked, formula:{left:panel.querySelector('#aa-an-left').value, right:panel.querySelector('#aa-an-right').value, op:panel.querySelector('#aa-an-op').value} });
                 saveAnalysisPrefs();
                 fullSync();
                 showToast('Analysis preferences applied.', 'success');
             });
             const widthField = panel.querySelector('#aa-an-width-field'), widthInput = panel.querySelector('#aa-an-width');
-            const syncWidth = () => { widthInput.value = analysisPrefs.widths[widthField.value] || ''; };
-            widthField.addEventListener('change',syncWidth); syncWidth();
+            const syncWidth = () => {
+                selectedWidthFieldId = widthField.value;
+                widthInput.value = analysisPrefs.widths[widthField.value] || '';
+            };
+            widthField.addEventListener('change', syncWidth);
+            syncWidth();
             panel.querySelector('#aa-an-width-apply').addEventListener('click', () => {
                 if (!widthInput.value || !widthInput.validity.valid) { showToast('Enter a width from 70 to 500 px.', 'warning'); return; }
                 analysisPrefs.widths[widthField.value] = widthInput.valueAsNumber; saveAnalysisPrefs(); fullSync();
             });
             panel.querySelector('#aa-an-width-reset').addEventListener('click', () => { delete analysisPrefs.widths[widthField.value]; saveAnalysisPrefs(); fullSync(); });
 
+            panel.querySelector('#aa-an-compare-pareto')?.addEventListener('click', () => {
+                comparisonKeys.clear();
+                frontier.slice(0, 8).forEach((row) => comparisonKeys.add(row.key));
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+                showToast(`Selected ${Math.min(frontier.length, 8)} Pareto-optimal variant(s) to compare.`, 'info');
+            });
+
             const bindCompareCheckboxes = () => {
                 panel.querySelectorAll('.aa-an-compare-cb').forEach((cb) => {
                     cb.addEventListener('change', () => {
                         if (cb.checked) {
-                            if (comparisonKeys.size >= 8) {
+                            const currentVisibleSelected = Array.from(comparisonKeys).filter((k) => visibleRowKeySet.has(k)).length;
+                            if (currentVisibleSelected >= 8) {
                                 cb.checked = false;
-                                showToast('You can compare up to 8 variants at once.', 'warning');
+                                showToast('You can compare up to 8 visible variants at once.', 'warning');
                                 return;
                             }
                             comparisonKeys.add(cb.value);
@@ -8224,7 +8382,7 @@ ${'<'}/script>
                 if (!listEl) return;
                 const q = compareSearchTerm.trim().toLowerCase();
                 const filtered = q ? rows.filter((row) => row.label.toLowerCase().includes(q)) : rows;
-                const atLimit = comparisonKeys.size >= 8;
+                const atLimit = Array.from(comparisonKeys).filter((k) => visibleRowKeySet.has(k)).length >= 8;
                 listEl.innerHTML = filtered.length === 0
                     ? '<div class="zk-empty" style="grid-column:1 / -1;">No matching visible variants.</div>'
                     : filtered.map((row) => {
@@ -8360,6 +8518,36 @@ ${'<'}/script>
             }
         }
 
+        function formatParameterChipSummary(paramRules) {
+            const active = (paramRules || []).filter((r) => r && r.enabled);
+            if (active.length === 0) return '';
+            if (active.length === 1) {
+                const r = active[0];
+                const shortName = r.fieldId === 'custom:active-params' ? 'Active' : 'Total';
+                const minStr = Number.isFinite(r.min) ? `${r.min}` : '0';
+                const maxStr = Number.isFinite(r.max) ? `${r.max}` : '∞';
+                return `Params (${shortName}): ${minStr}–${maxStr}B`;
+            }
+            return `Params: ${active.length} rules`;
+        }
+
+        function openFilterSection(sectionName, opener = null) {
+            if (sectionName && Object.prototype.hasOwnProperty.call(filterSectionOpen, sectionName)) {
+                filterSectionOpen[sectionName] = true;
+            }
+            openPanel('filters', opener, { toggle: false, focusTab: false });
+            const panel = document.getElementById('aa-helper-panel');
+            const target = sectionName ? panel?.querySelector(`details[data-aa-section="${sectionName}"]`) : null;
+            if (target) {
+                target.open = true;
+                if (typeof target.scrollIntoView === 'function') {
+                    target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
+                const summary = target.querySelector('summary');
+                if (summary && typeof summary.focus === 'function') summary.focus({ preventScroll: true });
+            }
+        }
+
         function renderFilterChipsBar(table) {
             try {
                 if (!table || !table.parentNode || typeof document.createElement !== 'function') return;
@@ -8371,101 +8559,150 @@ ${'<'}/script>
                 }
 
                 const chips = [];
-                const addChip = (label, key) => {
-                    chips.push(`<span class="aa-filter-chip">${escapeHtml(label)}<button type="button" data-aa-chip-clear="${escapeHtml(key)}" aria-label="Clear ${escapeHtml(label)}">×</button></span>`);
+                let activeFilterChipCount = 0;
+                const addChip = (label, key, section) => {
+                    activeFilterChipCount += 1;
+                    chips.push(
+                        `<span class="aa-filter-chip"><button type="button" class="aa-filter-chip__label" data-aa-chip-section="${escapeHtml(section)}" title="Edit ${escapeHtml(label)}">${escapeHtml(label)}</button><button type="button" data-aa-chip-clear="${escapeHtml(key)}" aria-label="Clear ${escapeHtml(label)}">×</button></span>`
+                    );
                 };
 
                 if (!filterEnabled) {
                     chips.push('<span class="aa-filter-chip aa-filter-chip--off">Filters: OFF</span>');
                     chips.push('<button type="button" id="aa-chip-enable-filter" class="zk-btn zk-btn--sm">Turn ON</button>');
                 } else {
+                    if (activePresetName && loadPresets()[activePresetName]) {
+                        chips.push(`<span class="aa-filter-chip aa-filter-chip--preset" title="Active filter preset">Preset: ${escapeHtml(activePresetName)}</span>`);
+                    }
                     if (filterState.creators.mode === 'custom') {
                         const sel = filterState.creators.selected;
                         const summary = sel.length === 0 ? 'None' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
-                        addChip(`Creator: ${summary}`, 'creators');
+                        addChip(`Creator: ${summary}`, 'creators', 'creators');
                     }
                     if (filterState.variants.mode === 'custom') {
                         const sel = filterState.variants.selected;
                         const summary = sel.length === 0 ? 'None' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
-                        addChip(`Variant: ${summary}`, 'variants');
+                        addChip(`Variant: ${summary}`, 'variants', 'variants');
                     }
                     if (filterState.license && filterState.license.mode !== 'all') {
-                        addChip(`License: ${filterState.license.mode}`, 'license');
+                        addChip(`License: ${filterState.license.mode}`, 'license', 'license');
                     }
                     const enabledManual = filterState.manual.items.filter((it) => it.enabled);
                     if (enabledManual.length > 0) {
                         const prefix = filterState.manual.includeMode === 'exclude' ? 'Exclude' : 'Include';
-                        addChip(`Manual (${prefix}): ${enabledManual.length}`, 'manual');
+                        addChip(`Manual (${prefix}): ${enabledManual.length}`, 'manual', 'manual');
+                    }
+                    const splitRules = getSplitNumericRules();
+                    const activeParamRules = splitRules.paramRules.filter((r) => r.enabled);
+                    if (activeParamRules.length > 0) {
+                        addChip(formatParameterChipSummary(activeParamRules), 'params', 'params');
+                    }
+                    const activeOtherRules = splitRules.otherRules.filter((r) => r.enabled);
+                    if (activeOtherRules.length > 0) {
+                        addChip(`Numeric: ${activeOtherRules.length}`, 'numeric', 'numeric');
                     }
                     const enabledSpecial = filterState.specialCases.filter((it) => it.enabled);
                     if (enabledSpecial.length > 0) {
-                        addChip(`Special: ${enabledSpecial.length}`, 'special');
+                        addChip(`Special: ${enabledSpecial.length}`, 'special', 'special');
                     }
-                    const enabledRules = filterState.numericRules.filter((it) => it.enabled);
-                    if (enabledRules.length > 0) {
-                        addChip(`Numeric Rules: ${enabledRules.length}`, 'rules');
-                    }
+                }
+
+                const activeSorts = showZakki ? getCustomSortFields() : [];
+                let sortChipHtml = '';
+                if (activeSorts.length > 0) {
+                    const primary = activeSorts[0];
+                    const primaryMeta = getFieldMeta(primary.id);
+                    const arrow = primary.dir === 'asc' ? '↑' : '↓';
+                    const extraText = activeSorts.length > 1 ? ` (+${activeSorts.length - 1})` : '';
+                    const sortLabel = `Sort: ${primaryMeta ? primaryMeta.label : primary.id} ${arrow}${extraText}`;
+                    sortChipHtml = `<span class="aa-filter-chip aa-filter-chip--sort" title="Custom Zakki sort active (Shift-click Zakki headers for multi-key sort)">${escapeHtml(sortLabel)}<button type="button" data-aa-sort-clear="true" aria-label="Clear custom sort">×</button></span>`;
                 }
 
                 const prioCount = priorityEnabled ? priorityModels.length : 0;
                 const prioHtml = prioCount > 0 ? `<span class="aa-chip-count aa-chip-count--pinned">★ ${prioCount} pinned</span>` : '';
-                const resetBtnHtml = filterEnabled && chips.length > 0 ? '<button type="button" id="aa-chip-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset filters</button>' : '';
+                const resetBtnHtml = filterEnabled && activeFilterChipCount > 0 ? '<button type="button" id="aa-chip-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset filters</button>' : '';
                 const editBtnHtml = '<button type="button" id="aa-chip-edit-filters" class="zk-btn zk-btn--sm zk-btn--ghost">Edit filters</button>';
 
-                chipsBar.innerHTML = `
+                const nextHtml = `
                     <span class="aa-chip-count">${filterCounts.visible}/${filterCounts.total} rows</span>
                     ${prioHtml}
+                    ${sortChipHtml}
                     ${chips.join('')}
                     ${resetBtnHtml}
                     ${editBtnHtml}
                 `;
 
-                const enableBtn = chipsBar.querySelector('#aa-chip-enable-filter');
-                if (enableBtn) {
-                    enableBtn.addEventListener('click', async () => {
-                        filterEnabled = true;
-                        safeSetStorage(KEYS.filterEnabled, 'true');
-                        await fullSync();
-                    });
-                }
-                const editBtn = chipsBar.querySelector('#aa-chip-edit-filters');
-                if (editBtn) {
-                    editBtn.addEventListener('click', () => {
-                        openPanel('filters', editBtn, { toggle: false });
-                    });
-                }
-                const resetAllBtn = chipsBar.querySelector('#aa-chip-reset-all');
-                if (resetAllBtn) {
-                    resetAllBtn.addEventListener('click', () => {
-                        const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
-                        filterState = createDefaultFilterState();
-                        manualSearchTerm = '';
-                        manualSelectedOnly = false;
-                        saveActivePresetName('');
-                        saveFilterState();
-                        fullSync();
-                        showToast('All filters reset.', 'info', 6500, {
-                            label: 'Undo',
-                            onClick: () => restoreFilterUndoSnapshot(prev),
+                withPreservedFocus(chipsBar, () => {
+                    chipsBar.innerHTML = nextHtml;
+
+                    const enableBtn = chipsBar.querySelector('#aa-chip-enable-filter');
+                    if (enableBtn) {
+                        enableBtn.addEventListener('click', async () => {
+                            filterEnabled = true;
+                            safeSetStorage(KEYS.filterEnabled, 'true');
+                            await fullSync();
+                        });
+                    }
+                    const editBtn = chipsBar.querySelector('#aa-chip-edit-filters');
+                    if (editBtn) {
+                        editBtn.addEventListener('click', () => {
+                            openPanel('filters', editBtn, { toggle: false });
+                        });
+                    }
+                    const clearSortBtn = chipsBar.querySelector('[data-aa-sort-clear]');
+                    if (clearSortBtn) {
+                        clearSortBtn.addEventListener('click', () => {
+                            customSortCol = null;
+                            customSortDir = null;
+                            customSortExtras = [];
+                            const t = getTable();
+                            if (t) {
+                                restoreOriginalDomOrder(t, false);
+                                updateAllZakkiSortButtons(t);
+                            }
+                            fullSync();
+                            showToast('Custom sort cleared.', 'info');
+                        });
+                    }
+                    const resetAllBtn = chipsBar.querySelector('#aa-chip-reset-all');
+                    if (resetAllBtn) {
+                        resetAllBtn.addEventListener('click', () => {
+                            const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
+                            filterState = createDefaultFilterState();
+                            manualSearchTerm = '';
+                            manualSelectedOnly = false;
+                            saveActivePresetName('');
+                            saveFilterState();
+                            fullSync();
+                            showToast('All filters reset.', 'info', 6500, {
+                                label: 'Undo',
+                                onClick: () => restoreFilterUndoSnapshot(prev),
+                            });
+                        });
+                    }
+                    chipsBar.querySelectorAll('[data-aa-chip-section]').forEach((btn) => {
+                        btn.addEventListener('click', () => {
+                            openFilterSection(btn.dataset.aaChipSection, btn);
                         });
                     });
-                }
-                chipsBar.querySelectorAll('[data-aa-chip-clear]').forEach((btn) => {
-                    btn.addEventListener('click', () => {
-                        const k = btn.dataset.aaChipClear;
-                        const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
-                        if (k === 'creators') filterState.creators = { mode: 'all', selected: [] };
-                        else if (k === 'variants') filterState.variants = { mode: 'all', selected: [] };
-                        else if (k === 'license') filterState.license = { mode: 'all', combinator: 'and' };
-                        else if (k === 'manual') filterState.manual.items = [];
-                        else if (k === 'special') filterState.specialCases = [];
-                        else if (k === 'rules') filterState.numericRules = [];
-                        saveActivePresetName('');
-                        saveFilterState();
-                        fullSync();
-                        showToast(`Cleared ${k} filter.`, 'info', 6500, {
-                            label: 'Undo',
-                            onClick: () => restoreFilterUndoSnapshot(prev),
+                    chipsBar.querySelectorAll('[data-aa-chip-clear]').forEach((btn) => {
+                        btn.addEventListener('click', () => {
+                            const k = btn.dataset.aaChipClear;
+                            const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
+                            if (k === 'creators') filterState.creators = { mode: 'all', selected: [] };
+                            else if (k === 'variants') filterState.variants = { mode: 'all', selected: [] };
+                            else if (k === 'license') filterState.license = { mode: 'all', combinator: 'and' };
+                            else if (k === 'manual') filterState.manual.items = [];
+                            else if (k === 'special') filterState.specialCases = [];
+                            else if (k === 'params') filterState.numericRules = filterState.numericRules.filter((r) => !PARAMETER_FIELDS.has(r.fieldId));
+                            else if (k === 'numeric') filterState.numericRules = filterState.numericRules.filter((r) => PARAMETER_FIELDS.has(r.fieldId));
+                            saveActivePresetName('');
+                            saveFilterState();
+                            fullSync();
+                            showToast(`Cleared ${k} filter.`, 'info', 6500, {
+                                label: 'Undo',
+                                onClick: () => restoreFilterUndoSnapshot(prev),
+                            });
                         });
                     });
                 });
@@ -8538,7 +8775,7 @@ ${'<'}/script>
                 await fullSync();
             });
 
-            const priorityBtn = mkBtn('aa-helper-priority-btn', 'Choose and reorder priority pinned models', () => {
+            const priorityBtn = mkBtn('aa-helper-priority-btn', 'Choose and reorder priority pinned models (Alt+Shift+P)', () => {
                 if (!isBusy) openPanel('priority', priorityBtn);
             });
 
@@ -8567,7 +8804,7 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
-            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Configure and reorder columns inside Zakki group', () => {
+            const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Configure and reorder columns inside Zakki group (Alt+Shift+Z)', () => {
                 if (!isBusy) openPanel('fields', fieldsBtn);
             });
 
@@ -8576,24 +8813,39 @@ ${'<'}/script>
             });
             analysisBtn.textContent = 'Analysis';
 
+            const openExportMenu = ({ focusFirst = false } = {}) => {
+                exportMenuOpen = true;
+                const menu = document.getElementById('aa-helper-export-menu');
+                if (menu) {
+                    menu.classList.add('is-open');
+                    positionExportMenu();
+                    if (focusFirst) {
+                        const firstItem = menu.querySelector('.zk-menu__item:not(:disabled)');
+                        if (firstItem && typeof firstItem.focus === 'function') firstItem.focus({ preventScroll: true });
+                    }
+                }
+                exportMenuBtn.setAttribute('aria-expanded', 'true');
+                exportMenuBtn.classList.add('is-active');
+            };
+
             const exportMenuBtn = mkBtn('aa-helper-export-menu-btn', 'Export Excel, Interactive HTML, or Config backup', () => {
                 if (isBusy) return;
                 if (exportMenuOpen) {
                     closeExportMenu();
                 } else {
-                    exportMenuOpen = true;
-                    const menu = document.getElementById('aa-helper-export-menu');
-                    if (menu) {
-                        menu.classList.add('is-open');
-                        positionExportMenu();
-                    }
-                    exportMenuBtn.setAttribute('aria-expanded', 'true');
-                    exportMenuBtn.classList.add('is-active');
+                    openExportMenu({ focusFirst: false });
                 }
             });
             exportMenuBtn.textContent = 'Export ▾';
             exportMenuBtn.setAttribute('aria-haspopup', 'menu');
             exportMenuBtn.setAttribute('aria-expanded', 'false');
+            exportMenuBtn.addEventListener('keydown', (e) => {
+                if (isBusy) return;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    openExportMenu({ focusFirst: true });
+                }
+            });
 
             const agentStatusBtn = mkBtn('aa-helper-agent-status-btn', 'Coding Agent data status; click to refresh', async () => {
                 if (isBusy || IS_EXPORTED_SNAPSHOT || codingAgentsPromise) return;
@@ -8690,6 +8942,31 @@ ${'<'}/script>
                 menu.append(sepCfg, configBtn);
 
                 document.body.appendChild(menu);
+
+                menu.addEventListener('keydown', (e) => {
+                    const items = Array.from(menu.querySelectorAll('.zk-menu__item:not(:disabled)'));
+                    if (items.length === 0) return;
+                    const currentIdx = items.indexOf(document.activeElement);
+                    if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        items[(currentIdx + 1) % items.length].focus({ preventScroll: true });
+                    } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        items[(currentIdx - 1 + items.length) % items.length].focus({ preventScroll: true });
+                    } else if (e.key === 'Home') {
+                        e.preventDefault();
+                        items[0].focus({ preventScroll: true });
+                    } else if (e.key === 'End') {
+                        e.preventDefault();
+                        items[items.length - 1].focus({ preventScroll: true });
+                    } else if (e.key === 'Tab') {
+                        closeExportMenu();
+                    }
+                });
+
+                window.addEventListener('resize', () => {
+                    if (exportMenuOpen) positionExportMenu();
+                });
 
                 document.addEventListener('pointerdown', (e) => {
                     if (!exportMenuOpen) return;
@@ -9029,10 +9306,13 @@ ${'<'}/script>
             document.addEventListener('keydown', (e) => {
                 if (!isBusy && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]') && getTable()) {
                     const key = e.key.toLowerCase();
-                    if (['a','f','e'].includes(key)) {
+                    if (['a','f','e','p','z'].includes(key)) {
                         e.preventDefault();
                         if (key === 'e') toggleExpandAll();
-                        else openPanel(key === 'a' ? 'analysis' : 'filters');
+                        else if (key === 'a') openPanel('analysis');
+                        else if (key === 'f') openPanel('filters');
+                        else if (key === 'p') openPanel('priority');
+                        else if (key === 'z') openPanel('fields');
                     }
                 }
                 if (e.key === 'Escape' && !isBusy) {
@@ -9080,7 +9360,10 @@ ${'<'}/script>
                     const panel = document.getElementById('aa-helper-panel');
                     if (!table) {
                         if (bar) bar.style.display = 'none';
-                        if (panel) panel.classList.remove('is-open');
+                        if (panel) {
+                            panel.classList.remove('is-open');
+                            panel.setAttribute('aria-hidden', 'true');
+                        }
                         if (document.body) document.body.classList.remove('aa-helper-drawer-open');
                         closeExportMenu();
                         activePanel = null;
