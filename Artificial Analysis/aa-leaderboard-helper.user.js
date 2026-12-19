@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.10.2
+// @version      2.10.3
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.10.2';
+        const SCRIPT_VERSION = '2.10.3';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -181,9 +181,9 @@
             {
                 id: 'custom:cai',
                 kind: 'custom',
-                label: 'Frontier+Terminal Index',
+                label: 'Frontier + Terminal Index',
                 subLabel: '',
-                tooltip: 'Frontier+Terminal Index: 50% FrontierCode-AA 2.0 + 50% Terminal-Bench 4.1 (mengikuti Coding Agent Index tanpa SWE-Atlas-QnA-AA)',
+                tooltip: 'Frontier + Terminal Index: 50% FrontierCode-AA 2.0 + 50% Terminal-Bench 4.1 (mengikuti Coding Agent Index tanpa SWE-Atlas-QnA-AA)',
                 minWidth: '155px',
                 bold: true,
             },
@@ -199,9 +199,9 @@
             {
                 id: 'custom:cai-per-cost',
                 kind: 'custom',
-                label: 'Frontier+Terminal Index / Cost per Task',
+                label: 'Frontier + Terminal Index / Cost per Task',
                 subLabel: '',
-                tooltip: 'Cost-efficiency proxy: Frontier+Terminal Index divided by AA Intelligence Index Cost per Task (USD), not agent benchmark execution cost',
+                tooltip: 'Cost-efficiency proxy: Frontier + Terminal Index divided by AA Intelligence Index Cost per Task (USD), not agent benchmark execution cost',
                 minWidth: '175px',
                 bold: false,
             },
@@ -1524,12 +1524,8 @@
                     width: var(--zk-model-width, auto);
                     max-width: var(--zk-model-width, 190px);
                 }
-                body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td:first-child {
-                    font-size: 12px;
-                }
                 body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(1) th[${ATTRS.zakkiSuper}] {
                     padding: 2px 4px !important;
-                    font-size: 11px !important;
                 }
                 table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}].zk-th-one-word {
                     height: auto !important;
@@ -1550,33 +1546,19 @@
                     flex-direction: column;
                     align-items: center;
                     gap: 0;
-                    font-size: 10px;
-                    line-height: 1.12;
-                    font-weight: 600;
+                    font-size: 11px;
+                    line-height: 1.2;
                     text-align: center;
                 }
                 th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-word {
                     display: block;
                     white-space: nowrap;
                 }
-                th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-sub {
-                    display: block;
-                    font-size: 9px;
-                    line-height: 1.05;
-                    font-weight: 400;
-                    color: #64748b;
-                    white-space: nowrap;
-                    margin-top: 1px;
-                }
                 table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-btn svg {
-                    width: 11px !important;
-                    height: 11px !important;
                     flex-shrink: 0;
                 }
                 body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td[${ATTRS.zakkiCol}] {
                     padding: 4px 4px !important;
-                    font-size: 11.5px;
-                    line-height: 1.25;
                     font-variant-numeric: tabular-nums;
                 }
                 .aa-zf-oneword {
