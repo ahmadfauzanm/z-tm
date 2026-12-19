@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.10.1
+// @version      2.10.2
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.10.1';
+        const SCRIPT_VERSION = '2.10.2';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -315,26 +315,27 @@
         }
 
         function renderZakkiHeaderLabelHtml(fieldMeta, isCompact = isFieldOneWordHeader(fieldMeta?.id)) {
+            const rawSub = fieldMeta.subLabel ? cleanText(fieldMeta.subLabel) : '';
+            const formattedSub = rawSub
+                ? /^\(.*\)$/.test(rawSub)
+                    ? rawSub
+                    : `(${rawSub})`
+                : '';
+            const showSub =
+                formattedSub &&
+                !fieldMeta.label.toLowerCase().includes(rawSub.toLowerCase());
             if (isCompact) {
-                const compactLabel = getCompactHeaderLabel(fieldMeta);
-                const words = splitHeaderWords(compactLabel);
+                const fullLabel = getCompactHeaderLabel(fieldMeta);
+                const words = splitHeaderWords(fullLabel);
+                if (showSub) words.push(formattedSub);
                 const labelHtml = words
                     .map((w) => `<span class="zk-th-word">${escapeHtml(w)}</span>`)
                     .join('');
-                const showSub =
-                    fieldMeta.subLabel &&
-                    !compactLabel.toLowerCase().includes(fieldMeta.subLabel.toLowerCase());
-                const subHtml = showSub
-                    ? `<span class="zk-th-sub">${escapeHtml(fieldMeta.subLabel)}</span>`
-                    : '';
-                return `<span class="zk-th-label zk-th-label--compact">${labelHtml}${subHtml}</span>`;
+                return `<span class="zk-th-label zk-th-label--compact">${labelHtml}</span>`;
             }
-            const subHtml = fieldMeta.subLabel
-                ? `<span class="text-[10px] text-muted-foreground font-normal" style="text-wrap:balance">${escapeHtml(fieldMeta.subLabel)}</span>`
-                : '';
+            const displayLabel = showSub ? `${fieldMeta.label} ${formattedSub}` : fieldMeta.label;
             return `<span class="zk-th-label flex flex-col gap-0.5 min-w-0 text-[11px] leading-tight">
-                    <span style="text-wrap:balance">${escapeHtml(fieldMeta.label)}</span>
-                    ${subHtml}
+                    <span style="text-wrap:balance">${escapeHtml(displayLabel)}</span>
                 </span>`;
         }
 

@@ -551,16 +551,17 @@ test('Compact 1-word-per-line header helpers & persistence', () => {
     // Manual width override always wins
     api.setAnalysisWidth('native:intelligenceIndex', 110);
     assert.equal(api.getEffectiveFieldMinWidth(intel, true), '110px');
-    // 1-word-per-line HTML rendering with full label + subLabel preserved
+    // 1-word-per-line HTML rendering with full label + native-style (unit) word
     const html = api.renderZakkiHeaderLabelHtml(intel, true);
     assert.equal(html, '<span class="zk-th-label zk-th-label--compact"><span class="zk-th-word">AA</span><span class="zk-th-word">Intelligence</span><span class="zk-th-word">Index</span></span>');
     const tokMin = api.getFieldMeta('custom:avg-tok-min');
     const tokMinHtml = api.renderZakkiHeaderLabelHtml(tokMin, true);
-    assert.equal(tokMinHtml.includes('<span class="zk-th-word">Average</span>'), true);
-    assert.equal(tokMinHtml.includes('<span class="zk-th-sub">tok/min</span>'), true);
+    assert.equal(tokMinHtml, '<span class="zk-th-label zk-th-label--compact"><span class="zk-th-word">Average</span><span class="zk-th-word">(tok/min)</span></span>');
     const totalP = api.getFieldMeta('custom:total-parameters');
     const totalPHtml = api.renderZakkiHeaderLabelHtml(totalP, true);
-    assert.equal(totalPHtml.includes('<span class="zk-th-sub">B</span>'), true);
+    assert.equal(totalPHtml, '<span class="zk-th-label zk-th-label--compact"><span class="zk-th-word">Total</span><span class="zk-th-word">Parameters</span><span class="zk-th-word">(B)</span></span>');
+    const totalPNormal = api.renderZakkiHeaderLabelHtml(totalP, false);
+    assert.equal(totalPNormal.includes('Total Parameters (B)'), true);
     // Per-field 1W override + modelWidth validation
     api.setAnalysisPrefs({ modelWidth: 185, oneWordHeaders: { 'native:intelligenceIndex': true, 'custom:cai': false } });
     assert.equal(api.getAnalysisPrefs().modelWidth, 185);
