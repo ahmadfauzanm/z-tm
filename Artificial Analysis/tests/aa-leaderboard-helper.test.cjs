@@ -30,6 +30,7 @@ async function runRegressionSuite(source, env = {}) {
         'getMissingSavedModelsInCurrentStatus','getIntelligenceIndexV51FieldIds','registerDiscoveredNativeField',
         'rewardHackingStore','safetyRefusalStore','requiresAgentData',
         'getStorageSyncInfo','safeGetStorage','safeSetStorage','safeRemoveStorage','reloadStateFromStorage','unwrapDomNode','KEYS',
+        'detectIntelligenceIndexVersion','getActiveFilterSummaryLines','renderManualActiveRulesList','exportUserConfigObject',
         'getPriorityModels: () => priorityModels','getHideNative: () => hideNative',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
@@ -350,6 +351,21 @@ async function runRegressionSuite(source, env = {}) {
     check('localStorage fallback reported when GM APIs absent', api.getStorageSyncInfo().backend === 'localStorage' && api.getStorageSyncInfo().cloudSyncReady === false);
     const wrappedInner = { __reactFiber$test: true };
     check('unwrapDomNode unwraps wrappedJSObject and passes plain nodes through', api.unwrapDomNode({ wrappedJSObject: wrappedInner }) === wrappedInner && api.unwrapDomNode(wrappedInner) === wrappedInner);
+
+    // v2.6.1 checks: Index version detection, Active Model Name Rules list, Active Filter Summary, and Active Parameters chip bug fix
+    const fakeDoc = { body: { textContent: 'Artificial Analysis Intelligence Index v5.1 incorporates 9 evaluations' }, querySelectorAll: () => [{ textContent: 'Intelligence Index v5.1' }] };
+    check('detectIntelligenceIndexVersion parses version from page DOM', api.detectIntelligenceIndexVersion(fakeDoc) === 'v5.1');
+    check('exportUserConfigObject includes intelligenceIndexVersion', typeof api.exportUserConfigObject().intelligenceIndexVersion === 'string');
+    check('formatParameterChipSummary labels custom:active-parameters as Active', api.formatParameterChipSummary([{ fieldId: 'custom:active-parameters', min: 3, max: 30, enabled: true }]) === 'Params (Active): 3–30B');
+    api.setFilter({ manual: { includeMode: 'include', combinator: 'and', items: [{ name: 'GPT-6.3 Astra', enabled: true, matchMode: 'exact' }] } });
+    const manualHtmlInc = api.renderManualActiveRulesList();
+    check('renderManualActiveRulesList shows selected model and INCLUDE • AND badge', manualHtmlInc.includes('GPT-6.3 Astra') && manualHtmlInc.includes('INCLUDE • AND'));
+    api.setFilter({ manual: { includeMode: 'exclude', combinator: 'or', items: [{ name: 'Old Model', enabled: true, matchMode: 'exact' }] } });
+    const manualHtmlExc = api.renderManualActiveRulesList();
+    check('renderManualActiveRulesList shows EXCLUDE badge in exclude mode', manualHtmlExc.includes('Old Model') && manualHtmlExc.includes('EXCLUDE'));
+    const summaryLines = api.getActiveFilterSummaryLines();
+    check('getActiveFilterSummaryLines summarizes active manual exclude rule', summaryLines.some((l) => l.includes('Model names (EXCLUDE): 1 model(s)')));
+    api.setFilter({});
 
     return {passed,skipped};
 }

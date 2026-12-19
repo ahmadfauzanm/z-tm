@@ -1,6 +1,21 @@
-# Artificial Analysis Leaderboard Helper — 2.6.0
+# Artificial Analysis Leaderboard Helper — 2.6.1
 
-This release adds **Tampermonkey Cloud Sync** support via `GM_setValue` / `GM_getValue` storage so both the userscript and all your configuration sync automatically across devices (works with private repositories and requires no GitHub token).
+This release adds **Intelligence Index version reporting** across all exports, a dedicated **Active Model Name Rules** list, an **Active Filter Rules Summary**, and fixes menu bugs in Numeric Ranges and Active Parameter chips.
+
+## 2.6.1 — Export Index Version Info, Active Model Rules List & Menu Bug Fixes
+
+- **Intelligence Index version in all exports:**
+  - Automatically detects the active Artificial Analysis Intelligence Index version (e.g. `v5.1`) from the live page.
+  - **XLSX export:** Adds an `Export Info` sheet containing Intelligence Index version, Coding Agent Index version, export mode, model status filter, exported row count, timestamp, active filters summary, and source URL, plus a toast showing the index version.
+  - **Interactive HTML snapshot:** Displays the detected Intelligence Index version badge in the `HTML export` panel and in the exported snapshot banner, and persists it in `EXPORT_CONFIG.initialIndexVersion`.
+  - **Config JSON:** Includes an informative `intelligenceIndexVersion` metadata field.
+- **Dedicated Active Rules list in `Filters → Model names` & `Active filter rules` summary:**
+  - Shows all selected models in a dedicated **Active rules** box above the search grid with explicit `INCLUDE • OR`, `INCLUDE • AND`, or `EXCLUDE` badges and one-click `×` removal per model.
+  - Hides the inapplicable `Manual link (AND/OR)` toggle when `Mode = Exclude` and replaces it with an explicit `Always filters out` badge.
+  - Added an **Active filter rules** summary card at the top of the `Filters` drawer and a selected-creator chip strip in `Filters → Creator`.
+- **Bug fixes:**
+  - Fixed `Filters → Numeric ranges` mixing `Total/Active Parameters` into its count/list and wiping out parameter rules when clicking **Clear all**; also clears `Min`/`Max` inputs after adding a rule and displays `AND`/`OR` combinator badges between numeric rules.
+  - Fixed `formatParameterChipSummary()` mislabeling `custom:active-parameters` as `Params (Total)` instead of `Params (Active)`.
 
 ## 2.6.0 — Tampermonkey Cloud Sync (GM Storage)
 
