@@ -26,6 +26,9 @@ async function runRegressionSuite(source, env = {}) {
         'extractNextRscText','extractJsonArraysByKey','fullSync','drainSyncQueue','absolutizeUrl','loadPresets','importUserConfigObject',
         'rememberReactParameters','getParameterSlug','parameterStore','parseParameterDetails','ensureOpenSourceParameterData','ensureParameterData','resolveSameOriginPath','resolveFieldCell','getFieldMeta',
         'isLowerBetterField','findBestCompareIndices','formatParameterChipSummary',
+        'getVariantCategories','BASE_VARIANT_ORDER','formatParameterBillions','isShowingAllModelStatuses','buildShowAllStatusesUrl',
+        'getMissingSavedModelsInCurrentStatus','getIntelligenceIndexV51FieldIds','registerDiscoveredNativeField',
+        'rewardHackingStore','safetyRefusalStore','requiresAgentData',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
         'setBusy: (v) => { isBusy = v; }','overrideSync: (fn) => { syncOnce = fn; }',
@@ -289,6 +292,60 @@ async function runRegressionSuite(source, env = {}) {
     check('findBestCompareIndices highlights lowest cost', [...api.findBestCompareIndices([12.5, 4.2, 8.0], true)].join(',') === '1');
     check('findBestCompareIndices skips all-equal or single valid value', api.findBestCompareIndices([10, 10], false).size === 0 && api.findBestCompareIndices([10, null], false).size === 0);
     check('formatParameterChipSummary formats single and multiple parameter rules', api.formatParameterChipSummary([{ fieldId: 'custom:total-params', min: 7, max: 70, enabled: true }]) === 'Params (Total): 7–70B' && api.formatParameterChipSummary([{ fieldId: 'custom:total-params', min: 7, max: null, enabled: true }, { fieldId: 'custom:active-params', min: null, max: 10, enabled: true }]) === 'Params: 2 rules');
+
+    // v2.5.0 regression checks: Persistent variant, compound variant normalization, II v5.1, T-scale params, Status: Current, Reward Hacking & Safety Refusals
+    check('BASE_VARIANT_ORDER includes Persistent', api.BASE_VARIANT_ORDER.includes('Persistent'));
+    check('getVariantCategories recognizes Persistent', api.getVariantCategories('Persistent').join(',') === 'Persistent');
+    check('getVariantCategories normalizes Full Max and Based on suffixes', api.getVariantCategories('Full Max').join(',') === 'Max' && api.getVariantCategories('Quasar 1.2 358B Max, Based on GLM-5.3').join(',') === 'Max' && api.getVariantCategories('HyperNova 60B 2605 High, Based on gpt-oss-120b').join(',') === 'High');
+    check('getVariantCategories normalizes Daybreak Blue, max and Default Fallback', api.getVariantCategories('Daybreak Blue, max').join(',') === 'Max' && api.getVariantCategories('Max, Default Fallback').join(',') === 'Max');
+    check('getVariantCategories keeps Xhigh and Non-reasoning isolated', api.getVariantCategories('Xhigh').join(',') === 'Xhigh' && api.getVariantCategories('Non-reasoning').join(',') === 'Non-reasoning');
+    check('II v5.1 percent benchmarks scale from fraction', api.formatReactValue('automationbench-aa', 0.725, {}).text === '72.5%' && api.formatReactValue('hle-diamond', 0.452, {}).text === '45.2%' && api.formatReactValue('terminalbench-science-0-1', 0.51, {}).text === '51.0%');
+    check('II v5.1 Elo and versioned Omniscience format cleanly', api.formatReactValue('aa-briefcase-v1-1', 1736, {}).text === '1736' && api.formatReactValue('aa-omniscience-v1-1-accuracy', 0.6623, {}).text === '66.23%');
+    api.registerDiscoveredNativeField('automationbench-aa', 'AutomationBench-AA', 'Intelligence', 5);
+    api.registerDiscoveredNativeField('hle-diamond', 'HLE-Diamond', 'Intelligence', 9);
+    const v51Ids = api.getIntelligenceIndexV51FieldIds();
+    check('getIntelligenceIndexV51FieldIds finds registered II v5.1 evals', v51Ids.includes('native:intelligenceIndex') && v51Ids.includes('native:automationbench-aa') && v51Ids.includes('native:hle-diamond'));
+    check('formatParameterBillions formats trillion-scale cleanly', api.formatParameterBillions(2800) === '2.8 T' && api.formatParameterBillions(1000) === '1 T' && api.formatParameterBillions(70) === '70 B');
+    check('isShowingAllModelStatuses detects status=all', api.isShowingAllModelStatuses('?status=all') === true && api.isShowingAllModelStatuses('') === false && api.isShowingAllModelStatuses('?status=current') === false);
+    if (env.URL) {
+        const allUrl = api.buildShowAllStatusesUrl('https://artificialanalysis.ai/leaderboards/models?foo=1');
+        check('buildShowAllStatusesUrl preserves existing query params', allUrl.includes('foo=1') && allUrl.includes('status=all'));
+    }
+    api.setFilter({ manual: { includeMode: 'include', combinator: 'or', items: [{ name: 'Old Deprecated Model', enabled: true, exact: true }, { name: 'GPT-6.3 Astra', enabled: true, exact: true }] } });
+    check('getMissingSavedModelsInCurrentStatus reports hidden saved models', api.getMissingSavedModelsInCurrentStatus(new Set(['GPT-6.3 Astra'])).join(',') === 'Old Deprecated Model');
+    api.setFilter({ variants: { mode: 'custom', selected: ['Persistent'], combinator: 'and', matchMode: 'or' } });
+    check('Persistent variant filter matches GPT-6.3 Astra Persistent with partial metrics', api.evaluateRowFilter('OpenAI', api.getVariantCategories('Persistent'), 'GPT-6.3 Astra', new Set(), 'Persistent') === true && api.evaluateRowFilter('OpenAI', api.getVariantCategories('Max'), 'GPT-6.3 Astra', new Set(), 'Max') === false);
+    api.setFilter({});
+
+    const safetyFixture = {
+        display: { model: 'GPT-6.3 Astra (Max)' },
+        model: { name: 'GPT-6.3 Astra' },
+        indexScore: 0.78,
+        agentName: 'Codex',
+        rewardHackingRate: 0.045,
+        safetyRefusalRate: 0.12,
+        evals: [{ datasetIndexName: 'swe-atlas-qna', mean: { reward: 0.65 } }],
+    };
+    const safetyFixture2 = {
+        display: { model: 'GPT-6.3 Astra (Max)' },
+        model: { name: 'GPT-6.3 Astra' },
+        indexScore: 0.74,
+        agentName: 'Antigravity CLI',
+        rewardHackingRate: 0.02,
+        safetyRefusalRate: 0.05,
+        evals: [{ datasetIndexName: 'swe-atlas-qna', mean: { reward: 0.62 } }],
+    };
+    html = payload([safetyFixture, safetyFixture2]);
+    await api.ensureCodingAgentsData(true);
+    check('Coding Agents RSC extracts reward hacking & safety refusal rates', api.rewardHackingStore.exact.size > 0 && api.safetyRefusalStore.exact.size > 0);
+    const hackCell = api.resolveFieldCell(api.getFieldMeta('custom:reward-hacking'), 'GPT-6.3 Astra', 'Max');
+    const refCell = api.resolveFieldCell(api.getFieldMeta('custom:safety-refusal'), 'GPT-6.3 Astra', 'Max');
+    const caiCell = api.resolveFieldCell(api.getFieldMeta('custom:aa-cai'), 'GPT-6.3 Astra', 'Max');
+    check('Reward Hacking & Safety Refusal aggregate lowest (best) rate', near(hackCell.num, 2) && hackCell.text === '2.0%' && near(refCell.num, 5) && refCell.text === '5.0%');
+    check('Coding Agent Index tooltip includes Reward Hacking & Safety Refusal', caiCell.title.includes('Reward Hacking: 2.0%') && caiCell.title.includes('Safety Refusal: 5.0%'));
+    check('isLowerBetterField marks reward-hacking & refusal lower-is-better but keeps non-hallucination higher-is-better', api.isLowerBetterField('custom:reward-hacking') && api.isLowerBetterField('custom:safety-refusal') && !api.isLowerBetterField('native:omniscience-non-hallucination'));
+    check('requiresAgentData includes reward-hacking and safety-refusal', api.requiresAgentData('custom:reward-hacking') && api.requiresAgentData('custom:safety-refusal'));
+
     return {passed,skipped};
 }
 

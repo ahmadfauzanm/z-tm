@@ -1,6 +1,23 @@
-# Artificial Analysis Leaderboard Helper — 2.4.1
+# Artificial Analysis Leaderboard Helper — 2.5.0
 
-This branch is a UI/UX, analysis, and accessibility update of 2.4.0. The installable artifact remains `aa-leaderboard-helper.user.js`; no additional runtime framework is required.
+This release updates `aa-leaderboard-helper.user.js` for Artificial Analysis Intelligence Index v5.1, the new `Persistent` variant, compound variant suffixes, `Status: Current` (`?status=all`) awareness, trillion-scale parameter formatting, and Coding Agents `Reward Hacking` & `Safety Refusal` metrics.
+
+## 2.5.0 — Intelligence Index v5.1, Persistent Variant, Status Awareness & Agent Safety Metrics
+
+- **Canonical `Persistent` variant & compound variant normalization:**
+  - Added `Persistent` (e.g. `GPT-6.3 Astra (Persistent)`) to `BASE_VARIANT_ORDER` and `CANONICAL_VARIANT_MAP`.
+  - Improved `getVariantCategories()` to normalize compound variant suffixes (`Full Max`, `Quasar 1.2 358B Max, Based on GLM-5.3`, `HyperNova 60B 2605 High, Based on gpt-oss-120b`, `Daybreak Blue, max`, `Default Fallback`) while keeping `Xhigh`/`High` and `Non-reasoning`/`Reasoning` strictly isolated.
+- **Intelligence Index v5.1 & 57-column support:**
+  - Expanded `PERCENT_METRIC_COLS`, `INT_INDEX_COLS`, `HEADER_PREFIX_TO_COL_ID`, and versioned Omniscience percent detection to cover the 44 Intelligence columns (including `AA-Briefcase v1.1`, `AutomationBench-AA`, `Terminal-Bench-Science 0.1`, `FrontierPhysics`, `HLE-Diamond`, `GDP.pdf v1.1`, `AA-AnalystAgent`, `Harvey LAB-AA v1.1`, `VIALS-AA`, `ATLAS-Finance-AA`, `GDPval-AA v2.1`, `AA-3D v2`, `ITBench-AA`, `APEX-Agents-AA`, etc.).
+  - Added a one-click **II v5.1** preset button (with Undo toast) and native **group filter pills** (`All`, `Intelligence`, `Price`, `Speed`, `Latency`, `Features`, `Other`) in the `Fields` tab.
+- **`Status: Current` (`?status=all`) awareness & URL auto-resync:**
+  - Displays a live `Status: Current` / `Status: All` badge in the Filters panel and warns when saved Manual Include, Special Case, or Priority models are hidden by `Status: Current`, with a one-click **Show all (`?status=all`)** button.
+  - Detects URL query changes (`popstate` and Next.js router transitions) to automatically invalidate stale caches and re-sync the table.
+- **Coding Agents `Reward Hacking` & `Safety Refusal` metrics:**
+  - Extracts optional `Reward Hacking` and `Safety Refusal` rates from `/agents/coding-agents` RSC payloads (supporting both per-row fields and dedicated RSC tables), exposes them as optional Zakki custom fields (`custom:reward-hacking`, `custom:safety-refusal`), enriches `Coding Agent Index` tooltips, persists them in HTML snapshots, and marks them lower-is-better in aggregation and side-by-side comparisons (while keeping `non-hallucination` higher-is-better).
+- **Trillion-scale parameters & quick size buckets:**
+  - Formats parameter counts `>= 1000 B` cleanly as `T` (e.g. `2.8 T` with exact `2,800 B` in tooltip while keeping canonical billions in numeric/XLSX export).
+  - Added one-click **Total size** quick buckets (`Tiny <4B`, `Small 4–40B`, `Medium 40–150B`, `Large >150B`, `1T+`) in `Filters → Model parameters`.
 
 ## 2.4.1 — Analysis, Filter Chips, Keyboard & Toast Polish
 

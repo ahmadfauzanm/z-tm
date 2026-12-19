@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.4.1
-// @description  Configurable "Zakki" column group (Coding Agent Index from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters from /models/open-source & AA specs, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets, Priority Models (drag-and-drop pin to top), Config Export/Import with Undo, and XLSX/HTML Export. Light, accessible UI: dock + tabbed drawer, undo toasts, export menu.
+// @version      2.5.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, Status: Current awareness, param size buckets), Priority Models, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -161,6 +161,8 @@
             { id: 'custom:total-parameters', kind: 'custom', label: 'Total Parameters', subLabel: 'B', tooltip: 'Total model parameters in billions (B); sourced from AA /models/open-source, leaderboard metadata, and model pages. Unknown is not zero.', minWidth: '135px', bold: false },
             { id: 'custom:active-parameters', kind: 'custom', label: 'Active Parameters', subLabel: 'B', tooltip: 'Parameters active per token in billions (B); sourced from AA /models/open-source and model specifications. For open-weights dense models without a separate active count, active equals total.', minWidth: '135px', bold: false },
             { id: 'custom:agent-count', kind: 'custom', label: 'Coding Agent Count', subLabel: '', tooltip: 'Number of distinct agents with a Coding Agent Index score', minWidth: '125px', bold: false },
+            { id: 'custom:reward-hacking', kind: 'custom', label: 'Reward Hacking', subLabel: '%', tooltip: 'Reward hacking rate on FrontierCode-AA 2.0 from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
+            { id: 'custom:safety-refusal', kind: 'custom', label: 'Safety Refusal', subLabel: '%', tooltip: 'Safety refusal / fallback rate from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
 
@@ -384,6 +386,7 @@
             'High',
             'Xhigh',
             'Max',
+            'Persistent',
             'Reasoning',
             'Non-reasoning',
             'No Variant (Standalone)',
@@ -396,6 +399,7 @@
             ['high', 'High'],
             ['xhigh', 'Xhigh'],
             ['max', 'Max'],
+            ['persistent', 'Persistent'],
             ['reasoning', 'Reasoning'],
             ['non-reasoning', 'Non-reasoning'],
         ]);
@@ -638,6 +642,8 @@
 
         const codingAgentIndexStore = createAgentScoreStore();
         const sweAtlasScoreStore = createAgentScoreStore();
+        const rewardHackingStore = createAgentScoreStore();
+        const safetyRefusalStore = createAgentScoreStore();
         let codingAgentsLoaded = false;
         let codingAgentsPromise = null;
         let codingAgentsLastFailAt = 0;
@@ -648,6 +654,8 @@
         if (IS_EXPORTED_SNAPSHOT) {
             hydrateAgentScoreStore(codingAgentIndexStore, cfg.initialCodingAgentIndexScores);
             hydrateAgentScoreStore(sweAtlasScoreStore, cfg.initialSweAtlasScores);
+            hydrateAgentScoreStore(rewardHackingStore, cfg.initialRewardHackingScores);
+            hydrateAgentScoreStore(safetyRefusalStore, cfg.initialSafetyRefusalScores);
             if (cfg.initialCodingAgentIndexScores || cfg.initialSweAtlasScores) {
                 codingAgentsLoaded = true;
             }
@@ -778,6 +786,7 @@
         let manualSearchTerm = '';
         let manualSelectedOnly = false;
         let nativeFieldSearchTerm = '';
+        let nativeFieldGroupFilter = 'All';
         let prioritySearchTerm = '';
         let compareSearchTerm = '';
         let dockCollapsed = safeGetStorage(KEYS.dockCollapsed) === 'true';
@@ -2165,17 +2174,31 @@
                 return ['Other'];
             }
             const tokens = variantLabel.split(',').map((t) => cleanText(t)).filter(Boolean);
+            const isMetaQualifier = (t) => /^(?:default\s+)?fallback\b/i.test(t) || /\bfallback$/i.test(t) || /^based\s+on\b/i.test(t);
             const matched = [];
+            const pushUnique = (cat) => {
+                if (cat && !matched.includes(cat)) matched.push(cat);
+            };
             for (const token of tokens) {
                 const lower = token.toLowerCase();
                 if (CANONICAL_VARIANT_MAP.has(lower)) {
-                    const cat = CANONICAL_VARIANT_MAP.get(lower);
-                    if (!matched.includes(cat)) matched.push(cat);
+                    pushUnique(CANONICAL_VARIANT_MAP.get(lower));
+                    continue;
+                }
+                if (isMetaQualifier(token)) continue;
+                // Recognize effort/mode tags inside compound suffixes (e.g. "Full Max", "Quasar 1.2 358B Max")
+                // Space-bounded so "Xhigh" never matches "High" and "Non-reasoning" never matches "Reasoning".
+                const cleanedToken = lower.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+                const words = cleanedToken ? cleanedToken.split(' ') : [];
+                for (const word of words) {
+                    if (CANONICAL_VARIANT_MAP.has(word)) {
+                        pushUnique(CANONICAL_VARIANT_MAP.get(word));
+                    }
                 }
             }
             if (matched.length > 0) return matched;
-            const nonFallback = tokens.find((t) => !/fallback$/i.test(t));
-            return [nonFallback || tokens[0] || 'Other'];
+            const meaningful = tokens.find((t) => !isMetaQualifier(t));
+            return [meaningful || tokens[0] || 'Other'];
         }
 
         function getRowModelAndVariant(tr, currentParentName = '') {
@@ -2383,9 +2406,18 @@
         const INT_INDEX_COLS = new Set([
             'intelligenceIndex',
             'omniscience',
+            'aa-omniscience',
+            'aa-omniscience-v1-1',
             'aa-briefcase',
+            'aa-briefcase-v1-1',
+            'aa-briefcase-1-1',
             'gdpval-aa-normalized',
+            'gdpval-aa-v2-1',
+            'gdpval-aa-2-1',
+            'gdpval-aa',
             'aa-3d',
+            'aa-3d-v2',
+            'aa-3d-2',
             'code2video-aa',
         ]);
 
@@ -2398,11 +2430,38 @@
         ]);
 
         const PERCENT_METRIC_COLS = new Set([
-            'frontiercode-2-0', 'terminalbench-4-0', 'terminalbench-4-1',
-            'swe-atlas-qna', 'gpqa', 'mmlu-pro', 'hle', 'livecodebench',
-            'aime', 'aime-2025', 'math-500', 'ifbench', 'lcr', 'scicode',
+            'frontiercode-2-0', 'frontiercode-1-1', 'frontiercode',
+            'terminalbench-4-0', 'terminalbench-4-1', 'terminalbench-hard', 'terminalbench-2-1',
+            'terminalbench-science', 'terminalbench-science-0-1', 'terminal-bench-science-0-1',
+            'swe-atlas-qna', 'automationbench-aa', 'automationbench',
+            'frontierphysics', 'frontier-physics',
+            'hle-diamond', 'hle',
+            'gdp-pdf', 'gdp-pdf-1-1', 'gdp-pdf-v1-1',
+            'aa-analystagent', 'analystagent',
+            'harvey-lab-aa', 'harvey-lab-aa-v1-1', 'harvey-lab',
+            'vials-aa', 'vials',
+            'atlas-finance-aa', 'atlas-finance',
+            'critpt-v2', 'critpt-2', 'critpt',
+            'mlcr-aa', 'mlcr',
+            'mmmu-pro',
+            'healthbench', 'healthbench-professional',
+            'aa-calendarbench', 'calendarbench',
+            'enterpriseops-gym-aa', 'enterpriseops-gym',
+            'aa-lcr-v1-1', 'aa-lcr', 'lcr',
+            'scicode', 'itbench-aa', 'itbench',
+            'tau2-bench-telecom', 'tau2', 'tau3-banking', 'tau3',
+            'apex-agents-aa', 'apex-agents',
+            'gpqa', 'mmlu-pro', 'livecodebench', 'aime', 'aime-2025', 'math-500', 'ifbench',
         ]);
         const observedPercentFields = new Set();
+
+        function isOmnisciencePercentCol(colId) {
+            return (
+                colId === 'omniscience-accuracy' ||
+                colId === 'omniscience-non-hallucination' ||
+                /^aa-omniscience(?:-v?\d+(?:-\d+)?)?-(?:accuracy|non-hallucination)$/i.test(String(colId || ''))
+            );
+        }
 
         function normalizeLicenseStatus(value) {
             if (value === true || value === 1) return 'open';
@@ -2477,7 +2536,7 @@
                 const status = normalizeLicenseStatus(val);
                 text = status === 'open' ? 'Open' : status === 'proprietary' ? 'Proprietary' : '--';
                 num = status === 'open' ? 1 : status === 'proprietary' ? 0 : null;
-            } else if (colId === 'omniscience-accuracy' || colId === 'omniscience-non-hallucination') {
+            } else if (isOmnisciencePercentCol(colId)) {
                 if (typeof val === 'number') {
                     num = val * 100;
                     text = `${num.toFixed(2)}%`;
@@ -2594,7 +2653,65 @@
         }
 
         function formatParameterBillions(value) {
-            return positiveParameter(value) === null ? '--' : value.toLocaleString('en-US', { maximumFractionDigits: 6 }) + ' B';
+            const v = positiveParameter(value);
+            if (v === null) return '--';
+            if (v >= 1000) {
+                return (v / 1000).toLocaleString('en-US', { maximumFractionDigits: 3 }) + ' T';
+            }
+            return v.toLocaleString('en-US', { maximumFractionDigits: 6 }) + ' B';
+        }
+
+        function isShowingAllModelStatuses(searchOverride = null) {
+            try {
+                const search = typeof searchOverride === 'string'
+                    ? searchOverride
+                    : typeof location !== 'undefined' && typeof location.search === 'string'
+                    ? location.search
+                    : '';
+                return new URLSearchParams(search).get('status')?.toLowerCase() === 'all';
+            } catch {
+                return false;
+            }
+        }
+
+        function buildShowAllStatusesUrl(hrefOverride = null) {
+            try {
+                const href = typeof hrefOverride === 'string'
+                    ? hrefOverride
+                    : typeof location !== 'undefined' && typeof location.href === 'string'
+                    ? location.href
+                    : '';
+                if (!href) return '?status=all';
+                const u = new URL(href);
+                u.searchParams.set('status', 'all');
+                return u.toString();
+            } catch {
+                return '?status=all';
+            }
+        }
+
+        function getMissingSavedModelsInCurrentStatus(discoveredSet = discoveredModels) {
+            const available = new Set(Array.from(discoveredSet || []).map((m) => cleanText(m).toLowerCase()).filter(Boolean));
+            if (available.size === 0) return [];
+            const missing = [];
+            const seen = new Set();
+            const checkName = (raw) => {
+                const name = cleanText(raw);
+                const lower = name.toLowerCase();
+                if (!name || seen.has(lower) || available.has(lower)) return;
+                seen.add(lower);
+                missing.push(name);
+            };
+            for (const item of filterState.manual.items || []) {
+                if (item && item.enabled && item.exact !== false) checkName(item.name);
+            }
+            for (const sc of filterState.specialCases || []) {
+                if (sc && sc.enabled) checkName(sc.model);
+            }
+            for (const pm of priorityModels || []) {
+                checkName(pm);
+            }
+            return missing;
         }
 
         function parameterSlugFromHtml(html) {
@@ -3080,6 +3197,43 @@
             return candidates;
         }
 
+        function normalizeRatePercent(raw) {
+            if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
+            if (raw <= 1) return raw * 100;
+            if (raw <= 100) return raw;
+            return null;
+        }
+
+        function extractRewardHackingRate(row) {
+            if (!row || typeof row !== 'object') return null;
+            const direct = [row.rewardHackingRate, row.rewardHacking, row.frontierCodeRewardHacking, row.reward_hacking_rate];
+            for (const cand of direct) {
+                const pct = normalizeRatePercent(typeof cand === 'object' && cand ? cand.rate ?? cand.value ?? cand.pct : cand);
+                if (pct !== null) return pct;
+            }
+            if (Array.isArray(row.evals)) {
+                const fcEval = row.evals.find((e) => e && /frontiercode/i.test(String(e.datasetIndexName || '')));
+                if (fcEval) {
+                    const evalCands = [fcEval.rewardHackingRate, fcEval.rewardHacking, fcEval.mean?.rewardHacking, fcEval.mean?.rewardHackingRate];
+                    for (const cand of evalCands) {
+                        const pct = normalizeRatePercent(cand);
+                        if (pct !== null) return pct;
+                    }
+                }
+            }
+            return null;
+        }
+
+        function extractSafetyRefusalRate(row) {
+            if (!row || typeof row !== 'object') return null;
+            const direct = [row.safetyRefusalRate, row.refusalRate, row.safetyRefusals, row.refusals, row.safety_refusal_rate];
+            for (const cand of direct) {
+                const pct = normalizeRatePercent(typeof cand === 'object' && cand ? cand.rate ?? cand.refusalRate ?? cand.blockedRate ?? cand.value : cand);
+                if (pct !== null) return pct;
+            }
+            return null;
+        }
+
         async function ensureCodingAgentsData(forceRetry = false) {
             if (IS_EXPORTED_SNAPSHOT || (codingAgentsLoaded && !forceRetry)) return;
             if (codingAgentsPromise) return codingAgentsPromise;
@@ -3092,6 +3246,8 @@
                 const timeout = setTimeout(() => controller.abort(), 15000);
                 const nextIndex = createAgentScoreStore();
                 const nextSwe = createAgentScoreStore();
+                const nextHack = createAgentScoreStore();
+                const nextRefusal = createAgentScoreStore();
                 try {
                     const resp = await fetch('/agents/coding-agents', { credentials: 'same-origin', signal: controller.signal });
                     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -3132,14 +3288,57 @@
                             const sweScore = reward * 100;
                             for (const c of candidates) addAgentScoreEntry(nextSwe, c, agent, sweScore);
                         }
+
+                        const hackRate = extractRewardHackingRate(r);
+                        if (hackRate !== null) {
+                            for (const c of candidates) addAgentScoreEntry(nextHack, c, agent, hackRate);
+                        }
+
+                        const refusalRate = extractSafetyRefusalRate(r);
+                        if (refusalRate !== null) {
+                            for (const c of candidates) addAgentScoreEntry(nextRefusal, c, agent, refusalRate);
+                        }
+                    }
+
+                    // Optional dedicated RSC tables for Reward Hacking and Safety Refusals
+                    for (const key of ['rewardHackingRows', 'rewardHacking']) {
+                        for (const arr of extractJsonArraysByKey(rscText, key)) {
+                            for (const item of arr) {
+                                if (!item || typeof item !== 'object') continue;
+                                const agent = cleanText(item.agentName || (item.display && item.display.agent) || 'Unknown');
+                                const candidates = collectCodingAgentCandidateKeys(item);
+                                const pct = extractRewardHackingRate(item) ?? normalizeRatePercent(item.rate ?? item.value);
+                                if (candidates.size && pct !== null) {
+                                    for (const c of candidates) addAgentScoreEntry(nextHack, c, agent, pct);
+                                }
+                            }
+                        }
+                    }
+                    for (const key of ['safetyRefusalRows', 'safetyRefusals', 'refusalRows']) {
+                        for (const arr of extractJsonArraysByKey(rscText, key)) {
+                            for (const item of arr) {
+                                if (!item || typeof item !== 'object') continue;
+                                const agent = cleanText(item.agentName || (item.display && item.display.agent) || 'Unknown');
+                                const candidates = collectCodingAgentCandidateKeys(item);
+                                const pct = extractSafetyRefusalRate(item) ?? normalizeRatePercent(item.rate ?? item.value);
+                                if (candidates.size && pct !== null) {
+                                    for (const c of candidates) addAgentScoreEntry(nextRefusal, c, agent, pct);
+                                }
+                            }
+                        }
                     }
 
                     if (!nextIndex.exact.size && !nextSwe.exact.size) throw new Error('No valid Coding Agents benchmark records');
-                    for (const [target, next] of [[codingAgentIndexStore, nextIndex], [sweAtlasScoreStore, nextSwe]]) {
+                    for (const [target, next] of [
+                        [codingAgentIndexStore, nextIndex],
+                        [sweAtlasScoreStore, nextSwe],
+                        [rewardHackingStore, nextHack],
+                        [safetyRefusalStore, nextRefusal],
+                    ]) {
                         target.exact = next.exact;
                         target.lower = next.lower;
                     }
-                    for (const store of [codingAgentIndexStore, sweAtlasScoreStore]) {
+                    for (const store of [codingAgentIndexStore, sweAtlasScoreStore, rewardHackingStore, safetyRefusalStore]) {
                         for (const rec of store.exact.values()) {
                             rec.entries.sort((a, b) => b.score - a.score);
                         }
@@ -3182,16 +3381,24 @@
             return null;
         }
 
-        function aggregateAgentScore(entry, mode = 'best', specific = '') {
+        function aggregateAgentScore(entry, mode = 'best', specific = '', lowerIsBetter = false) {
             if (!entry) return null;
             const byAgent = new Map();
             for (const item of entry.entries || []) {
                 if (!Number.isFinite(item?.score)) continue;
                 const key = cleanText(item.agent || 'Unknown').toLowerCase();
-                if (!byAgent.has(key) || item.score > byAgent.get(key)) byAgent.set(key, item.score);
+                if (!byAgent.has(key) || (lowerIsBetter ? item.score < byAgent.get(key) : item.score > byAgent.get(key))) {
+                    byAgent.set(key, item.score);
+                }
             }
             if (mode === 'specific') return byAgent.get(cleanText(specific).toLowerCase()) ?? null;
-            if (mode === 'best') return Number.isFinite(entry.score) ? entry.score : null;
+            if (mode === 'best') {
+                if (lowerIsBetter) {
+                    const vals = Array.from(byAgent.values());
+                    return vals.length ? Math.min(...vals) : (Number.isFinite(entry.score) ? entry.score : null);
+                }
+                return Number.isFinite(entry.score) ? entry.score : null;
+            }
             const values = Array.from(byAgent.values()).sort((a,b) => a-b);
             if (!values.length) return null;
             if (mode === 'mean') return values.reduce((a,b) => a+b, 0) / values.length;
@@ -3275,6 +3482,18 @@
         const HEADER_PREFIX_TO_COL_ID = [
             ['Model', 'release'],
             ['Artificial Analysis Intelligence Index', 'intelligenceIndex'],
+            ['AA-Omniscience Net Score', 'omniscience'],
+            ['AA-Omniscience v1.1 Accuracy', 'omniscience-accuracy'],
+            ['AA-Omniscience v1.1 Non-Hallucination', 'omniscience-non-hallucination'],
+            ['AA-Briefcase', 'aa-briefcase'],
+            ['AutomationBench-AA', 'automationbench-aa'],
+            ['Terminal-Bench-Science', 'terminalbench-science-0-1'],
+            ['FrontierCode-AA 2.0', 'frontiercode-2-0'],
+            ['FrontierPhysics', 'frontierphysics'],
+            ['HLE-Diamond', 'hle-diamond'],
+            ['GDP.pdf', 'gdp-pdf-v1-1'],
+            ['Terminal-Bench 4.1', 'terminalbench-4-1'],
+            ['Terminal-Bench 4.0', 'terminalbench-4-0'],
             ['Cost per Task', 'intelligenceIndexCostPerTask'],
             ['Time per Task', 'timePerTask'],
             ['First Answer', 'timeToFirstAnswerToken'],
@@ -3285,13 +3504,37 @@
             ['Output Price', 'price1mOutputTokens'],
             ['Cache Hit', 'cacheHitPrice'],
             ['Cache Write', 'cacheWritePrice'],
-            ['FrontierCode-AA 2.0', 'frontiercode-2-0'],
-            ['Terminal-Bench 4.1', 'terminalbench-4-1'],
-            ['Terminal-Bench 4.0', 'terminalbench-4-0'],
             ['Context Window', 'contextWindowTokens'],
             ['License', 'isOpenWeights'],
             ['Further Analysis', 'actions'],
         ];
+
+        const II_V5_1_MATCHERS = [
+            (f) => f.colId === 'intelligenceIndex' || /^artificial analysis intelligence index/i.test(f.label),
+            (f) => /briefcase/i.test(f.colId) || /^aa-briefcase/i.test(f.label),
+            (f) => /automationbench/i.test(f.colId) || /^automationbench/i.test(f.label),
+            (f) => f.colId === 'terminalbench-4-1' || /^terminal-bench 4\.1/i.test(f.label),
+            (f) => f.colId === 'frontiercode-2-0' || /^frontiercode-aa 2\.0/i.test(f.label),
+            (f) => f.colId === 'omniscience' || /^aa-omniscience net score/i.test(f.label),
+            (f) => /gdp[.-]?pdf/i.test(f.colId) || /^gdp\.pdf/i.test(f.label),
+            (f) => /hle[-_]?diamond/i.test(f.colId) || /^hle-diamond/i.test(f.label),
+            (f) => /frontierphysics/i.test(f.colId) || /^frontierphysics/i.test(f.label),
+            (f) => /terminal[-_]?bench[-_]?science/i.test(f.colId) || /^terminal-bench-science/i.test(f.label),
+        ];
+
+        function getIntelligenceIndexV51FieldIds() {
+            const allNative = getAllAvailableNativeFields();
+            const ids = [];
+            const seen = new Set();
+            for (const matcher of II_V5_1_MATCHERS) {
+                const hit = allNative.find((f) => matcher(f) && !seen.has(f.id));
+                if (hit) {
+                    ids.push(hit.id);
+                    seen.add(hit.id);
+                }
+            }
+            return ids;
+        }
 
         function inferColIdFromHeaderName(headerName, fallbackCol = null) {
             if (headerName) {
@@ -3697,7 +3940,7 @@
         }
 
         function requiresAgentData(fieldId) {
-            if (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count'].includes(fieldId)) return true;
+            if (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(fieldId)) return true;
             return fieldId === 'custom:formula' && [analysisPrefs.formula.left, analysisPrefs.formula.right].some((id) => id !== 'custom:formula' && requiresAgentData(id));
         }
 
@@ -3710,11 +3953,17 @@
                         const cai = lookupAgentScoreEntry(codingAgentIndexStore, modelName, variantName);
                         const score = aggregateAgentScore(cai, analysisPrefs.agentMode, analysisPrefs.agentName);
                         const text = formatIndexScore(score);
+                        const extraNotes = [];
+                        const hackVal = aggregateAgentScore(lookupAgentScoreEntry(rewardHackingStore, modelName, variantName), analysisPrefs.agentMode, analysisPrefs.agentName, true);
+                        if (hackVal !== null) extraNotes.push(`Reward Hacking: ${formatPercentScore(hackVal)}`);
+                        const refVal = aggregateAgentScore(lookupAgentScoreEntry(safetyRefusalStore, modelName, variantName), analysisPrefs.agentMode, analysisPrefs.agentName, true);
+                        if (refVal !== null) extraNotes.push(`Safety Refusal: ${formatPercentScore(refVal)}`);
+                        const baseTitle = cai ? describeAgentAggregation(cai, formatIndexScore) : 'No exact variant match';
                         return {
                             text,
                             html: `<div class="text-center font-medium">${text}</div>`,
                             num: score,
-                            title: cai ? describeAgentAggregation(cai, formatIndexScore) : 'No exact variant match',
+                            title: extraNotes.length ? `${baseTitle}\n${extraNotes.join('\n')}` : baseTitle,
                         };
                     }
                     case 'custom:cai': {
@@ -3759,13 +4008,36 @@
                         const record = slug ? parameterStore.get(slug) : null;
                         const val = positiveParameter(fieldMeta.id === 'custom:total-parameters' ? record?.total : record?.active);
                         const text = formatParameterBillions(val);
-                        const title = record ? record.source + ' /models/' + slug + ' (billions)' : slug && parameterPromise ? 'Loading AA model specifications' : 'No verified parameter data';
+                        const exactB = val !== null && val >= 1000 ? `${val.toLocaleString('en-US', { maximumFractionDigits: 6 })} B — ` : '';
+                        const title = record ? exactB + record.source + ' /models/' + slug + ' (billions)' : slug && parameterPromise ? 'Loading AA model specifications' : 'No verified parameter data';
                         return { text, html: '<div class="text-center">' + escapeHtml(text) + '</div>', num: val, title };
                     }
                     case 'custom:agent-count': {
                         const count = getAgentCount(lookupAgentScoreEntry(codingAgentIndexStore, modelName, variantName));
                         const text = formatWholeNumber(count);
                         return { text, html: '<div class="text-center">' + text + '</div>', num: count, title: 'Distinct tested agents for exact variant' };
+                    }
+                    case 'custom:reward-hacking': {
+                        const hack = lookupAgentScoreEntry(rewardHackingStore, modelName, variantName);
+                        const val = aggregateAgentScore(hack, analysisPrefs.agentMode, analysisPrefs.agentName, true);
+                        const text = formatPercentScore(val);
+                        return {
+                            text,
+                            html: `<div class="text-center">${text}</div>`,
+                            num: val,
+                            title: hack ? `Reward Hacking (lower is better)\n${formatAgentScoreTooltip(hack, formatPercentScore)}` : 'No reward hacking data for exact variant',
+                        };
+                    }
+                    case 'custom:safety-refusal': {
+                        const ref = lookupAgentScoreEntry(safetyRefusalStore, modelName, variantName);
+                        const val = aggregateAgentScore(ref, analysisPrefs.agentMode, analysisPrefs.agentName, true);
+                        const text = formatPercentScore(val);
+                        return {
+                            text,
+                            html: `<div class="text-center">${text}</div>`,
+                            num: val,
+                            title: ref ? `Safety Refusal (lower is better)\n${formatAgentScoreTooltip(ref, formatPercentScore)}` : 'No safety refusal data for exact variant',
+                        };
                     }
                     case 'custom:formula': {
                         const formula = analysisPrefs.formula;
@@ -6006,6 +6278,8 @@
                     initialRowData: serializeRowDataForSnapshot(allowedModels),
                     initialCodingAgentIndexScores: serializeAgentScoreStore(codingAgentIndexStore, allowedModels),
                     initialSweAtlasScores: serializeAgentScoreStore(sweAtlasScoreStore, allowedModels),
+                    initialRewardHackingScores: serializeAgentScoreStore(rewardHackingStore, allowedModels),
+                    initialSafetyRefusalScores: serializeAgentScoreStore(safetyRefusalStore, allowedModels),
                     initialModelParameters: serializeModelParameters(allowedModels),
                     initialModelSlugs: serializeModelSlugs(allowedModels),
                     initialFilterState: includeConfig ? normalizeFilterState(filterState) : createDefaultFilterState(),
@@ -6344,9 +6618,14 @@ ${'<'}/script>
             const enabledSet = new Set(zakkiFieldsConfig.enabled);
             const activeFields = getActiveZakkiFields();
             const allNative = getAllAvailableNativeFields();
-            const filteredNative = nativeFieldSearchTerm
-                ? allNative.filter((f) => f.label.toLowerCase().includes(nativeFieldSearchTerm.toLowerCase()))
-                : allNative;
+            const availableGroups = ['All', ...Array.from(new Set(allNative.map((f) => f.group || 'Other')))];
+            if (!availableGroups.includes(nativeFieldGroupFilter)) nativeFieldGroupFilter = 'All';
+            const filteredNative = allNative.filter((f) => {
+                if (nativeFieldGroupFilter !== 'All' && (f.group || 'Other') !== nativeFieldGroupFilter) return false;
+                if (nativeFieldSearchTerm && !f.label.toLowerCase().includes(nativeFieldSearchTerm.toLowerCase())) return false;
+                return true;
+            });
+            const iiV51Ids = getIntelligenceIndexV51FieldIds();
 
             const customEnabledCount = CUSTOM_FIELDS.filter((f) => enabledSet.has(f.id)).length;
             const nativeEnabledCount = allNative.filter((f) => enabledSet.has(f.id)).length;
@@ -6438,9 +6717,18 @@ ${'<'}/script>
                         <div class="zk-card__head">
                             <span class="zk-card__title">Native website fields <span class="zk-badge zk-badge--neutral">${nativeEnabledCount}/${allNative.length}</span></span>
                             <div class="zk-card__actions">
+                                <button type="button" id="aa-zf-ii-v51" class="zk-btn zk-btn--sm" title="Enable Artificial Analysis Intelligence Index v5.1 and its 9 core evaluations">II v5.1 (${iiV51Ids.length})</button>
                                 <button type="button" id="aa-zf-native-all" class="zk-btn zk-btn--sm">Select all</button>
                                 <button type="button" id="aa-zf-native-none" class="zk-btn zk-btn--sm zk-btn--ghost">Unselect all</button>
                             </div>
+                        </div>
+                        <div class="zk-row" style="gap:4px;flex-wrap:wrap;" role="group" aria-label="Filter native fields by group">
+                            ${availableGroups
+                                .map(
+                                    (grpName) =>
+                                        `<button type="button" class="zk-btn zk-btn--sm ${nativeFieldGroupFilter === grpName ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-zf-group-filter" data-group="${escapeHtml(grpName)}">${escapeHtml(grpName)}</button>`
+                                )
+                                .join('')}
                         </div>
                         <input id="aa-zf-native-search" class="zk-input" type="search" placeholder="Search native fields..." value="${escapeHtml(nativeFieldSearchTerm)}" />
                         <div class="aa-native-field-list" style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
@@ -6530,6 +6818,41 @@ ${'<'}/script>
             panel.querySelector('#aa-zf-custom-none').addEventListener('click', () =>
                 toggleCategory(CUSTOM_FIELDS.map((f) => f.id), false)
             );
+            panel.querySelector('#aa-zf-ii-v51')?.addEventListener('click', () => {
+                const targetIds = getIntelligenceIndexV51FieldIds();
+                if (!targetIds.length) {
+                    showToast('No Intelligence Index v5.1 columns detected yet. Try clicking Expand columns on the table.', 'info');
+                    return;
+                }
+                const prevCfg = JSON.stringify({ zakkiFieldsConfig, customSortCol, customSortDir });
+                const set = new Set(zakkiFieldsConfig.enabled);
+                targetIds.forEach((id) => set.add(id));
+                zakkiFieldsConfig.enabled = Array.from(set);
+                zakkiFieldsConfig = normalizeZakkiFieldsConfig(zakkiFieldsConfig);
+                saveZakkiFieldsConfig();
+                fullSync();
+                showToast(`Enabled ${targetIds.length} Intelligence Index v5.1 field${targetIds.length === 1 ? '' : 's'}.`, 'success', 6500, {
+                    label: 'Undo',
+                    onClick: () => {
+                        try {
+                            const snap = JSON.parse(prevCfg);
+                            zakkiFieldsConfig = normalizeZakkiFieldsConfig(snap.zakkiFieldsConfig);
+                            customSortCol = snap.customSortCol || null;
+                            customSortDir = snap.customSortDir || null;
+                            saveZakkiFieldsConfig();
+                            fullSync();
+                        } catch {
+                            // ignore
+                        }
+                    },
+                });
+            });
+            panel.querySelectorAll('.aa-zf-group-filter').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    nativeFieldGroupFilter = btn.dataset.group || 'All';
+                    withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
+                });
+            });
             panel.querySelector('#aa-zf-native-all').addEventListener('click', () =>
                 toggleCategory(getAllAvailableNativeFields().map((f) => f.id), true)
             );
@@ -6718,6 +7041,14 @@ ${'<'}/script>
                         ${renderCombinatorButton('aa-fp-param-link', 'Param link', filterState.parameterLink, 'AND = must pass parameter filter; OR = combine with other filters')}
                     </div>
                     <div class="zk-hint">Units: billions (B); 1T = 1000 B. Sourced from /models/open-source &amp; AA specs. Missing values are excluded unless Include N/A is checked.${parameterPromise ? ' Loading parameter data…' : ''}</div>
+                    <div class="zk-row" style="gap:4px;flex-wrap:wrap;" role="group" aria-label="Quick total parameter size buckets">
+                        <span class="zk-hint" style="margin-right:2px;">Total size:</span>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-param-bucket" data-min="" data-max="4">Tiny (&lt;4B)</button>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-param-bucket" data-min="4" data-max="40">Small (4–40B)</button>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-param-bucket" data-min="40" data-max="150">Medium (40–150B)</button>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-param-bucket" data-min="150" data-max="">Large (&gt;150B)</button>
+                        <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-param-bucket" data-min="1000" data-max="">1T+</button>
+                    </div>
                     <div style="display:flex;flex-direction:column;gap:10px;">${rows}</div>
                 </div>
             </details>`;
@@ -6732,6 +7063,20 @@ ${'<'}/script>
                 filterState.parameterLink = filterState.parameterLink === 'or' ? 'and' : 'or';
                 refresh();
             });
+            for (const bucketBtn of panel.querySelectorAll('.aa-param-bucket')) {
+                bucketBtn.addEventListener('click', () => {
+                    const rawMin = bucketBtn.getAttribute('data-min');
+                    const rawMax = bucketBtn.getAttribute('data-max');
+                    const min = rawMin === '' || rawMin === null ? null : Number(rawMin);
+                    const max = rawMax === '' || rawMax === null ? null : Number(rawMax);
+                    const existingRange = getParameterRange(filterState.numericRules, 'custom:total-parameters');
+                    const next = setParameterRange(filterState.numericRules, 'custom:total-parameters', min, max, existingRange.includeMissing);
+                    if (next) {
+                        filterState.numericRules = next;
+                        refresh();
+                    }
+                });
+            }
             for (const row of panel.querySelectorAll('[data-aa-param-field]')) {
                 const fieldId = row.getAttribute('data-aa-param-field');
                 const minInput = row.querySelector('.aa-param-min');
@@ -6956,17 +7301,29 @@ ${'<'}/script>
             const specialEnabledCount = filterState.specialCases.filter((i) => i.enabled).length;
             const specialOpen = filterSectionOpen.special !== null ? filterSectionOpen.special : specialEnabledCount > 0;
             const isIncludeManual = filterState.manual.includeMode === 'include';
+            const showingAllStatuses = isShowingAllModelStatuses();
+            const missingSavedModels = !IS_EXPORTED_SNAPSHOT && !showingAllStatuses ? getMissingSavedModelsInCurrentStatus() : [];
 
             panel.innerHTML = `
                 <div class="zk-panel-head">
                     <div class="zk-panel-head__meta">
                         <span class="zk-badge zk-badge--accent">Showing ${filterCounts.visible} / ${filterCounts.total} rows</span>
-                        <span class="zk-hint">Changes apply instantly</span>
+                        ${!IS_EXPORTED_SNAPSHOT ? `<span class="zk-badge ${showingAllStatuses ? 'zk-badge--success' : 'zk-badge--neutral'}" title="${showingAllStatuses ? 'Website is showing all models including deprecated ones (?status=all)' : 'Website native filter is set to Status: Current (hides deprecated models)'}">${showingAllStatuses ? 'Status: All' : 'Status: Current'}</span>` : ''}
                     </div>
                     <button type="button" id="aa-fp-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset all</button>
                 </div>
 
                 <div class="aa-panel-scroll">
+                    ${
+                        missingSavedModels.length > 0
+                            ? `<div class="zk-card zk-card--warning" style="padding:8px 10px;">
+                                <div class="zk-row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <span class="zk-hint" style="color:var(--zk-text-1);"><strong>Status: Current</strong> is active — ${missingSavedModels.length} saved model${missingSavedModels.length === 1 ? '' : 's'} not in current table (${escapeHtml(missingSavedModels.slice(0, 3).join(', '))}${missingSavedModels.length > 3 ? `, +${missingSavedModels.length - 3}` : ''}).</span>
+                                    <button type="button" id="aa-fp-show-all-status" class="zk-btn zk-btn--sm">Show all (?status=all)</button>
+                                </div>
+                            </div>`
+                            : ''
+                    }
                     <!-- Presets -->
                     <div class="zk-card">
                         <div class="zk-card__head">
@@ -7188,6 +7545,9 @@ ${'<'}/script>
                 refreshFilters();
             });
 
+            panel.querySelector('#aa-fp-show-all-status')?.addEventListener('click', () => {
+                location.href = buildShowAllStatusesUrl();
+            });
             panel.querySelector('#aa-fp-reset-all').addEventListener('click', () => {
                 const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                 filterState = createDefaultFilterState();
@@ -7761,6 +8121,9 @@ ${'<'}/script>
                 ? filteredModels.filter((m) => m.toLowerCase().includes(searchLower))
                 : filteredModels;
             const filteredOutCount = priorityModels.filter((m) => !filteredLowerSet.has(m.toLowerCase())).length;
+            const prioMissingInCurrent = !IS_EXPORTED_SNAPSHOT && !isShowingAllModelStatuses()
+                ? priorityModels.filter((m) => !Array.from(discoveredModels).some((d) => d.toLowerCase() === m.toLowerCase()))
+                : [];
 
             panel.innerHTML = `
                 <div class="zk-panel-head">
@@ -7774,6 +8137,16 @@ ${'<'}/script>
                 </div>
 
                 <div class="aa-panel-scroll">
+                    ${
+                        prioMissingInCurrent.length > 0
+                            ? `<div class="zk-card zk-card--warning" style="padding:8px 10px;">
+                                <div class="zk-row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <span class="zk-hint" style="color:var(--zk-text-1);"><strong>Status: Current</strong> hides ${prioMissingInCurrent.length} pinned model${prioMissingInCurrent.length === 1 ? '' : 's'} (${escapeHtml(prioMissingInCurrent.slice(0, 3).join(', '))}${prioMissingInCurrent.length > 3 ? `, +${prioMissingInCurrent.length - 3}` : ''}).</span>
+                                    <button type="button" id="aa-prio-show-all-status" class="zk-btn zk-btn--sm">Show all (?status=all)</button>
+                                </div>
+                            </div>`
+                            : ''
+                    }
                     <div class="zk-card zk-card--warning">
                         <div class="zk-card__head">
                             <span class="zk-card__title">Pinned order (top → bottom)</span>
@@ -7864,6 +8237,9 @@ ${'<'}/script>
                 }
             });
 
+            panel.querySelector('#aa-prio-show-all-status')?.addEventListener('click', () => {
+                location.href = buildShowAllStatusesUrl();
+            });
             panel.querySelector('#aa-prio-clear').addEventListener('click', () => {
                 const prev = JSON.stringify(priorityModels);
                 priorityModels = [];
@@ -8067,13 +8443,17 @@ ${'<'}/script>
             const id = String(fieldId || '').toLowerCase();
             if (!id) return false;
             if (id.includes('per-cost') || id.includes('percost')) return false;
+            if (id.includes('non-hallucination')) return false;
             return (
                 id.includes('cost') ||
                 id.includes('price') ||
                 id.includes('latency') ||
                 id.includes('time') ||
                 id.includes('ttft') ||
-                id.includes('duration')
+                id.includes('duration') ||
+                id.includes('reward-hacking') ||
+                id.includes('refusal') ||
+                id.includes('hallucination')
             );
         }
 
@@ -9349,9 +9729,21 @@ ${'<'}/script>
                 }
             }, 300);
 
+            let lastObservedSearch = typeof location !== 'undefined' ? location.search : '';
+            const handleUrlSearchChange = () => {
+                const currentSearch = typeof location !== 'undefined' ? location.search : '';
+                if (currentSearch === lastObservedSearch) return;
+                lastObservedSearch = currentSearch;
+                lastCoreRows = null;
+                lastCoreColumns = '';
+                scheduleSync();
+            };
+            window.addEventListener('popstate', handleUrlSearchChange);
+
             let bodyObsTimer = null;
             const bodyObserver = new MutationObserver(() => {
                 if (isSyncing) return;
+                handleUrlSearchChange();
                 if (bodyObsTimer) return;
                 bodyObsTimer = setTimeout(() => {
                     bodyObsTimer = null;
