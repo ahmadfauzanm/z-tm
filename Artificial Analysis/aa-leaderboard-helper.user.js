@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.8.1
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
+// @version      2.9.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.8.1';
+        const SCRIPT_VERSION = '2.9.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -31,6 +31,7 @@
         const KEYS = {
             showZakki: `${SNAP_PREFIX}show_zakki`,
             hideNative: `${SNAP_PREFIX}hide_native`,
+            compactHeaders: `${SNAP_PREFIX}compact_headers`,
             zakkiFields: `${SNAP_PREFIX}zakki_fields`,
             filterState: `${SNAP_PREFIX}filter_state`,
             filterPresets: `${SNAP_PREFIX}filter_presets`,
@@ -242,6 +243,125 @@
             { id: 'custom:safety-refusal', kind: 'custom', label: 'Safety Refusal', subLabel: '%', tooltip: 'Safety refusal / fallback rate from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
+
+        const COMPACT_FIELD_LABELS = {
+            'custom:aa-cai': 'CAI',
+            'custom:cai': 'F+T Index',
+            'custom:swe-atlas': 'SWE Atlas',
+            'custom:cai-per-cost': 'F+T / $',
+            'custom:cost-per-time': '$ / Min',
+            'custom:avg-tok-min': 'tok/min',
+            'custom:total-tok-out': 'Est. Tokens',
+            'custom:total-parameters': 'Total Params',
+            'custom:active-parameters': 'Active Params',
+            'custom:agent-count': 'Agent Count',
+            'custom:reward-hacking': 'Rew. Hack',
+            'custom:safety-refusal': 'Safety Refusal',
+            'custom:formula': 'Formula',
+            'native:intelligenceIndex': 'AA Intel',
+            'native:frontiercode-2-0': 'FC 2.0',
+            'native:terminalbench-4-0': 'TB 4.0',
+            'native:terminalbench-4-1': 'TB 4.1',
+            'native:intelligenceIndexCostPerTask': 'Cost Task',
+            'native:price1mInputTokens': 'Input $/1M',
+            'native:price1mOutputTokens': 'Output $/1M',
+            'native:cacheHitPrice': 'Cache Hit',
+            'native:cacheWritePrice': 'Cache Write',
+            'native:timePerTask': 'Time Task',
+            'native:outputSpeed': 'Speed tok/s',
+            'native:timeToFirstAnswerToken': 'TTFA (s)',
+            'native:timeToFirstToken': 'TTFT (s)',
+            'native:contextWindowTokens': 'Context Win',
+            'native:isOpenWeights': 'License',
+            'native:actions': 'Analysis',
+        };
+
+        const COMPACT_FIELD_MIN_WIDTHS = {
+            'custom:aa-cai': '62px',
+            'custom:cai': '64px',
+            'custom:swe-atlas': '64px',
+            'custom:cai-per-cost': '64px',
+            'custom:cost-per-time': '62px',
+            'custom:avg-tok-min': '66px',
+            'custom:total-tok-out': '70px',
+            'custom:total-parameters': '68px',
+            'custom:active-parameters': '68px',
+            'custom:agent-count': '60px',
+            'custom:reward-hacking': '64px',
+            'custom:safety-refusal': '66px',
+            'custom:formula': '68px',
+            'native:intelligenceIndex': '60px',
+            'native:frontiercode-2-0': '60px',
+            'native:terminalbench-4-0': '60px',
+            'native:terminalbench-4-1': '60px',
+            'native:intelligenceIndexCostPerTask': '64px',
+            'native:price1mInputTokens': '64px',
+            'native:price1mOutputTokens': '66px',
+            'native:cacheHitPrice': '62px',
+            'native:cacheWritePrice': '62px',
+            'native:timePerTask': '62px',
+            'native:outputSpeed': '64px',
+            'native:timeToFirstAnswerToken': '64px',
+            'native:timeToFirstToken': '62px',
+            'native:contextWindowTokens': '68px',
+            'native:isOpenWeights': '62px',
+            'native:actions': '68px',
+        };
+
+        function getCompactHeaderLabel(fieldMeta) {
+            if (!fieldMeta) return '';
+            return COMPACT_FIELD_LABELS[fieldMeta.id] || fieldMeta.label || '';
+        }
+
+        function splitHeaderWords(text) {
+            const raw = cleanText(text);
+            if (!raw) return [];
+            const out = [];
+            for (const token of raw.split(/\s+/)) {
+                if (!token) continue;
+                if (token.length > 12 && token.includes('-')) {
+                    const parts = token.split('-').filter(Boolean);
+                    parts.forEach((p, idx) => {
+                        out.push(idx < parts.length - 1 ? `${p}-` : p);
+                    });
+                } else {
+                    out.push(token);
+                }
+            }
+            return out;
+        }
+
+        function getEffectiveFieldMinWidth(fieldMeta, isCompact = compactHeaders) {
+            if (!fieldMeta) return '120px';
+            const override = analysisPrefs.widths[fieldMeta.id];
+            if (override) return override + 'px';
+            if (isCompact) return COMPACT_FIELD_MIN_WIDTHS[fieldMeta.id] || '72px';
+            return fieldMeta.minWidth || '120px';
+        }
+
+        function renderZakkiHeaderLabelHtml(fieldMeta, isCompact = compactHeaders) {
+            if (isCompact) {
+                const compactLabel = getCompactHeaderLabel(fieldMeta);
+                const words = splitHeaderWords(compactLabel);
+                const labelHtml = words
+                    .map((w) => `<span class="zk-th-word">${escapeHtml(w)}</span>`)
+                    .join('');
+                const showSub =
+                    fieldMeta.subLabel &&
+                    !compactLabel.toLowerCase().includes(fieldMeta.subLabel.toLowerCase());
+                const subHtml = showSub
+                    ? `<span class="zk-th-sub">${escapeHtml(fieldMeta.subLabel)}</span>`
+                    : '';
+                return `<span class="zk-th-label zk-th-label--compact">${labelHtml}${subHtml}</span>`;
+            }
+            const subHtml = fieldMeta.subLabel
+                ? `<span class="text-[10px] text-muted-foreground font-normal" style="text-wrap:balance">${escapeHtml(fieldMeta.subLabel)}</span>`
+                : '';
+            return `<span class="zk-th-label flex flex-col gap-0.5 min-w-0 text-[11px] leading-tight">
+                    <span style="text-wrap:balance">${escapeHtml(fieldMeta.label)}</span>
+                    ${subHtml}
+                </span>`;
+        }
 
         const NATIVE_GROUP_FALLBACK_ORDER = ['Intelligence', 'Price', 'Speed', 'Latency', 'Features', 'Other'];
         const discoveredNativeGroupOrder = [...NATIVE_GROUP_FALLBACK_ORDER];
@@ -492,6 +612,13 @@
             const stored = safeGetStorage(KEYS.hideNative);
             if (stored !== null) return stored === 'true';
             if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialHideNative === 'boolean') return cfg.initialHideNative;
+            return false;
+        })();
+
+        let compactHeaders = (() => {
+            const stored = safeGetStorage(KEYS.compactHeaders);
+            if (stored !== null) return stored === 'true';
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialCompactHeaders === 'boolean') return cfg.initialCompactHeaders;
             return false;
         })();
 
@@ -1403,6 +1530,70 @@
                     background-color: #f5f7ff !important;
                     color: #1e293b !important;
                     border-right: 1px solid #e0e7ff !important;
+                }
+                .zk-th-btn {
+                    cursor: pointer;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
+                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
+                body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td:first-child {
+                    min-width: 165px !important;
+                    max-width: 190px;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td:first-child {
+                    font-size: 12px;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(1) th[${ATTRS.zakkiSuper}] {
+                    padding: 2px 4px !important;
+                    font-size: 11px !important;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}] {
+                    height: auto !important;
+                    min-height: 36px;
+                    vertical-align: bottom !important;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}] .zk-th-btn {
+                    flex-direction: column !important;
+                    justify-content: flex-end !important;
+                    align-items: center !important;
+                    white-space: normal !important;
+                    padding: 4px 2px 3px !important;
+                    gap: 2px !important;
+                    width: 100%;
+                }
+                body.aa-helper-compact-headers .zk-th-label--compact {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    gap: 0;
+                    font-size: 10px;
+                    line-height: 1.12;
+                    font-weight: 600;
+                    text-align: center;
+                }
+                body.aa-helper-compact-headers .zk-th-word {
+                    display: block;
+                    white-space: nowrap;
+                }
+                body.aa-helper-compact-headers .zk-th-sub {
+                    display: block;
+                    font-size: 9px;
+                    line-height: 1.05;
+                    font-weight: 400;
+                    color: #64748b;
+                    white-space: nowrap;
+                    margin-top: 1px;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}] .zk-th-btn svg {
+                    width: 11px !important;
+                    height: 11px !important;
+                    flex-shrink: 0;
+                }
+                body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td[${ATTRS.zakkiCol}] {
+                    padding: 4px 4px !important;
+                    font-size: 11.5px;
+                    line-height: 1.25;
+                    font-variant-numeric: tabular-nums;
                 }
                 .zk-dnd-item.aa-dnd-over-top {
                     box-shadow: inset 0 2px 0 0 #4f46e5;
@@ -2436,6 +2627,7 @@
             const activeCount = getActiveZakkiFields().length;
             document.body.classList.toggle('aa-helper-zakki-on', showZakki && activeCount > 0);
             document.body.classList.toggle('aa-helper-hide-native', hideNative);
+            document.body.classList.toggle('aa-helper-compact-headers', compactHeaders);
         }
 
         // ---------------------------------------------------------------------
@@ -4583,6 +4775,16 @@
             else th.removeAttribute('aria-sort');
             const btn = th.querySelector('button');
             if (!btn) return;
+            const modeKey = compactHeaders ? 'compact' : 'normal';
+            if (field && th.dataset.zkHeaderMode !== modeKey) {
+                const labelEl = btn.querySelector('.zk-th-label');
+                if (labelEl) {
+                    const tpl = document.createElement('template');
+                    tpl.innerHTML = renderZakkiHeaderLabelHtml(field, compactHeaders);
+                    labelEl.replaceWith(tpl.content.firstElementChild);
+                }
+                th.dataset.zkHeaderMode = modeKey;
+            }
             const svg = btn.querySelector('svg');
             if (svg) {
                 const tpl = document.createElement('template');
@@ -4603,20 +4805,14 @@
                 'text-left align-middle font-medium [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] text-black h-9 p-0 bg-brand-blue-light';
             th.setAttribute('colspan', '1');
             th.setAttribute(ATTRS.zakkiCol, fieldMeta.id);
-            th.style.cssText = `position: sticky; top: 36px; z-index: 20; border-right: 1px solid hsl(var(--neutral-200)); min-width: ${fieldMeta.minWidth}; max-width: 9007199254740991px;`;
+            th.dataset.zkHeaderMode = compactHeaders ? 'compact' : 'normal';
+            th.style.cssText = `position: sticky; top: 36px; z-index: 20; border-right: 1px solid hsl(var(--neutral-200)); min-width: ${getEffectiveFieldMinWidth(fieldMeta)}; max-width: 9007199254740991px;`;
             th.title = fieldMeta.tooltip || fieldMeta.label;
             applyFieldWidth(th, fieldMeta);
 
             const dir = customSortCol === fieldMeta.id ? customSortDir : null;
-            const subHtml = fieldMeta.subLabel
-                ? `<span class="text-[10px] text-muted-foreground font-normal" style="text-wrap:balance">${escapeHtml(fieldMeta.subLabel)}</span>`
-                : '';
-
-            th.innerHTML = `<button type="button" class="inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full" style="cursor:pointer;">
-                <span class="flex flex-col gap-0.5 min-w-0 text-[11px] leading-tight">
-                    <span style="text-wrap:balance">${escapeHtml(fieldMeta.label)}</span>
-                    ${subHtml}
-                </span>
+            th.innerHTML = `<button type="button" class="zk-th-btn inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full" style="cursor:pointer;">
+                ${renderZakkiHeaderLabelHtml(fieldMeta, compactHeaders)}
                 ${createSortIconSvg(dir)}
             </button>`;
 
@@ -4641,7 +4837,7 @@
 
         function applyFieldWidth(el, field) {
             const override = analysisPrefs.widths[field.id];
-            const width = override ? override + 'px' : field.minWidth;
+            const width = getEffectiveFieldMinWidth(field);
             el.style.minWidth = width;
             el.style.width = override ? width : '';
             el.style.maxWidth = override ? width : '9007199254740991px';
@@ -6512,6 +6708,7 @@
 
             const prevShowZakki = showZakki;
             const prevHideNative = hideNative;
+            const prevCompactHeaders = compactHeaders;
             const prevCustomSortCol = customSortCol;
             const prevCustomSortDir = customSortDir;
             let origExpandedModels = getExpandState(table).expanded
@@ -6781,6 +6978,7 @@
                     initialExpandedModels: includeConfig ? origExpandedModels.filter((name) => !allowedModels || allowedModels.has(name)) : [],
                     initialShowZakki: includeConfig ? prevShowZakki : true,
                     initialHideNative: includeConfig ? prevHideNative : false,
+                    initialCompactHeaders: includeConfig ? prevCompactHeaders : false,
                     initialZakkiFields: includeConfig ? {
                         order: [...zakkiFieldsConfig.order],
                         enabled: [...zakkiFieldsConfig.enabled],
@@ -7200,7 +7398,10 @@ ${'<'}/script>
                         <span class="zk-badge zk-badge--accent">${activeFields.length} active</span>
                         <span class="zk-hint">Drag or use arrows to reorder columns</span>
                     </div>
-                    <button type="button" id="aa-zf-reset" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset default</button>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <label class="zk-check" style="padding:2px 6px;white-space:nowrap;" title="Use short 1-word-per-line headers and tighter column widths"><input type="checkbox" id="aa-zf-compact" ${compactHeaders ? 'checked' : ''} />Compact headers</label>
+                        <button type="button" id="aa-zf-reset" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset default</button>
+                    </div>
                 </div>
 
                 <div class="aa-panel-scroll">
@@ -7324,6 +7525,16 @@ ${'<'}/script>
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
             const nextNative = panel.querySelector('.aa-native-field-list');
             if (nextNative && prevNativeTop > 0) nextNative.scrollTop = prevNativeTop;
+
+            const compactCb = panel.querySelector('#aa-zf-compact');
+            if (compactCb) {
+                compactCb.addEventListener('change', () => {
+                    compactHeaders = Boolean(compactCb.checked);
+                    safeSetStorage(KEYS.compactHeaders, String(compactHeaders));
+                    applyBodyStateClasses();
+                    fullSync();
+                });
+            }
 
             panel.querySelector('#aa-zf-reset').addEventListener('click', () => {
                 const prevCfg = JSON.stringify({ zakkiFieldsConfig, customSortCol, customSortDir });
@@ -8543,6 +8754,7 @@ ${'<'}/script>
                 intelligenceIndexVersion: detectIntelligenceIndexVersion(),
                 showZakki: Boolean(showZakki),
                 hideNative: Boolean(hideNative),
+                compactHeaders: Boolean(compactHeaders),
                 zakkiFields: {
                     order: [...zakkiFieldsConfig.order],
                     enabled: [...zakkiFieldsConfig.enabled],
@@ -8568,6 +8780,7 @@ ${'<'}/script>
                 'filterPresets' in parsed ||
                 'showZakki' in parsed ||
                 'hideNative' in parsed ||
+                'compactHeaders' in parsed ||
                 'priorityModels' in parsed ||
                 'filterEnabled' in parsed ||
                 'priorityEnabled' in parsed || 'analysisPrefs' in parsed;
@@ -8584,6 +8797,10 @@ ${'<'}/script>
             if (typeof parsed.hideNative === 'boolean') {
                 hideNative = parsed.hideNative;
                 safeSetStorage(KEYS.hideNative, String(hideNative));
+            }
+            if (typeof parsed.compactHeaders === 'boolean') {
+                compactHeaders = parsed.compactHeaders;
+                safeSetStorage(KEYS.compactHeaders, String(compactHeaders));
             }
             if (parsed.zakkiFields && typeof parsed.zakkiFields === 'object') {
                 zakkiFieldsConfig = normalizeZakkiFieldsConfig(parsed.zakkiFields);
@@ -8641,6 +8858,8 @@ ${'<'}/script>
             if (rawShowZakki !== null) showZakki = rawShowZakki !== 'false';
             const rawHideNative = safeGetStorage(KEYS.hideNative);
             if (rawHideNative !== null) hideNative = rawHideNative === 'true';
+            const rawCompactHeaders = safeGetStorage(KEYS.compactHeaders);
+            if (rawCompactHeaders !== null) compactHeaders = rawCompactHeaders === 'true';
             const rawFields = safeGetStorage(KEYS.zakkiFields);
             if (rawFields) {
                 try { zakkiFieldsConfig = normalizeZakkiFieldsConfig(JSON.parse(rawFields)); } catch { /* ignore */ }
@@ -10131,6 +10350,14 @@ ${'<'}/script>
                 updateFloatingUI();
             });
 
+            const compactBtn = mkSwitch('aa-helper-compact-toggle-btn', 'Compact', 'Toggle compact 1-word-per-line Zakki headers and tighter column widths', async () => {
+                if (isBusy) return;
+                compactHeaders = !compactHeaders;
+                safeSetStorage(KEYS.compactHeaders, String(compactHeaders));
+                applyBodyStateClasses();
+                await fullSync();
+            });
+
             const fieldsBtn = mkBtn('aa-helper-fields-btn', 'Configure and reorder columns inside Zakki group (Alt+Shift+Z)', () => {
                 if (!isBusy) openPanel('fields', fieldsBtn);
             });
@@ -10242,7 +10469,7 @@ ${'<'}/script>
 
             const viewGroup = document.createElement('div');
             viewGroup.className = 'aa-tb-group';
-            viewGroup.append(expandBtn, zakkiToggleBtn, hideNativeBtn);
+            viewGroup.append(expandBtn, zakkiToggleBtn, hideNativeBtn, compactBtn);
 
             const toolsGroup = document.createElement('div');
             toolsGroup.className = 'aa-tb-group';
@@ -10437,6 +10664,7 @@ ${'<'}/script>
             const expandBtn = document.getElementById('aa-helper-expand-btn');
             const zakkiBtn = document.getElementById('aa-helper-zakki-toggle-btn');
             const nativeBtn = document.getElementById('aa-helper-native-toggle-btn');
+            const compactBtn = document.getElementById('aa-helper-compact-toggle-btn');
             const fieldsBtn = document.getElementById('aa-helper-fields-btn');
             const filterToggleBtn = document.getElementById('aa-helper-filter-toggle-btn');
             const filterBtn = document.getElementById('aa-helper-filter-btn');
@@ -10477,7 +10705,7 @@ ${'<'}/script>
                 }
             }
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, syncMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, compactBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, syncMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
             if (syncMenuBtn) {
@@ -10523,6 +10751,7 @@ ${'<'}/script>
 
             zakkiBtn.setAttribute('aria-checked', String(showZakki));
             nativeBtn.setAttribute('aria-checked', String(hideNative));
+            if (compactBtn) compactBtn.setAttribute('aria-checked', String(compactHeaders));
 
             const activeFieldCount = getActiveZakkiFields().length;
             setBtnWithBadge(fieldsBtn, 'Fields', activeFieldCount > 0 ? activeFieldCount : null);

@@ -35,6 +35,9 @@ async function runRegressionSuite(source, env = {}) {
         'normalizeGitHubSyncConfig','encodeRepoPath','utf8ToBase64','base64ToUtf8','compareSemver','parseUserscriptVersion',
         'setGitHubSyncConfig: (v) => { githubSyncConfig = normalizeGitHubSyncConfig(v); }',
         'pullConfigFromGitHub','pushConfigToGitHub','checkScriptUpdateFromGitHub',
+        'getCompactHeaderLabel','splitHeaderWords','getEffectiveFieldMinWidth','renderZakkiHeaderLabelHtml',
+        'getCompactHeaders: () => compactHeaders',
+        'setCompactHeaders: (v) => { compactHeaders = Boolean(v); }',
         'getPriorityModels: () => priorityModels','getHideNative: () => hideNative',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
@@ -422,10 +425,10 @@ async function runRegressionSuite(source, env = {}) {
     mockRoutes.set('https://api.github.com/repos/ahmadfauzanm/z-tampermonkey/contents/Artificial%20Analysis/aa-leaderboard-helper.user.js?ref=main', () => ({
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({ content: api.utf8ToBase64('// ==UserScript==\n// @version 2.9.0\n// ==/UserScript==') }),
+        text: async () => JSON.stringify({ content: api.utf8ToBase64('// ==UserScript==\n// @version 9.9.0\n// ==/UserScript==') }),
     }));
     const upd = await api.checkScriptUpdateFromGitHub({ silent: true });
-    check('checkScriptUpdateFromGitHub detects newer remote version', upd && upd.remoteVersion === '2.9.0' && upd.hasUpdate === true);
+    check('checkScriptUpdateFromGitHub detects newer remote version', upd && upd.remoteVersion === '9.9.0' && upd.hasUpdate === true);
 
     return {passed,skipped};
 }
@@ -498,6 +501,67 @@ test('GM Storage Cloud Sync & localStorage migration', () => {
     api.safeRemoveStorage(api.KEYS.hideNative);
     assert.equal(gmStore.has(api.KEYS.hideNative), false);
     assert.equal(localStore.has(api.KEYS.hideNative), false);
+});
+
+test('Compact 1-word-per-line header helpers & persistence', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    assert.match(source, /body\.aa-helper-compact-headers[\s\S]*?height:\s*auto\s*!important;/);
+    assert.match(source, /body\.aa-helper-compact-headers[\s\S]*?flex-direction:\s*column\s*!important;/);
+    assert.match(source, /body\.aa-helper-compact-headers\s+\.zk-th-word\s*\{\s*display:\s*block;\s*white-space:\s*nowrap;\s*\}/);
+    assert.match(source, /initialCompactHeaders:\s*includeConfig\s*\?\s*prevCompactHeaders\s*:\s*false/);
+
+    const marker = '        init();';
+    const hooks = [
+        'getCompactHeaderLabel', 'splitHeaderWords', 'getEffectiveFieldMinWidth', 'renderZakkiHeaderLabelHtml',
+        'getFieldMeta', 'exportUserConfigObject', 'importUserConfigObject', 'reloadStateFromStorage',
+        'KEYS', 'safeSetStorage',
+        'getCompactHeaders: () => compactHeaders',
+        'setCompactHeaders: (v) => { compactHeaders = Boolean(v); }',
+        'setAnalysisWidth: (id, w) => { analysisPrefs.widths[id] = w; }',
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    const store = new Map();
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', instrumented)((v) => { api = v; }, localStorage, { warn() {}, error() {}, log() {} });
+
+    // Default off
+    assert.equal(api.getCompactHeaders(), false);
+    // Word splitting rules
+    assert.deepEqual(api.splitHeaderWords('AA Intelligence Index'), ['AA', 'Intelligence', 'Index']);
+    assert.deepEqual(api.splitHeaderWords('F+T Index'), ['F+T', 'Index']);
+    assert.deepEqual(api.splitHeaderWords('Terminal-Bench-Science'), ['Terminal-', 'Bench-', 'Science']);
+    // Compact aliases & widths
+    const intel = api.getFieldMeta('native:intelligenceIndex');
+    assert.equal(api.getCompactHeaderLabel(intel), 'AA Intel');
+    assert.equal(api.getEffectiveFieldMinWidth(intel, false), '150px');
+    assert.equal(api.getEffectiveFieldMinWidth(intel, true), '60px');
+    // Manual width override always wins
+    api.setAnalysisWidth('native:intelligenceIndex', 110);
+    assert.equal(api.getEffectiveFieldMinWidth(intel, true), '110px');
+    // 1-word-per-line HTML rendering + non-redundant subLabel
+    const html = api.renderZakkiHeaderLabelHtml(intel, true);
+    assert.equal(html, '<span class="zk-th-label zk-th-label--compact"><span class="zk-th-word">AA</span><span class="zk-th-word">Intel</span></span>');
+    const tokMin = api.getFieldMeta('custom:avg-tok-min');
+    const tokMinHtml = api.renderZakkiHeaderLabelHtml(tokMin, true);
+    assert.equal(tokMinHtml.includes('zk-th-sub'), false); // 'tok/min' already in label
+    const totalP = api.getFieldMeta('custom:total-parameters');
+    const totalPHtml = api.renderZakkiHeaderLabelHtml(totalP, true);
+    assert.equal(totalPHtml.includes('<span class="zk-th-sub">B</span>'), true);
+    // Export / import / reload roundtrip
+    api.setCompactHeaders(true);
+    const exported = api.exportUserConfigObject();
+    assert.equal(exported.compactHeaders, true);
+    api.setCompactHeaders(false);
+    api.importUserConfigObject(exported);
+    assert.equal(api.getCompactHeaders(), true);
+    api.safeSetStorage(api.KEYS.compactHeaders, 'false');
+    api.reloadStateFromStorage();
+    assert.equal(api.getCompactHeaders(), false);
 });
 
 test('Sync popover menu has full CSS parity with Export popover menu', () => {
