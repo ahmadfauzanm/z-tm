@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.10.0
+// @version      2.10.1
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.10.0';
+        const SCRIPT_VERSION = '2.10.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -244,38 +244,6 @@
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
 
-        const COMPACT_FIELD_LABELS = {
-            'custom:aa-cai': 'CAI',
-            'custom:cai': 'F+T Index',
-            'custom:swe-atlas': 'SWE Atlas',
-            'custom:cai-per-cost': 'F+T / $',
-            'custom:cost-per-time': '$ / Min',
-            'custom:avg-tok-min': 'tok/min',
-            'custom:total-tok-out': 'Est. Tokens',
-            'custom:total-parameters': 'Total Params',
-            'custom:active-parameters': 'Active Params',
-            'custom:agent-count': 'Agent Count',
-            'custom:reward-hacking': 'Rew. Hack',
-            'custom:safety-refusal': 'Safety Refusal',
-            'custom:formula': 'Formula',
-            'native:intelligenceIndex': 'AA Intel',
-            'native:frontiercode-2-0': 'FC 2.0',
-            'native:terminalbench-4-0': 'TB 4.0',
-            'native:terminalbench-4-1': 'TB 4.1',
-            'native:intelligenceIndexCostPerTask': 'Cost Task',
-            'native:price1mInputTokens': 'Input $/1M',
-            'native:price1mOutputTokens': 'Output $/1M',
-            'native:cacheHitPrice': 'Cache Hit',
-            'native:cacheWritePrice': 'Cache Write',
-            'native:timePerTask': 'Time Task',
-            'native:outputSpeed': 'Speed tok/s',
-            'native:timeToFirstAnswerToken': 'TTFA (s)',
-            'native:timeToFirstToken': 'TTFT (s)',
-            'native:contextWindowTokens': 'Context Win',
-            'native:isOpenWeights': 'License',
-            'native:actions': 'Analysis',
-        };
-
         const COMPACT_FIELD_MIN_WIDTHS = {
             'custom:aa-cai': '62px',
             'custom:cai': '64px',
@@ -310,7 +278,7 @@
 
         function getCompactHeaderLabel(fieldMeta) {
             if (!fieldMeta) return '';
-            return COMPACT_FIELD_LABELS[fieldMeta.id] || fieldMeta.label || '';
+            return fieldMeta.label || '';
         }
 
         function splitHeaderWords(text) {

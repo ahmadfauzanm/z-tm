@@ -543,20 +543,21 @@ test('Compact 1-word-per-line header helpers & persistence', () => {
     assert.deepEqual(api.splitHeaderWords('AA Intelligence Index'), ['AA', 'Intelligence', 'Index']);
     assert.deepEqual(api.splitHeaderWords('F+T Index'), ['F+T', 'Index']);
     assert.deepEqual(api.splitHeaderWords('Terminal-Bench-Science'), ['Terminal-', 'Bench-', 'Science']);
-    // Compact aliases & widths
+    // Full label preserved (no shortening) + compact widths
     const intel = api.getFieldMeta('native:intelligenceIndex');
-    assert.equal(api.getCompactHeaderLabel(intel), 'AA Intel');
+    assert.equal(api.getCompactHeaderLabel(intel), 'AA Intelligence Index');
     assert.equal(api.getEffectiveFieldMinWidth(intel, false), '150px');
     assert.equal(api.getEffectiveFieldMinWidth(intel, true), '60px');
     // Manual width override always wins
     api.setAnalysisWidth('native:intelligenceIndex', 110);
     assert.equal(api.getEffectiveFieldMinWidth(intel, true), '110px');
-    // 1-word-per-line HTML rendering + non-redundant subLabel
+    // 1-word-per-line HTML rendering with full label + subLabel preserved
     const html = api.renderZakkiHeaderLabelHtml(intel, true);
-    assert.equal(html, '<span class="zk-th-label zk-th-label--compact"><span class="zk-th-word">AA</span><span class="zk-th-word">Intel</span></span>');
+    assert.equal(html, '<span class="zk-th-label zk-th-label--compact"><span class="zk-th-word">AA</span><span class="zk-th-word">Intelligence</span><span class="zk-th-word">Index</span></span>');
     const tokMin = api.getFieldMeta('custom:avg-tok-min');
     const tokMinHtml = api.renderZakkiHeaderLabelHtml(tokMin, true);
-    assert.equal(tokMinHtml.includes('zk-th-sub'), false); // 'tok/min' already in label
+    assert.equal(tokMinHtml.includes('<span class="zk-th-word">Average</span>'), true);
+    assert.equal(tokMinHtml.includes('<span class="zk-th-sub">tok/min</span>'), true);
     const totalP = api.getFieldMeta('custom:total-parameters');
     const totalPHtml = api.renderZakkiHeaderLabelHtml(totalP, true);
     assert.equal(totalPHtml.includes('<span class="zk-th-sub">B</span>'), true);
