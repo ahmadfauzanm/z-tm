@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.8.0
+// @version      2.8.1
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.8.0';
+        const SCRIPT_VERSION = '2.8.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1303,7 +1303,8 @@
                 #aa-helper-panel,
                 #aa-helper-toast-container,
                 #aa-helper-chips-bar,
-                #aa-helper-export-menu {
+                #aa-helper-export-menu,
+                #aa-helper-sync-menu {
                     --zk-bg: #ffffff;
                     --zk-surface: #f8fafc;
                     --zk-surface-2: #f1f5f9;
@@ -1337,12 +1338,14 @@
                 #aa-helper-panel *,
                 #aa-helper-toast-container *,
                 #aa-helper-chips-bar *,
-                #aa-helper-export-menu * {
+                #aa-helper-export-menu *,
+                #aa-helper-sync-menu * {
                     box-sizing: border-box;
                 }
                 #aa-helper-bar [hidden],
                 #aa-helper-panel [hidden],
-                #aa-helper-export-menu [hidden] {
+                #aa-helper-export-menu [hidden],
+                #aa-helper-sync-menu [hidden] {
                     display: none !important;
                 }
                 #aa-helper-panel input[type="checkbox"],
@@ -1496,7 +1499,8 @@
                 #aa-helper-panel textarea:focus-visible,
                 #aa-helper-panel summary:focus-visible,
                 #aa-helper-chips-bar button:focus-visible,
-                #aa-helper-export-menu button:focus-visible {
+                #aa-helper-export-menu button:focus-visible,
+                #aa-helper-sync-menu button:focus-visible {
                     outline: none;
                     box-shadow: var(--zk-ring);
                 }
@@ -2045,8 +2049,9 @@
                     to { transform: rotate(360deg); }
                 }
 
-                /* Export Popover Menu */
-                #aa-helper-export-menu.zk-menu {
+                /* Export & Sync Popover Menus */
+                #aa-helper-export-menu.zk-menu,
+                #aa-helper-sync-menu.zk-menu {
                     position: fixed;
                     z-index: 10002;
                     min-width: 230px;
@@ -2059,7 +2064,11 @@
                     flex-direction: column;
                     gap: 2px;
                 }
-                #aa-helper-export-menu.zk-menu.is-open {
+                #aa-helper-sync-menu.zk-menu {
+                    min-width: 240px;
+                }
+                #aa-helper-export-menu.zk-menu.is-open,
+                #aa-helper-sync-menu.zk-menu.is-open {
                     display: flex;
                 }
                 .zk-menu__item {
@@ -10480,6 +10489,7 @@ ${'<'}/script>
                 } else {
                     syncMenuBtn.textContent = 'Sync ▾';
                 }
+                syncMenuBtn.classList.toggle('is-active', syncMenuOpen);
             }
 
             const panel = document.getElementById('aa-helper-panel');

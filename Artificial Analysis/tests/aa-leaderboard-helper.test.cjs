@@ -499,3 +499,14 @@ test('GM Storage Cloud Sync & localStorage migration', () => {
     assert.equal(gmStore.has(api.KEYS.hideNative), false);
     assert.equal(localStore.has(api.KEYS.hideNative), false);
 });
+
+test('Sync popover menu has full CSS parity with Export popover menu', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    assert.match(source, /#aa-helper-export-menu,\s*\r?\n\s*#aa-helper-sync-menu\s*\{/);
+    assert.match(source, /#aa-helper-export-menu \*,\s*\r?\n\s*#aa-helper-sync-menu \*\s*\{/);
+    assert.match(source, /#aa-helper-export-menu \[hidden\],\s*\r?\n\s*#aa-helper-sync-menu \[hidden\]\s*\{/);
+    assert.match(source, /#aa-helper-export-menu button:focus-visible,\s*\r?\n\s*#aa-helper-sync-menu button:focus-visible\s*\{/);
+    assert.match(source, /#aa-helper-export-menu\.zk-menu,\s*\r?\n\s*#aa-helper-sync-menu\.zk-menu\s*\{[\s\S]*?position:\s*fixed;[\s\S]*?display:\s*none;/);
+    assert.match(source, /#aa-helper-export-menu\.zk-menu\.is-open,\s*\r?\n\s*#aa-helper-sync-menu\.zk-menu\.is-open\s*\{\s*display:\s*flex;\s*\}/);
+    assert.match(source, /syncMenuBtn\.classList\.toggle\('is-active',\s*syncMenuOpen\);/);
+});
