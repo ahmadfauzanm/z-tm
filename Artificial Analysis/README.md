@@ -1,6 +1,18 @@
-# Artificial Analysis Leaderboard Helper — 2.6.1
+# Artificial Analysis Leaderboard Helper — 2.7.0
 
-This release adds **Intelligence Index version reporting** across all exports, a dedicated **Active Model Name Rules** list, an **Active Filter Rules Summary**, and fixes menu bugs in Numeric Ranges and Active Parameter chips.
+This release adds **simultaneous per-model Include & Exclude rules** in `Filters → Model names`, **Preset Summary / Preview** with a `Modified` indicator, and fixes a crash in the Filter Chips bar (`splitRules.otherNumericRules`).
+
+## 2.7.0 — Per-Model Include/Exclude, Preset Preview & Filter Chips Fix
+
+- **Simultaneous per-model `Include` & `Exclude` rules:**
+  - Each selected model in `Filters → Model names` now stores its own `mode` (`include` or `exclude`, falling back cleanly to `filterState.manual.includeMode` for legacy presets).
+  - The `Add as: Include | Exclude` segmented control sets the rule for newly checked models without overwriting existing selections.
+  - Clicking the rule badge (`INC·OR`, `INC·AND`, `EXC`) on any chip in the **Active rules** list toggles that individual model between `Include` and `Exclude` in one click.
+  - Summary badges, Active Filter Rules summary, and Filter Chips bar display mixed counts cleanly (e.g. `2 INC · 1 EXC`).
+- **Preset Summary / Preview & `Modified` indicator:**
+  - `Filters → Presets` now displays a concise summary of the active saved preset (`Creators`, `Variants`, `License`, `Models`, `Params`, `Numeric`, `Special`) plus option tooltips and a **`Modified`** badge whenever filters diverge from the loaded preset.
+- **Bug fix:**
+  - Fixed `renderFilterChipsBar()` referencing `splitRules.otherRules` instead of `splitRules.otherNumericRules`, which previously threw and prevented the Filter Chips bar from rendering when filters were enabled.
 
 ## 2.6.1 — Export Index Version Info, Active Model Rules List & Menu Bug Fixes
 

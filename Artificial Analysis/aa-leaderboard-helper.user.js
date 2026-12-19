@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.6.1
+// @version      2.7.0
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, Status: Current awareness, param size buckets), Priority Models, Tampermonkey Cloud Sync (GM storage), Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
@@ -587,7 +587,12 @@
                     items: Array.isArray(raw.manual?.items)
                         ? raw.manual.items
                               .filter((it) => it && typeof it.name === 'string' && it.name.trim())
-                              .map((it) => ({ name: it.name.trim(), enabled: it.enabled !== false, ...(it.matchMode === 'exact' ? { matchMode: 'exact' } : {}) }))
+                              .map((it) => ({
+                                  name: it.name.trim(),
+                                  enabled: it.enabled !== false,
+                                  ...(it.matchMode === 'exact' ? { matchMode: 'exact' } : {}),
+                                  ...(it.mode === 'include' || it.mode === 'exclude' ? { mode: it.mode } : {}),
+                              }))
                         : [],
                 },
                 numericRules: normalizeNumericRules(raw.numericRules),
@@ -2766,12 +2771,12 @@
             if (filterState.license.mode !== 'all') {
                 lines.push(`License (${filterState.license.combinator.toUpperCase()}): ${filterState.license.mode}`);
             }
-            const enabledManual = (filterState.manual.items || []).filter((i) => i && i.enabled);
-            if (enabledManual.length > 0) {
-                const modeLabel = filterState.manual.includeMode === 'exclude'
-                    ? 'EXCLUDE'
-                    : `INCLUDE • ${filterState.manual.combinator.toUpperCase()}`;
-                lines.push(`Model names (${modeLabel}): ${enabledManual.length} model(s)`);
+            const { includeItems, excludeItems } = getSplitManualItems(filterState.manual);
+            if (includeItems.length > 0 || excludeItems.length > 0) {
+                const parts = [];
+                if (includeItems.length > 0) parts.push(`${includeItems.length} INCLUDE (${(filterState.manual.combinator || 'or').toUpperCase()})`);
+                if (excludeItems.length > 0) parts.push(`${excludeItems.length} EXCLUDE`);
+                lines.push(`Model names: ${parts.join(' + ')}`);
             }
             const paramRules = (filterState.numericRules || []).filter((r) => r && r.enabled && PARAMETER_FIELDS.has(r.fieldId));
             if (paramRules.length > 0) {
@@ -4972,11 +4977,33 @@
             return knownLowerSet.has(needle) ? modelLower === needle : modelLower.includes(needle);
         }
 
+        function getManualItemMode(item, fallbackMode = filterState.manual.includeMode) {
+            if (item && (item.mode === 'include' || item.mode === 'exclude')) return item.mode;
+            return fallbackMode === 'exclude' ? 'exclude' : 'include';
+        }
+
+        function getSplitManualItems(manual = filterState.manual) {
+            const includeItems = [];
+            const excludeItems = [];
+            const fallback = manual?.includeMode === 'exclude' ? 'exclude' : 'include';
+            for (const item of manual?.items || []) {
+                if (!item || !item.enabled) continue;
+                if (getManualItemMode(item, fallback) === 'exclude') excludeItems.push(item);
+                else includeItems.push(item);
+            }
+            return { includeItems, excludeItems };
+        }
+
+        function matchesManualItems(items, modelName, knownLowerSet) {
+            if (!items || items.length === 0) return false;
+            const lower = (modelName || '').toLowerCase();
+            return items.some((item) => item.matchMode === 'exact' ? lower === item.name.toLowerCase() : matchesModelNeedle(modelName, item.name, knownLowerSet));
+        }
+
         function matchesManualNameList(modelName, knownLowerSet) {
             const enabled = filterState.manual.items.filter((it) => it.enabled);
             if (enabled.length === 0) return null;
-            const lower = (modelName || '').toLowerCase();
-            return enabled.some((item) => item.matchMode === 'exact' ? lower === item.name.toLowerCase() : matchesModelNeedle(modelName, item.name, knownLowerSet));
+            return matchesManualItems(enabled, modelName, knownLowerSet);
         }
         function matchesSpecialCase(modelName, variantCats, variantName, knownLowerSet) {
             const rules = filterState.specialCases.filter((it) => it.enabled);
@@ -5040,9 +5067,11 @@
 
             const creatorActive = filterState.creators.mode === 'custom';
             const variantActive = filterState.variants.mode === 'custom';
-            const manualHit = matchesManualNameList(modelName, knownLowerSet);
-            const manualIncludeActive = manualHit !== null && filterState.manual.includeMode === 'include';
-            const manualExcludeActive = manualHit !== null && filterState.manual.includeMode === 'exclude';
+            const { includeItems, excludeItems } = getSplitManualItems(filterState.manual);
+            const manualIncludeActive = includeItems.length > 0;
+            const manualExcludeActive = excludeItems.length > 0;
+            const manualIncludeHit = manualIncludeActive ? matchesManualItems(includeItems, modelName, knownLowerSet) : false;
+            const manualExcludeHit = manualExcludeActive ? matchesManualItems(excludeItems, modelName, knownLowerSet) : false;
 
             const facetActive = creatorActive || variantActive;
             const creatorPass = !creatorActive || filterState.creators.selected.includes(creator);
@@ -5057,7 +5086,7 @@
             let hasOtherPositive = facetActive;
 
             if (manualIncludeActive) {
-                pass = !hasOtherPositive ? manualHit : filterState.manual.combinator === 'and' ? pass && manualHit : pass || manualHit;
+                pass = !hasOtherPositive ? manualIncludeHit : filterState.manual.combinator === 'and' ? pass && manualIncludeHit : pass || manualIncludeHit;
                 hasOtherPositive = true;
             }
 
@@ -5081,7 +5110,7 @@
                 hasOtherPositive = true;
             }
 
-            return pass && (!manualExcludeActive || !manualHit);
+            return pass && (!manualExcludeActive || !manualExcludeHit);
         }
         function countActiveFilterSections() {
             let count = 0;
@@ -7381,7 +7410,7 @@ ${'<'}/script>
             return Array.from(byName.values()).filter((item) => (!selectedOnly || item.enabled) && words.every((word) => item.name.toLowerCase().includes(word))).sort((a,b) => a.name.localeCompare(b.name, undefined, {sensitivity:'base'}));
         }
 
-        function setManualModelSelection(items, choices, enabled) {
+        function setManualModelSelection(items, choices, enabled, itemMode = null) {
             const result = items.map((item) => ({...item}));
             const index = new Map();
             result.forEach((item,i) => { const key = item.name.toLowerCase(); if (!index.has(key)) index.set(key,[]); index.get(key).push(i); });
@@ -7392,10 +7421,16 @@ ${'<'}/script>
                     for (const i of positions) {
                         result[i].enabled = enabled;
                         if (enabled && choice.known) result[i].matchMode = 'exact';
+                        if (enabled && (itemMode === 'include' || itemMode === 'exclude')) result[i].mode = itemMode;
                     }
                 } else if (enabled) {
                     index.set(key,[result.length]);
-                    result.push({name:choice.name,enabled:true,...(choice.known ? {matchMode:'exact'} : {})});
+                    result.push({
+                        name: choice.name,
+                        enabled: true,
+                        ...(choice.known ? { matchMode: 'exact' } : {}),
+                        ...(itemMode === 'include' || itemMode === 'exclude' ? { mode: itemMode } : {}),
+                    });
                 }
             }
             return result;
@@ -7415,22 +7450,28 @@ ${'<'}/script>
             if (enabledItems.length === 0) {
                 return '<div class="zk-empty" style="padding:6px 8px;">No model name rules selected yet.</div>';
             }
-            const isExclude = filterState.manual.includeMode === 'exclude';
-            const ruleTag = isExclude ? 'EXCLUDE' : `INCLUDE • ${(filterState.manual.combinator || 'or').toUpperCase()}`;
-            const badgeClass = isExclude ? 'zk-badge--warning' : 'zk-badge--success';
+            const { includeItems, excludeItems } = getSplitManualItems(filterState.manual);
+            const comb = (filterState.manual.combinator || 'or').toUpperCase();
+            const summaryParts = [];
+            if (includeItems.length > 0) summaryParts.push(`<span class="zk-badge zk-badge--success">${includeItems.length} INC • ${comb}</span>`);
+            if (excludeItems.length > 0) summaryParts.push(`<span class="zk-badge zk-badge--warning">${excludeItems.length} EXC</span>`);
             return `
                 <div class="zk-card__head" style="margin-bottom:4px;">
-                    <span class="zk-hint" style="font-weight:600;color:var(--zk-text);">Active rules (${enabledItems.length})</span>
-                    <span class="zk-badge ${badgeClass}">${escapeHtml(ruleTag)}</span>
+                    <span class="zk-hint" style="font-weight:600;color:var(--zk-text);">Active rules (${enabledItems.length}) — click badge to toggle INC/EXC</span>
+                    <div class="zk-card__actions" style="gap:4px;">${summaryParts.join('')}</div>
                 </div>
-                <div style="max-height:110px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:5px;">
+                <div style="max-height:115px;overflow-y:auto;display:flex;flex-wrap:wrap;gap:5px;">
                     ${enabledItems
                         .map((item) => {
-                            const matchBadge = item.matchMode === 'exact' ? '' : '<span class="zk-hint" style="font-size:10px;">(keyword)</span>';
-                            return `<span class="aa-filter-chip" style="padding:2px 7px;" title="${escapeHtml(item.name)} — ${escapeHtml(ruleTag)}">
+                            const mode = getManualItemMode(item);
+                            const isExc = mode === 'exclude';
+                            const badgeClass = isExc ? 'zk-badge--warning' : 'zk-badge--success';
+                            const badgeText = isExc ? 'EXC' : `INC·${comb}`;
+                            const matchBadge = item.matchMode === 'exact' ? '' : '<span class="zk-hint" style="font-size:10px;">(kw)</span>';
+                            return `<span class="aa-filter-chip" style="padding:2px 7px;" title="${escapeHtml(item.name)} — ${isExc ? 'EXCLUDE' : 'INCLUDE (' + comb + ')'}">
                                 <span>${escapeHtml(item.name)}</span>
                                 ${matchBadge}
-                                <span class="zk-badge ${badgeClass}" style="font-size:10px;padding:0 5px;">${isExclude ? 'EXC' : (filterState.manual.combinator || 'or').toUpperCase()}</span>
+                                <button type="button" class="zk-badge ${badgeClass} aa-fp-manual-chip-toggle" data-model="${escapeHtml(item.name)}" style="font-size:10px;padding:0 5px;border:none;cursor:pointer;" title="Click to switch ${escapeHtml(item.name)} to ${isExc ? 'Include' : 'Exclude'}">${badgeText}</button>
                                 <button type="button" class="aa-fp-manual-chip-rm" data-model="${escapeHtml(item.name)}" aria-label="Remove ${escapeHtml(item.name)}">×</button>
                             </span>`;
                         })
@@ -7460,10 +7501,59 @@ ${'<'}/script>
             if (resEl) resEl.textContent = choices.length + ' matching results';
             const summaryBadge = panel.querySelector('#aa-fp-manual-summary-badge');
             if (summaryBadge) {
-                const isExclude = filterState.manual.includeMode === 'exclude';
-                const modeShort = isExclude ? 'EXC' : `INC·${(filterState.manual.combinator || 'or').toUpperCase()}`;
-                summaryBadge.textContent = selected > 0 ? `${selected} (${modeShort})` : 'None';
-                summaryBadge.className = `zk-badge ${selected > 0 ? (isExclude ? 'zk-badge--warning' : 'zk-badge--accent') : 'zk-badge--neutral'}`;
+                const { includeItems, excludeItems } = getSplitManualItems(filterState.manual);
+                if (selected === 0) {
+                    summaryBadge.textContent = 'None';
+                    summaryBadge.className = 'zk-badge zk-badge--neutral';
+                } else if (includeItems.length > 0 && excludeItems.length > 0) {
+                    summaryBadge.textContent = `${includeItems.length} INC · ${excludeItems.length} EXC`;
+                    summaryBadge.className = 'zk-badge zk-badge--accent';
+                } else if (excludeItems.length > 0) {
+                    summaryBadge.textContent = `${excludeItems.length} (EXC)`;
+                    summaryBadge.className = 'zk-badge zk-badge--warning';
+                } else {
+                    summaryBadge.textContent = `${includeItems.length} (INC·${(filterState.manual.combinator || 'or').toUpperCase()})`;
+                    summaryBadge.className = 'zk-badge zk-badge--accent';
+                }
+            }
+        }
+
+        function summarizePresetState(rawPreset) {
+            const st = normalizeFilterState(rawPreset);
+            const parts = [];
+            if (st.creators.mode === 'custom') {
+                const c = st.creators.selected;
+                parts.push(`Creators: ${c.length <= 2 ? (c.join(', ') || 'None') : c.length}`);
+            }
+            if (st.variants.mode === 'custom') {
+                const v = st.variants.selected;
+                parts.push(`Variants: ${v.length <= 3 ? (v.join(', ') || 'None') : `${v.length} selected`}`);
+            }
+            if (st.license.mode !== 'all') {
+                parts.push(`License: ${st.license.mode}`);
+            }
+            const { includeItems, excludeItems } = getSplitManualItems(st.manual);
+            if (includeItems.length > 0 || excludeItems.length > 0) {
+                const mParts = [];
+                if (includeItems.length > 0) mParts.push(`${includeItems.length} INC`);
+                if (excludeItems.length > 0) mParts.push(`${excludeItems.length} EXC`);
+                parts.push(`Models: ${mParts.join(', ')}`);
+            }
+            const paramCount = st.numericRules.filter((r) => r.enabled && PARAMETER_FIELDS.has(r.fieldId)).length;
+            if (paramCount > 0) parts.push(`Params: ${paramCount}`);
+            const numCount = st.numericRules.filter((r) => r.enabled && !PARAMETER_FIELDS.has(r.fieldId)).length;
+            if (numCount > 0) parts.push(`Numeric: ${numCount}`);
+            const spCount = st.specialCases.filter((s) => s.enabled).length;
+            if (spCount > 0) parts.push(`Special: ${spCount}`);
+            return parts.length > 0 ? parts.join(' • ') : 'No active filters (All models)';
+        }
+
+        function isPresetModified(presetState, currentState = filterState) {
+            if (!presetState) return false;
+            try {
+                return JSON.stringify(normalizeFilterState(presetState)) !== JSON.stringify(normalizeFilterState(currentState));
+            } catch {
+                return false;
             }
         }
 
@@ -7540,22 +7630,30 @@ ${'<'}/script>
                     <div class="zk-card">
                         <div class="zk-card__head">
                             <span class="zk-card__title">Presets</span>
-                            ${activePresetName && presets[activePresetName] ? `<span class="zk-badge zk-badge--accent">${escapeHtml(activePresetName)}</span>` : ''}
+                            <div class="zk-card__actions" style="gap:4px;">
+                                ${activePresetName && presets[activePresetName] ? `<span class="zk-badge zk-badge--accent">${escapeHtml(activePresetName)}</span>` : ''}
+                                ${activePresetName && presets[activePresetName] && isPresetModified(presets[activePresetName], filterState) ? '<span class="zk-badge zk-badge--warning" title="Filters changed since loading this preset — click Save to update">Modified</span>' : ''}
+                            </div>
                         </div>
                         <div class="zk-row">
                             <select id="aa-fp-preset-select" class="zk-select" style="flex:1;min-width:140px;">
                                 <option value="">-- Select preset --</option>
                                 ${presetNames
-                                    .map(
-                                        (name) =>
-                                            `<option value="${escapeHtml(name)}" ${activePresetName === name ? 'selected' : ''}>${escapeHtml(name)}</option>`
-                                    )
+                                    .map((name) => {
+                                        const summary = summarizePresetState(presets[name]);
+                                        return `<option value="${escapeHtml(name)}" title="${escapeHtml(summary)}" ${activePresetName === name ? 'selected' : ''}>${escapeHtml(name)}</option>`;
+                                    })
                                     .join('')}
                             </select>
                             <button type="button" id="aa-fp-preset-delete" class="zk-btn zk-btn--sm zk-btn--danger" ${
                                 activePresetName && presets[activePresetName] ? '' : 'disabled'
                             }>Delete</button>
                         </div>
+                        ${
+                            activePresetName && presets[activePresetName]
+                                ? `<div class="zk-hint" style="padding:4px 8px;border-radius:6px;background:var(--zk-surface-2, #f8fafc);border:1px solid var(--zk-border);"><strong>Saved preset:</strong> ${escapeHtml(summarizePresetState(presets[activePresetName]))}</div>`
+                                : ''
+                        }
                         <div class="zk-row">
                             <input id="aa-fp-preset-name" class="zk-input" style="flex:1;min-width:140px;" type="text" placeholder="Save current filters as preset..." value="${escapeHtml(activePresetName)}" />
                             <button type="button" id="aa-fp-preset-save" class="zk-btn zk-btn--sm zk-btn--primary">Save</button>
@@ -7651,16 +7749,16 @@ ${'<'}/script>
                         <div class="zk-card__body">
                             <div class="zk-card__head">
                                 <div class="zk-card__actions">
-                                    <button type="button" id="aa-fp-manual-mode" class="zk-seg" title="Include or exclude the selected models">
-                                        <span class="zk-seg__label">Mode</span>
+                                    <button type="button" id="aa-fp-manual-mode" class="zk-seg" title="Default rule for newly checked models (you can also toggle each model individually below)">
+                                        <span class="zk-seg__label">Add as</span>
                                         <span class="zk-seg__opts">
                                             <span class="zk-seg__opt${isIncludeManual ? ' is-selected' : ''}">Include</span>
                                             <span class="zk-seg__opt${!isIncludeManual ? ' is-selected' : ''}">Exclude</span>
                                         </span>
                                     </button>
                                     ${
-                                        isIncludeManual
-                                            ? renderCombinatorButton('aa-fp-manual-comb', 'Manual link', filterState.manual.combinator, 'How Include combines with Creator & Variant: OR = add to results; AND = must match both')
+                                        isIncludeManual || getSplitManualItems(filterState.manual).includeItems.length > 0
+                                            ? renderCombinatorButton('aa-fp-manual-comb', 'Include link', filterState.manual.combinator, 'How Include models combine with Creator & Variant: OR = add to results; AND = must match both (Exclude always filters out)')
                                             : '<span class="zk-badge zk-badge--warning" title="Exclude always removes matching models regardless of Creator/Variant filters">Always filters out</span>'
                                     }
                                 </div>
@@ -7931,7 +8029,13 @@ ${'<'}/script>
             });
 
             panel.querySelector('#aa-fp-manual-mode').addEventListener('click', () => {
-                filterState.manual.includeMode = filterState.manual.includeMode === 'include' ? 'exclude' : 'include';
+                const prevMode = filterState.manual.includeMode;
+                for (const item of filterState.manual.items) {
+                    if (item && item.mode !== 'include' && item.mode !== 'exclude') {
+                        item.mode = prevMode === 'exclude' ? 'exclude' : 'include';
+                    }
+                }
+                filterState.manual.includeMode = prevMode === 'include' ? 'exclude' : 'include';
                 refreshFilters();
             });
             panel.querySelector('#aa-fp-manual-comb')?.addEventListener('click', () => {
@@ -7939,6 +8043,20 @@ ${'<'}/script>
                 refreshFilters();
             });
             panel.querySelector('#aa-fp-manual-active-rules')?.addEventListener('click', (e) => {
+                const toggleBtn = e.target.closest('.aa-fp-manual-chip-toggle');
+                if (toggleBtn) {
+                    const targetName = toggleBtn.getAttribute('data-model');
+                    if (!targetName) return;
+                    const lower = targetName.toLowerCase();
+                    for (const item of filterState.manual.items) {
+                        if (item.name.toLowerCase() === lower) {
+                            item.mode = getManualItemMode(item) === 'exclude' ? 'include' : 'exclude';
+                        }
+                    }
+                    updateManualSelectionUI(panel, false);
+                    refreshFilters();
+                    return;
+                }
                 const rmBtn = e.target.closest('.aa-fp-manual-chip-rm');
                 if (!rmBtn) return;
                 const targetName = rmBtn.getAttribute('data-model');
@@ -7948,7 +8066,7 @@ ${'<'}/script>
                 refreshFilters();
             });
             const updateManual = (choices, enabled) => {
-                filterState.manual.items = setManualModelSelection(filterState.manual.items, choices, enabled);
+                filterState.manual.items = setManualModelSelection(filterState.manual.items, choices, enabled, enabled ? filterState.manual.includeMode : null);
                 updateManualSelectionUI(panel, manualSelectedOnly);
                 refreshFilters();
             };
@@ -9316,17 +9434,20 @@ ${'<'}/script>
                     if (filterState.license && filterState.license.mode !== 'all') {
                         addChip(`License: ${filterState.license.mode}`, 'license', 'license');
                     }
-                    const enabledManual = filterState.manual.items.filter((it) => it.enabled);
-                    if (enabledManual.length > 0) {
-                        const prefix = filterState.manual.includeMode === 'exclude' ? 'Exclude' : 'Include';
-                        addChip(`Manual (${prefix}): ${enabledManual.length}`, 'manual', 'manual');
+                    const { includeItems: chipInc, excludeItems: chipExc } = getSplitManualItems(filterState.manual);
+                    if (chipInc.length > 0 && chipExc.length > 0) {
+                        addChip(`Manual: ${chipInc.length} INC, ${chipExc.length} EXC`, 'manual', 'manual');
+                    } else if (chipInc.length > 0) {
+                        addChip(`Manual (Include): ${chipInc.length}`, 'manual', 'manual');
+                    } else if (chipExc.length > 0) {
+                        addChip(`Manual (Exclude): ${chipExc.length}`, 'manual', 'manual');
                     }
                     const splitRules = getSplitNumericRules();
                     const activeParamRules = splitRules.paramRules.filter((r) => r.enabled);
                     if (activeParamRules.length > 0) {
                         addChip(formatParameterChipSummary(activeParamRules), 'params', 'params');
                     }
-                    const activeOtherRules = splitRules.otherRules.filter((r) => r.enabled);
+                    const activeOtherRules = splitRules.otherNumericRules.filter((r) => r.enabled);
                     if (activeOtherRules.length > 0) {
                         addChip(`Numeric: ${activeOtherRules.length}`, 'numeric', 'numeric');
                     }

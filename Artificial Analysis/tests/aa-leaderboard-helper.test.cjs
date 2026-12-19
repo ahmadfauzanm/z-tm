@@ -31,6 +31,7 @@ async function runRegressionSuite(source, env = {}) {
         'rewardHackingStore','safetyRefusalStore','requiresAgentData',
         'getStorageSyncInfo','safeGetStorage','safeSetStorage','safeRemoveStorage','reloadStateFromStorage','unwrapDomNode','KEYS',
         'detectIntelligenceIndexVersion','getActiveFilterSummaryLines','renderManualActiveRulesList','exportUserConfigObject',
+        'summarizePresetState','isPresetModified','getSplitManualItems',
         'getPriorityModels: () => priorityModels','getHideNative: () => hideNative',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
@@ -359,12 +360,42 @@ async function runRegressionSuite(source, env = {}) {
     check('formatParameterChipSummary labels custom:active-parameters as Active', api.formatParameterChipSummary([{ fieldId: 'custom:active-parameters', min: 3, max: 30, enabled: true }]) === 'Params (Active): 3–30B');
     api.setFilter({ manual: { includeMode: 'include', combinator: 'and', items: [{ name: 'GPT-6.3 Astra', enabled: true, matchMode: 'exact' }] } });
     const manualHtmlInc = api.renderManualActiveRulesList();
-    check('renderManualActiveRulesList shows selected model and INCLUDE • AND badge', manualHtmlInc.includes('GPT-6.3 Astra') && manualHtmlInc.includes('INCLUDE • AND'));
+    check('renderManualActiveRulesList shows selected model and INC • AND badge', manualHtmlInc.includes('GPT-6.3 Astra') && manualHtmlInc.includes('1 INC • AND'));
     api.setFilter({ manual: { includeMode: 'exclude', combinator: 'or', items: [{ name: 'Old Model', enabled: true, matchMode: 'exact' }] } });
     const manualHtmlExc = api.renderManualActiveRulesList();
-    check('renderManualActiveRulesList shows EXCLUDE badge in exclude mode', manualHtmlExc.includes('Old Model') && manualHtmlExc.includes('EXCLUDE'));
+    check('renderManualActiveRulesList shows EXC badge in exclude mode', manualHtmlExc.includes('Old Model') && manualHtmlExc.includes('1 EXC'));
     const summaryLines = api.getActiveFilterSummaryLines();
-    check('getActiveFilterSummaryLines summarizes active manual exclude rule', summaryLines.some((l) => l.includes('Model names (EXCLUDE): 1 model(s)')));
+    check('getActiveFilterSummaryLines summarizes active manual exclude rule', summaryLines.some((l) => l.includes('1 EXCLUDE')));
+
+    // v2.7.0 checks: Mixed per-model Include + Exclude rules & Preset summary/modified
+    api.setFilter({
+        creators: { mode: 'custom', selected: ['OpenAI'], combinator: 'and' },
+        manual: {
+            includeMode: 'include',
+            combinator: 'or',
+            items: [
+                { name: 'Claude Fable 5.2', enabled: true, matchMode: 'exact', mode: 'include' },
+                { name: 'GPT-6 Luna', enabled: true, matchMode: 'exact', mode: 'exclude' },
+            ],
+        },
+    });
+    const knownModelsSet = new Set(['claude fable 5.2', 'gpt-6 luna', 'gpt-6.3 astra']);
+    check('Mixed per-model Include + Exclude includes non-OpenAI included model', api.evaluateRowFilter('Anthropic', ['Max'], 'Claude Fable 5.2', knownModelsSet, 'Max') === true);
+    check('Mixed per-model Include + Exclude excludes OpenAI excluded model', api.evaluateRowFilter('OpenAI', ['Max'], 'GPT-6 Luna', knownModelsSet, 'Max') === false);
+    check('Mixed per-model Include + Exclude keeps other OpenAI models', api.evaluateRowFilter('OpenAI', ['Max'], 'GPT-6.3 Astra', knownModelsSet, 'Max') === true);
+    const mixedHtml = api.renderManualActiveRulesList();
+    check('renderManualActiveRulesList renders both INC and EXC toggle badges simultaneously', mixedHtml.includes('1 INC • OR') && mixedHtml.includes('1 EXC') && mixedHtml.includes('aa-fp-manual-chip-toggle'));
+    const samplePreset = {
+        creators: { mode: 'custom', selected: ['OpenAI', 'Anthropic'], combinator: 'and' },
+        variants: { mode: 'custom', selected: ['Max', 'Persistent'], combinator: 'and', matchMode: 'or' },
+        manual: { includeMode: 'include', combinator: 'or', items: [{ name: 'Claude Fable 5.2', enabled: true, mode: 'include' }, { name: 'GPT-6 Luna', enabled: true, mode: 'exclude' }] },
+    };
+    const presetSummary = api.summarizePresetState(samplePreset);
+    check('summarizePresetState formats creators, variants, and mixed models', presetSummary.includes('Creators: OpenAI, Anthropic') && presetSummary.includes('Variants: Max, Persistent') && presetSummary.includes('Models: 1 INC, 1 EXC'));
+    api.setFilter(samplePreset);
+    check('isPresetModified returns false when state matches preset', api.isPresetModified(samplePreset) === false);
+    api.setFilter({ ...samplePreset, license: { mode: 'open', combinator: 'and' } });
+    check('isPresetModified returns true when state differs from preset', api.isPresetModified(samplePreset) === true);
     api.setFilter({});
 
     return {passed,skipped};
