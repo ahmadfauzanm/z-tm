@@ -569,19 +569,25 @@ test('Compact 1-word-per-line header helpers & persistence', () => {
     api.setCompactHeaders(true);
     assert.equal(api.isFieldOneWordHeader('custom:cai'), false); // explicit OFF overrides global ON
     assert.equal(api.isFieldOneWordHeader('custom:aa-cai'), true); // no override inherits global ON
-    api.setAnalysisPrefs({ modelWidth: 40 }); // below 100px rejected
+    api.setAnalysisPrefs({ modelWidth: 10 }); // below 20px rejected
+    assert.equal(api.getAnalysisPrefs().modelWidth, null);
+    api.setAnalysisPrefs({ modelWidth: 20 }); // min bound accepted
+    assert.equal(api.getAnalysisPrefs().modelWidth, 20);
+    api.setAnalysisPrefs({ modelWidth: 200 }); // max bound accepted
+    assert.equal(api.getAnalysisPrefs().modelWidth, 200);
+    api.setAnalysisPrefs({ modelWidth: 250 }); // above 200px rejected
     assert.equal(api.getAnalysisPrefs().modelWidth, null);
     // Export / import / reload roundtrip
     api.setCompactHeaders(true);
-    api.setAnalysisPrefs({ modelWidth: 210, oneWordHeaders: { 'native:intelligenceIndex': false } });
+    api.setAnalysisPrefs({ modelWidth: 180, oneWordHeaders: { 'native:intelligenceIndex': false } });
     const exported = api.exportUserConfigObject();
     assert.equal(exported.compactHeaders, true);
-    assert.equal(exported.analysisPrefs.modelWidth, 210);
+    assert.equal(exported.analysisPrefs.modelWidth, 180);
     assert.equal(exported.analysisPrefs.oneWordHeaders['native:intelligenceIndex'], false);
     api.setCompactHeaders(false);
     api.importUserConfigObject(exported);
     assert.equal(api.getCompactHeaders(), true);
-    assert.equal(api.getAnalysisPrefs().modelWidth, 210);
+    assert.equal(api.getAnalysisPrefs().modelWidth, 180);
     api.safeSetStorage(api.KEYS.compactHeaders, 'false');
     api.reloadStateFromStorage();
     assert.equal(api.getCompactHeaders(), false);

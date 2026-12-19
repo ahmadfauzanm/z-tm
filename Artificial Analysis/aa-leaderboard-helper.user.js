@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.10.3
+// @version      2.10.4
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.10.3';
+        const SCRIPT_VERSION = '2.10.4';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -917,7 +917,7 @@
             for (const [id, val] of Object.entries(raw?.widths || {})) if (typeof id === 'string' && getFieldMeta(id) && Number.isFinite(val) && val >= 70 && val <= 500) widths[id] = Math.round(val);
             const oneWordHeaders = Object.create(null);
             for (const [id, val] of Object.entries(raw?.oneWordHeaders || {})) if (typeof id === 'string' && getFieldMeta(id) && typeof val === 'boolean') oneWordHeaders[id] = val;
-            const modelWidth = Number.isFinite(raw?.modelWidth) && raw.modelWidth >= 100 && raw.modelWidth <= 500 ? Math.round(raw.modelWidth) : null;
+            const modelWidth = Number.isFinite(raw?.modelWidth) && raw.modelWidth >= 20 && raw.modelWidth <= 200 ? Math.round(raw.modelWidth) : null;
             return {
                 agentMode: ['best', 'mean', 'median', 'specific'].includes(raw?.agentMode) ? raw.agentMode : 'best',
                 agentName: typeof raw?.agentName === 'string' ? raw.agentName.trim() : '',
@@ -7406,7 +7406,7 @@ ${'<'}/script>
                         </div>
                         <div class="zk-row" style="gap:6px;margin-bottom:6px;align-items:center;">
                             <span class="zk-field__label" style="white-space:nowrap;">Model width</span>
-                            <input type="number" min="100" max="500" step="1" id="aa-zf-model-width" class="zk-input" style="width:74px;" placeholder="auto" value="${analysisPrefs.modelWidth || ''}">
+                            <input type="number" min="20" max="200" step="1" id="aa-zf-model-width" class="zk-input" style="width:74px;" placeholder="auto" value="${analysisPrefs.modelWidth || ''}">
                             <span class="zk-hint">px</span>
                             <button type="button" id="aa-zf-model-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
                             <button type="button" id="aa-zf-model-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
@@ -7543,7 +7543,7 @@ ${'<'}/script>
             const modelWidthInput = panel.querySelector('#aa-zf-model-width');
             panel.querySelector('#aa-zf-model-width-apply')?.addEventListener('click', () => {
                 if (!modelWidthInput || !modelWidthInput.value || !modelWidthInput.validity.valid) {
-                    showToast('Enter a Model width from 100 to 500 px.', 'warning');
+                    showToast('Enter a Model width from 20 to 200 px.', 'warning');
                     return;
                 }
                 analysisPrefs.modelWidth = Math.round(modelWidthInput.valueAsNumber);
@@ -9813,7 +9813,7 @@ ${'<'}/script>
                         </div>
                         <div class="zk-row" style="margin-top:6px;">
                             <span class="zk-field__label" style="min-width:96px;">Model (sticky)</span>
-                            <input type="number" min="100" max="500" step="1" id="aa-an-model-width" class="zk-input" style="width:80px;" placeholder="auto" value="${analysisPrefs.modelWidth || ''}">
+                            <input type="number" min="20" max="200" step="1" id="aa-an-model-width" class="zk-input" style="width:80px;" placeholder="auto" value="${analysisPrefs.modelWidth || ''}">
                             <span class="zk-hint">px</span>
                             <button type="button" id="aa-an-model-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
                             <button type="button" id="aa-an-model-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
@@ -9930,7 +9930,7 @@ ${'<'}/script>
             panel.querySelector('#aa-an-width-reset').addEventListener('click', () => { delete analysisPrefs.widths[widthField.value]; saveAnalysisPrefs(); fullSync(); });
             const anModelWidth = panel.querySelector('#aa-an-model-width');
             panel.querySelector('#aa-an-model-width-apply')?.addEventListener('click', () => {
-                if (!anModelWidth || !anModelWidth.value || !anModelWidth.validity.valid) { showToast('Enter a Model width from 100 to 500 px.', 'warning'); return; }
+                if (!anModelWidth || !anModelWidth.value || !anModelWidth.validity.valid) { showToast('Enter a Model width from 20 to 200 px.', 'warning'); return; }
                 analysisPrefs.modelWidth = Math.round(anModelWidth.valueAsNumber);
                 saveAnalysisPrefs();
                 applyModelColumnWidth();
