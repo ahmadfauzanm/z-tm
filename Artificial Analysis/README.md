@@ -1,6 +1,16 @@
-# Artificial Analysis Leaderboard Helper — 2.5.0
+# Artificial Analysis Leaderboard Helper — 2.6.0
 
-This release updates `aa-leaderboard-helper.user.js` for Artificial Analysis Intelligence Index v5.1, the new `Persistent` variant, compound variant suffixes, `Status: Current` (`?status=all`) awareness, trillion-scale parameter formatting, and Coding Agents `Reward Hacking` & `Safety Refusal` metrics.
+This release adds **Tampermonkey Cloud Sync** support via `GM_setValue` / `GM_getValue` storage so both the userscript and all your configuration sync automatically across devices (works with private repositories and requires no GitHub token).
+
+## 2.6.0 — Tampermonkey Cloud Sync (GM Storage)
+
+- **GM Storage backend (`@grant GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `unsafeWindow`):**
+  - Persists all helper settings, presets, Zakki fields, priority models, and analysis preferences in Tampermonkey's `GM_setValue` storage so **Tampermonkey Script Sync** (Google Drive, Dropbox, OneDrive, WebDAV, or Browser Sync) automatically syncs both the script and its config across devices.
+  - **Non-destructive auto-migration:** On first load after upgrading from v2.5.0, existing `localStorage` keys are automatically migrated to GM storage. If a key already exists in GM storage (e.g. synced from another device), GM storage always wins.
+  - **Seamless fallback:** Exported standalone HTML snapshots and environments without GM APIs continue using `localStorage` automatically.
+  - **Cross-browser sandbox safety:** Added `unwrapDomNode()` (`wrappedJSObject`) for React fiber inspection so `@grant` sandbox works cleanly on both Chromium and Firefox.
+- **Config tab Cloud Sync card:**
+  - Displays live storage backend status (`Cloud Sync Ready` / `GM Storage`), synced key count, a one-click **Reload from GM Storage** button (with Undo toast), and a collapsible 3-step guide to enable Tampermonkey Script Sync.
 
 ## 2.5.0 — Intelligence Index v5.1, Persistent Variant, Status Awareness & Agent Safety Metrics
 

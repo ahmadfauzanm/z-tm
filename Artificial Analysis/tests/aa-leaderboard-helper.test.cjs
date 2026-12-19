@@ -29,6 +29,8 @@ async function runRegressionSuite(source, env = {}) {
         'getVariantCategories','BASE_VARIANT_ORDER','formatParameterBillions','isShowingAllModelStatuses','buildShowAllStatusesUrl',
         'getMissingSavedModelsInCurrentStatus','getIntelligenceIndexV51FieldIds','registerDiscoveredNativeField',
         'rewardHackingStore','safetyRefusalStore','requiresAgentData',
+        'getStorageSyncInfo','safeGetStorage','safeSetStorage','safeRemoveStorage','reloadStateFromStorage','unwrapDomNode','KEYS',
+        'getPriorityModels: () => priorityModels','getHideNative: () => hideNative',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
         'setBusy: (v) => { isBusy = v; }','overrideSync: (fn) => { syncOnce = fn; }',
@@ -345,6 +347,9 @@ async function runRegressionSuite(source, env = {}) {
     check('Coding Agent Index tooltip includes Reward Hacking & Safety Refusal', caiCell.title.includes('Reward Hacking: 2.0%') && caiCell.title.includes('Safety Refusal: 5.0%'));
     check('isLowerBetterField marks reward-hacking & refusal lower-is-better but keeps non-hallucination higher-is-better', api.isLowerBetterField('custom:reward-hacking') && api.isLowerBetterField('custom:safety-refusal') && !api.isLowerBetterField('native:omniscience-non-hallucination'));
     check('requiresAgentData includes reward-hacking and safety-refusal', api.requiresAgentData('custom:reward-hacking') && api.requiresAgentData('custom:safety-refusal'));
+    check('localStorage fallback reported when GM APIs absent', api.getStorageSyncInfo().backend === 'localStorage' && api.getStorageSyncInfo().cloudSyncReady === false);
+    const wrappedInner = { __reactFiber$test: true };
+    check('unwrapDomNode unwraps wrappedJSObject and passes plain nodes through', api.unwrapDomNode({ wrappedJSObject: wrappedInner }) === wrappedInner && api.unwrapDomNode(wrappedInner) === wrappedInner);
 
     return {passed,skipped};
 }
@@ -355,4 +360,66 @@ test('AA Leaderboard Helper regression suite', async (t) => {
     for (const name of report.passed) t.diagnostic('PASS: ' + name);
     assert.equal(report.skipped.length, 0, report.skipped.join('; '));
     t.diagnostic(report.passed.length + ' checks passed');
+});
+
+test('GM Storage Cloud Sync & localStorage migration', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    assert.match(source, /\/\/ @grant\s+GM_getValue/);
+    assert.match(source, /\/\/ @grant\s+GM_setValue/);
+    assert.match(source, /\/\/ @grant\s+GM_deleteValue/);
+    assert.match(source, /\/\/ @grant\s+unsafeWindow/);
+
+    const marker = '        init();';
+    const hooks = [
+        'getStorageSyncInfo', 'safeGetStorage', 'safeSetStorage', 'safeRemoveStorage',
+        'reloadStateFromStorage', 'KEYS',
+        'getPriorityModels: () => priorityModels',
+        'getHideNative: () => hideNative',
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    const gmStore = new Map([
+        ['aa_helper_v2_priority_models', JSON.stringify(['GPT-6.3 Astra'])], // already synced from another device
+    ]);
+    const localStore = new Map([
+        ['aa_helper_v2_priority_models', JSON.stringify(['Old Local Model'])], // stale local value must NOT overwrite GM
+        ['aa_helper_v2_hide_native', 'true'], // should migrate to GM because GM doesn't have it yet
+    ]);
+    const localStorage = {
+        getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+        setItem: (k, v) => localStore.set(k, String(v)),
+        removeItem: (k) => localStore.delete(k),
+    };
+    const GM_getValue = (k, def = null) => (gmStore.has(k) ? gmStore.get(k) : def);
+    const GM_setValue = (k, v) => gmStore.set(k, String(v));
+    const GM_deleteValue = (k) => gmStore.delete(k);
+    const GM_listValues = () => Array.from(gmStore.keys());
+
+    let api;
+    const load = new Function(
+        'expose', 'localStorage', 'GM_getValue', 'GM_setValue', 'GM_deleteValue', 'GM_listValues', 'console',
+        instrumented
+    );
+    load((v) => { api = v; }, localStorage, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, { warn() {}, error() {}, log() {} });
+
+    const info = api.getStorageSyncInfo();
+    assert.equal(info.backend, 'gm');
+    assert.equal(info.cloudSyncReady, true);
+    assert.equal(info.migratedCount, 1);
+    // GM value wins over stale localStorage
+    assert.deepEqual(api.getPriorityModels(), ['GPT-6.3 Astra']);
+    // Missing GM key migrated from localStorage
+    assert.equal(api.getHideNative(), true);
+    assert.equal(gmStore.get('aa_helper_v2_hide_native'), 'true');
+
+    // Simulate background Tampermonkey Cloud Sync updating GM storage
+    gmStore.set('aa_helper_v2_priority_models', JSON.stringify(['Claude Fable 5.2', 'Gemini 4 Neon']));
+    gmStore.set('aa_helper_v2_hide_native', 'false');
+    api.reloadStateFromStorage();
+    assert.deepEqual(api.getPriorityModels(), ['Claude Fable 5.2', 'Gemini 4 Neon']);
+    assert.equal(api.getHideNative(), false);
+
+    // Removing a key clears both GM and localStorage so it won't re-migrate
+    api.safeRemoveStorage(api.KEYS.hideNative);
+    assert.equal(gmStore.has(api.KEYS.hideNative), false);
+    assert.equal(localStore.has(api.KEYS.hideNative), false);
 });

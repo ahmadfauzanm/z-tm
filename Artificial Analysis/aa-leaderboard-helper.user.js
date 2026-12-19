@@ -1,12 +1,16 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.5.0
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, Status: Current awareness, param size buckets), Priority Models, Config Export/Import with Undo, and XLSX/HTML Export.
+// @version      2.6.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, Status: Current awareness, param size buckets), Priority Models, Tampermonkey Cloud Sync (GM storage), Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
+// @grant        unsafeWindow
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -46,11 +50,45 @@
         };
 
         // ---------------------------------------------------------------------
-        // Storage Helpers
+        // Storage Helpers (Tampermonkey GM Storage for Cloud Sync + localStorage fallback)
         // ---------------------------------------------------------------------
+
+        const HAS_GM_STORAGE =
+            !IS_EXPORTED_SNAPSHOT &&
+            typeof GM_getValue === 'function' &&
+            typeof GM_setValue === 'function';
+
+        let gmMigratedCount = 0;
+
+        function migrateLocalStorageToGm() {
+            if (!HAS_GM_STORAGE) return 0;
+            let migrated = 0;
+            for (const key of Object.values(KEYS)) {
+                try {
+                    const existing = GM_getValue(key, null);
+                    if (existing !== null && existing !== undefined) continue;
+                    const localVal = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+                    if (localVal !== null) {
+                        GM_setValue(key, String(localVal));
+                        migrated += 1;
+                    }
+                } catch {
+                    // ignore storage access errors
+                }
+            }
+            return migrated;
+        }
+
+        if (HAS_GM_STORAGE) {
+            gmMigratedCount = migrateLocalStorageToGm();
+        }
 
         function safeGetStorage(key) {
             try {
+                if (HAS_GM_STORAGE) {
+                    const val = GM_getValue(key, null);
+                    return val === null || val === undefined ? null : String(val);
+                }
                 return localStorage.getItem(key);
             } catch {
                 return null;
@@ -59,7 +97,12 @@
 
         function safeSetStorage(key, val) {
             try {
-                localStorage.setItem(key, val);
+                const strVal = String(val);
+                if (HAS_GM_STORAGE) {
+                    GM_setValue(key, strVal);
+                    return;
+                }
+                localStorage.setItem(key, strVal);
             } catch {
                 // ignore quota or file:// restrictions
             }
@@ -67,10 +110,37 @@
 
         function safeRemoveStorage(key) {
             try {
-                localStorage.removeItem(key);
+                if (HAS_GM_STORAGE) {
+                    if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
+                    else GM_setValue(key, null);
+                }
             } catch {
                 // ignore
             }
+            try {
+                if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+            } catch {
+                // ignore
+            }
+        }
+
+        function getStorageSyncInfo() {
+            const keyList = Object.values(KEYS);
+            let storedCount = 0;
+            for (const key of keyList) {
+                if (safeGetStorage(key) !== null) storedCount += 1;
+            }
+            return {
+                backend: HAS_GM_STORAGE ? 'gm' : 'localStorage',
+                cloudSyncReady: HAS_GM_STORAGE,
+                migratedCount: gmMigratedCount,
+                storedCount,
+                totalKeys: keyList.length,
+            };
+        }
+
+        function unwrapDomNode(el) {
+            return (el && el.wrappedJSObject) || el;
         }
 
         function cleanText(str) {
@@ -2110,7 +2180,8 @@
         function isReactHydrated(table) {
             if (!table) return false;
             if (IS_EXPORTED_SNAPSHOT) return true;
-            return Object.keys(table).some((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
+            const raw = unwrapDomNode(table);
+            return Object.keys(raw).some((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
         }
 
         function getHeaderRows(table) {
@@ -3442,9 +3513,10 @@
 
         function getReactTableInstance(table) {
             if (!table) return null;
-            const fiberKey = Object.keys(table).find((k) => k.startsWith('__reactFiber$'));
+            const raw = unwrapDomNode(table);
+            const fiberKey = Object.keys(raw).find((k) => k.startsWith('__reactFiber$'));
             if (!fiberKey) return null;
-            let fiber = table[fiberKey];
+            let fiber = raw[fiberKey];
             for (let depth = 0; depth < 30 && fiber; depth++) {
                 const tbl = fiber.memoizedProps && fiber.memoizedProps.table;
                 if (tbl && typeof tbl.getGroupedRowModel === 'function' && typeof tbl.getCoreRowModel === 'function') {
@@ -3457,9 +3529,10 @@
 
         function findColIdFromThFiber(th) {
             if (!th) return null;
-            const fiberKey = Object.keys(th).find((k) => k.startsWith('__reactFiber$'));
+            const raw = unwrapDomNode(th);
+            const fiberKey = Object.keys(raw).find((k) => k.startsWith('__reactFiber$'));
             if (!fiberKey) return null;
-            const startFiber = th[fiberKey];
+            const startFiber = raw[fiberKey];
             const queue = [startFiber];
             let visited = 0;
             while (queue.length > 0 && visited < 16) {
@@ -7899,6 +7972,49 @@ ${'<'}/script>
 
         let configPanelStatus = null; // { ok: boolean, text: string } | null
 
+        function reloadStateFromStorage() {
+            const rawShowZakki = safeGetStorage(KEYS.showZakki);
+            if (rawShowZakki !== null) showZakki = rawShowZakki !== 'false';
+            const rawHideNative = safeGetStorage(KEYS.hideNative);
+            if (rawHideNative !== null) hideNative = rawHideNative === 'true';
+            const rawFields = safeGetStorage(KEYS.zakkiFields);
+            if (rawFields) {
+                try { zakkiFieldsConfig = normalizeZakkiFieldsConfig(JSON.parse(rawFields)); } catch { /* ignore */ }
+            }
+            const rawFilter = safeGetStorage(KEYS.filterState);
+            if (rawFilter) {
+                try { filterState = normalizeFilterState(JSON.parse(rawFilter)); } catch { /* ignore */ }
+            }
+            const rawPreset = safeGetStorage(KEYS.activePreset);
+            if (rawPreset !== null) activePresetName = rawPreset;
+            const rawPriority = safeGetStorage(KEYS.priorityModels);
+            if (rawPriority) {
+                try {
+                    const parsed = JSON.parse(rawPriority);
+                    if (Array.isArray(parsed)) priorityModels = Array.from(new Set(parsed.map((x) => cleanText(x)).filter(Boolean)));
+                } catch { /* ignore */ }
+            }
+            const rawFilterEnabled = safeGetStorage(KEYS.filterEnabled);
+            if (rawFilterEnabled !== null) filterEnabled = rawFilterEnabled !== 'false';
+            const rawPriorityEnabled = safeGetStorage(KEYS.priorityEnabled);
+            if (rawPriorityEnabled !== null) priorityEnabled = rawPriorityEnabled !== 'false';
+            const rawAnalysis = safeGetStorage(KEYS.analysisPrefs);
+            if (rawAnalysis) {
+                try { analysisPrefs = normalizeAnalysisPrefs(JSON.parse(rawAnalysis)); } catch { /* ignore */ }
+            }
+            const rawDock = safeGetStorage(KEYS.dockCollapsed);
+            if (rawDock !== null) dockCollapsed = rawDock === 'true';
+            analysisDirty = false;
+            analysisDraft = null;
+            if (customSortCol && !zakkiFieldsConfig.enabled.includes(customSortCol)) {
+                customSortCol = null;
+                customSortDir = null;
+            }
+            if (typeof document !== 'undefined' && document.body) {
+                applyBodyStateClasses();
+            }
+        }
+
         function renderConfigPanel(panel) {
             const prevBody = panel.querySelector('.aa-panel-scroll');
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
@@ -7912,6 +8028,7 @@ ${'<'}/script>
             const presetCount = Object.keys(cfgObj.filterPresets || {}).length;
             const activeFieldsCount = getActiveZakkiFields().length;
             const activeFiltersCount = countActiveFilterSections();
+            const syncInfo = getStorageSyncInfo();
 
             const statusHtml = configPanelStatus
                 ? `<div class="zk-alert ${configPanelStatus.ok ? 'zk-alert--success' : 'zk-alert--danger'}">${escapeHtml(configPanelStatus.text)}</div>`
@@ -7920,12 +8037,40 @@ ${'<'}/script>
             panel.innerHTML = `
                 <div class="zk-panel-head">
                     <div class="zk-panel-head__meta">
+                        <span class="zk-badge ${syncInfo.cloudSyncReady ? 'zk-badge--success' : 'zk-badge--neutral'}">${syncInfo.cloudSyncReady ? 'Cloud Sync Ready' : 'Local Storage'}</span>
                         <span class="zk-badge zk-badge--neutral">${presetCount} presets</span>
-                        <span class="zk-hint">Export or import settings as JSON</span>
                     </div>
                 </div>
                 <div class="aa-panel-scroll">
                     ${statusHtml}
+                    <div class="zk-card ${syncInfo.cloudSyncReady ? 'zk-card--accent' : ''}">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">Tampermonkey Cloud Sync</span>
+                            <span class="zk-badge ${syncInfo.cloudSyncReady ? 'zk-badge--success' : 'zk-badge--neutral'}">${syncInfo.cloudSyncReady ? 'GM Storage' : 'localStorage'}</span>
+                        </div>
+                        <div class="zk-hint">
+                            ${
+                                syncInfo.cloudSyncReady
+                                    ? `Settings are saved in Tampermonkey <code>GM_setValue</code> (${syncInfo.storedCount}/${syncInfo.totalKeys} keys stored${syncInfo.migratedCount > 0 ? `; migrated ${syncInfo.migratedCount} from localStorage` : ''}). Both this script and all settings sync automatically across devices when Tampermonkey Script Sync is enabled (works with private repos, no GitHub token needed).`
+                                    : 'Running in standalone / fallback mode using browser <code>localStorage</code>. Install via Tampermonkey to enable automatic GM Storage Cloud Sync.'
+                            }
+                        </div>
+                        ${
+                            syncInfo.cloudSyncReady
+                                ? `<div class="zk-row">
+                                    <button type="button" id="aa-cfg-gm-reload" class="zk-btn zk-btn--sm zk-btn--primary" title="Re-read settings from Tampermonkey GM storage without reloading the page">Reload from GM Storage</button>
+                                </div>
+                                <details>
+                                    <summary class="zk-hint" style="cursor:pointer;">How to enable cross-device sync in Tampermonkey</summary>
+                                    <ol class="zk-hint" style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px;">
+                                        <li>Open <strong>Tampermonkey Dashboard → Settings</strong> and set <strong>Config mode</strong> to <strong>Advanced</strong>.</li>
+                                        <li>Scroll to <strong>Script Sync</strong>, enable <strong>Enable Script Sync</strong>, and choose <strong>Google Drive</strong>, <strong>Dropbox</strong>, <strong>OneDrive</strong>, <strong>WebDAV</strong>, or <strong>Browser Sync</strong>.</li>
+                                        <li>Sign in with the same cloud account on your other devices — both the script and your config will stay synced automatically.</li>
+                                    </ol>
+                                </details>`
+                                : ''
+                        }
+                    </div>
                     <div class="zk-card">
                         <span class="zk-card__title">1. Export config</span>
                         <div class="zk-hint">
@@ -7959,6 +8104,27 @@ ${'<'}/script>
 
             const nextBody = panel.querySelector('.aa-panel-scroll');
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+
+            panel.querySelector('#aa-cfg-gm-reload')?.addEventListener('click', () => {
+                const prevConfig = exportUserConfigObject();
+                reloadStateFromStorage();
+                configPanelStatus = { ok: true, text: 'Reloaded settings from Tampermonkey GM Storage.' };
+                fullSync();
+                renderActivePanel();
+                showToast('Reloaded settings from GM Storage.', 'success', 8000, {
+                    label: 'Undo',
+                    onClick: () => {
+                        try {
+                            importUserConfigObject(prevConfig);
+                            configPanelStatus = { ok: true, text: 'Restored previous settings.' };
+                            fullSync();
+                            renderActivePanel();
+                        } catch {
+                            // ignore
+                        }
+                    },
+                });
+            });
 
             panel.querySelector('#aa-cfg-download').addEventListener('click', () => {
                 try {
