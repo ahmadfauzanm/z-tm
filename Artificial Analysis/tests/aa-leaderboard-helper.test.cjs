@@ -574,3 +574,13 @@ test('Sync popover menu has full CSS parity with Export popover menu', () => {
     assert.match(source, /#aa-helper-export-menu\.zk-menu\.is-open,\s*\r?\n\s*#aa-helper-sync-menu\.zk-menu\.is-open\s*\{\s*display:\s*flex;\s*\}/);
     assert.match(source, /syncMenuBtn\.classList\.toggle\('is-active',\s*syncMenuOpen\);/);
 });
+
+test('SPA navigation matches whole site and guards non-leaderboard routes', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    assert.match(source, /\/\/ @match\s+https:\/\/artificialanalysis\.ai\/\*/);
+    assert.match(source, /function isLeaderboardModelsRoute\(\)/);
+    assert.match(source, /hist\.__aaHelperHistoryHooked\s*=\s*true/);
+    assert.match(source, /\['pushState',\s*'replaceState'\]/);
+    assert.match(source, /const chipsBar = document\.getElementById\('aa-helper-chips-bar'\);\s*\r?\n\s*if \(chipsBar\) chipsBar\.style\.display = '';/);
+    assert.match(source, /if \(chipsBar\) chipsBar\.style\.display = 'none';/);
+});

@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.9.0
+// @version      2.9.1
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
-// @match        https://artificialanalysis.ai/leaderboards/models*
+// @match        https://artificialanalysis.ai/*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.9.0';
+        const SCRIPT_VERSION = '2.9.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -2645,13 +2645,17 @@
             }
         }
 
+        function isLeaderboardModelsRoute() {
+            return IS_EXPORTED_SNAPSHOT || (typeof location !== 'undefined' && location.pathname.startsWith('/leaderboards/models'));
+        }
+
         function getTable() {
             if (IS_EXPORTED_SNAPSHOT) {
                 const snapshot = document.querySelector('.aa-export-table-wrap table') || document.querySelector('table');
                 if (snapshot) snapshot.dataset.aaHelperTarget = '1';
                 return snapshot;
             }
-            if (!location.pathname.startsWith('/leaderboards/models')) {
+            if (!isLeaderboardModelsRoute()) {
                 detachTargetTable();
                 return null;
             }
@@ -10982,9 +10986,18 @@ ${'<'}/script>
         }
 
         function init() {
-            ensureHelperStyles();
-            applyBodyStateClasses();
-            createFloatingUI();
+            if (IS_EXPORTED_SNAPSHOT) {
+                ensureHelperStyles();
+                applyBodyStateClasses();
+                createFloatingUI();
+                const table = getTable();
+                if (table) {
+                    initSnapshotModel(table);
+                    attachListeners();
+                    fullSync();
+                }
+                return;
+            }
 
             document.addEventListener('keydown', (e) => {
                 if (!isBusy && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]') && getTable()) {
@@ -11013,72 +11026,164 @@ ${'<'}/script>
                 }
             });
 
-            if (IS_EXPORTED_SNAPSHOT) {
-                const table = getTable();
-                if (table) {
-                    initSnapshotModel(table);
-                    attachListeners();
-                    fullSync();
-                }
-                return;
-            }
-
+            let didAutoPull = false;
+            let bootTimer = null;
             let bootElapsed = 0;
-            const bootInterval = setInterval(() => {
-                bootElapsed += 300;
+
+            const hideHelperUI = () => {
+                const bar = document.getElementById('aa-helper-bar');
+                const panel = document.getElementById('aa-helper-panel');
+                const chipsBar = document.getElementById('aa-helper-chips-bar');
+                if (bar) bar.style.display = 'none';
+                if (chipsBar) chipsBar.style.display = 'none';
+                if (panel) {
+                    panel.classList.remove('is-open');
+                    panel.setAttribute('aria-hidden', 'true');
+                }
+                if (document.body) document.body.classList.remove('aa-helper-drawer-open');
+                closeExportMenu();
+                closeSyncMenu();
+                activePanel = null;
+            };
+
+            const activateOnLeaderboard = () => {
+                if (!isLeaderboardModelsRoute()) {
+                    hideHelperUI();
+                    return false;
+                }
+                ensureHelperStyles();
+                applyBodyStateClasses();
+                let bar = document.getElementById('aa-helper-bar');
+                if (!bar) {
+                    createFloatingUI();
+                    bar = document.getElementById('aa-helper-bar');
+                }
+                if (bar) bar.style.display = 'flex';
+                const chipsBar = document.getElementById('aa-helper-chips-bar');
+                if (chipsBar) chipsBar.style.display = '';
                 const table = getTable();
                 if (table && table.querySelector('tbody tr') && isReactHydrated(table)) {
-                    clearInterval(bootInterval);
-                    attachListeners();
+                    if (!table.dataset.aaHelperAttached) attachListeners();
                     setTimeout(async () => {
                         await fullSync();
-                        if (githubSyncConfig.autoPull) {
+                        if (!didAutoPull && githubSyncConfig.autoPull) {
+                            didAutoPull = true;
                             pullConfigFromGitHub({ silent: true });
                         }
                     }, 150);
-                } else if (bootElapsed >= 30000) {
-                    clearInterval(bootInterval);
+                    return true;
                 }
-            }, 300);
+                return false;
+            };
 
+            const stopBootPolling = () => {
+                if (bootTimer) {
+                    clearInterval(bootTimer);
+                    bootTimer = null;
+                }
+            };
+
+            const startBootPolling = () => {
+                stopBootPolling();
+                if (!isLeaderboardModelsRoute()) return;
+                bootElapsed = 0;
+                if (activateOnLeaderboard()) return;
+                bootTimer = setInterval(() => {
+                    bootElapsed += 300;
+                    if (!isLeaderboardModelsRoute()) {
+                        stopBootPolling();
+                        hideHelperUI();
+                        return;
+                    }
+                    if (activateOnLeaderboard() || bootElapsed >= 30000) {
+                        stopBootPolling();
+                    }
+                }, 300);
+            };
+
+            let lastObservedPath = typeof location !== 'undefined' ? location.pathname : '';
             let lastObservedSearch = typeof location !== 'undefined' ? location.search : '';
-            const handleUrlSearchChange = () => {
+            const handleUrlChange = () => {
+                const currentPath = typeof location !== 'undefined' ? location.pathname : '';
                 const currentSearch = typeof location !== 'undefined' ? location.search : '';
-                if (currentSearch === lastObservedSearch) return;
+                const pathChanged = currentPath !== lastObservedPath;
+                const searchChanged = currentSearch !== lastObservedSearch;
+                if (!pathChanged && !searchChanged) return;
+                lastObservedPath = currentPath;
                 lastObservedSearch = currentSearch;
                 lastCoreRows = null;
                 lastCoreColumns = '';
-                scheduleSync();
+                if (!isLeaderboardModelsRoute()) {
+                    stopBootPolling();
+                    detachTargetTable();
+                    hideHelperUI();
+                    return;
+                }
+                if (pathChanged) {
+                    startBootPolling();
+                } else {
+                    scheduleSync();
+                }
             };
-            window.addEventListener('popstate', handleUrlSearchChange);
+
+            startBootPolling();
+            window.addEventListener('popstate', handleUrlChange);
+
+            // Hook Next.js App Router client-side navigations (pushState / replaceState)
+            try {
+                const pageWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+                const hist = pageWin && pageWin.history;
+                if (hist && !hist.__aaHelperHistoryHooked) {
+                    hist.__aaHelperHistoryHooked = true;
+                    ['pushState', 'replaceState'].forEach((method) => {
+                        const orig = hist[method];
+                        if (typeof orig !== 'function') return;
+                        hist[method] = function () {
+                            const ret = orig.apply(this, arguments);
+                            setTimeout(handleUrlChange, 0);
+                            return ret;
+                        };
+                    });
+                }
+            } catch {
+                // Sandbox fallback: bodyObserver below still detects pathname/search changes
+            }
 
             let bodyObsTimer = null;
             const bodyObserver = new MutationObserver(() => {
                 if (isSyncing) return;
-                handleUrlSearchChange();
+                handleUrlChange();
                 if (bodyObsTimer) return;
                 bodyObsTimer = setTimeout(() => {
                     bodyObsTimer = null;
-                    const table = getTable();
-                    const bar = document.getElementById('aa-helper-bar');
-                    const panel = document.getElementById('aa-helper-panel');
-                    if (!table) {
-                        if (bar) bar.style.display = 'none';
-                        if (panel) {
-                            panel.classList.remove('is-open');
-                            panel.setAttribute('aria-hidden', 'true');
-                        }
-                        if (document.body) document.body.classList.remove('aa-helper-drawer-open');
-                        closeExportMenu();
-                        closeSyncMenu();
-                        activePanel = null;
+                    if (!isLeaderboardModelsRoute()) {
+                        detachTargetTable();
+                        hideHelperUI();
                         return;
                     }
-                    if (!bar) createFloatingUI();
-                    else bar.style.display = 'flex';
-                    if (table && !table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
+                    const table = getTable();
+                    if (!table) {
+                        hideHelperUI();
+                        return;
+                    }
+                    ensureHelperStyles();
+                    applyBodyStateClasses();
+                    let bar = document.getElementById('aa-helper-bar');
+                    if (!bar) {
+                        createFloatingUI();
+                        bar = document.getElementById('aa-helper-bar');
+                    }
+                    if (bar) bar.style.display = 'flex';
+                    const chipsBar = document.getElementById('aa-helper-chips-bar');
+                    if (chipsBar) chipsBar.style.display = '';
+                    if (!table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
                         attachListeners();
-                        scheduleSync();
+                        if (!didAutoPull && githubSyncConfig.autoPull) {
+                            didAutoPull = true;
+                            fullSync().then(() => pullConfigFromGitHub({ silent: true }));
+                        } else {
+                            scheduleSync();
+                        }
                     }
                 }, 100);
             });
