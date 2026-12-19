@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.9.1
+// @version      2.10.0
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.9.1';
+        const SCRIPT_VERSION = '2.10.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -331,7 +331,14 @@
             return out;
         }
 
-        function getEffectiveFieldMinWidth(fieldMeta, isCompact = compactHeaders) {
+        function isFieldOneWordHeader(fieldId) {
+            if (fieldId && typeof analysisPrefs !== 'undefined' && analysisPrefs && analysisPrefs.oneWordHeaders && Object.prototype.hasOwnProperty.call(analysisPrefs.oneWordHeaders, fieldId)) {
+                return Boolean(analysisPrefs.oneWordHeaders[fieldId]);
+            }
+            return Boolean(compactHeaders);
+        }
+
+        function getEffectiveFieldMinWidth(fieldMeta, isCompact = isFieldOneWordHeader(fieldMeta?.id)) {
             if (!fieldMeta) return '120px';
             const override = analysisPrefs.widths[fieldMeta.id];
             if (override) return override + 'px';
@@ -339,7 +346,7 @@
             return fieldMeta.minWidth || '120px';
         }
 
-        function renderZakkiHeaderLabelHtml(fieldMeta, isCompact = compactHeaders) {
+        function renderZakkiHeaderLabelHtml(fieldMeta, isCompact = isFieldOneWordHeader(fieldMeta?.id)) {
             if (isCompact) {
                 const compactLabel = getCompactHeaderLabel(fieldMeta);
                 const words = splitHeaderWords(compactLabel);
@@ -939,6 +946,9 @@
             const formulaField = (id, fallback) => id === 'custom:formula' ? fallback : validField(id, fallback);
             const widths = Object.create(null);
             for (const [id, val] of Object.entries(raw?.widths || {})) if (typeof id === 'string' && getFieldMeta(id) && Number.isFinite(val) && val >= 70 && val <= 500) widths[id] = Math.round(val);
+            const oneWordHeaders = Object.create(null);
+            for (const [id, val] of Object.entries(raw?.oneWordHeaders || {})) if (typeof id === 'string' && getFieldMeta(id) && typeof val === 'boolean') oneWordHeaders[id] = val;
+            const modelWidth = Number.isFinite(raw?.modelWidth) && raw.modelWidth >= 100 && raw.modelWidth <= 500 ? Math.round(raw.modelWidth) : null;
             return {
                 agentMode: ['best', 'mean', 'median', 'specific'].includes(raw?.agentMode) ? raw.agentMode : 'best',
                 agentName: typeof raw?.agentName === 'string' ? raw.agentName.trim() : '',
@@ -948,6 +958,8 @@
                 costField: validField(raw?.costField, 'native:intelligenceIndexCostPerTask'),
                 formula: { left: formulaField(raw?.formula?.left, 'custom:cai'), right: formulaField(raw?.formula?.right, 'native:intelligenceIndexCostPerTask'), op: ['+', '-', '*', '/'].includes(raw?.formula?.op) ? raw.formula.op : '/' },
                 widths,
+                oneWordHeaders,
+                modelWidth,
             };
         }
 
@@ -1494,7 +1506,9 @@
                 body.aa-helper-zakki-on table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
                 body.aa-helper-zakki-on table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
                 body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child {
-                    min-width: 235px !important;
+                    min-width: var(--zk-model-width, 235px) !important;
+                    width: var(--zk-model-width, auto);
+                    max-width: var(--zk-model-width, none);
                 }
                 table[data-aa-helper-target] tbody tr td:first-child {
                     z-index: 10;
@@ -1537,8 +1551,9 @@
                 body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
                 body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
                 body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td:first-child {
-                    min-width: 165px !important;
-                    max-width: 190px;
+                    min-width: var(--zk-model-width, 165px) !important;
+                    width: var(--zk-model-width, auto);
+                    max-width: var(--zk-model-width, 190px);
                 }
                 body.aa-helper-compact-headers table[data-aa-helper-target] tbody tr td:first-child {
                     font-size: 12px;
@@ -1547,12 +1562,12 @@
                     padding: 2px 4px !important;
                     font-size: 11px !important;
                 }
-                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}] {
+                table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}].zk-th-one-word {
                     height: auto !important;
                     min-height: 36px;
                     vertical-align: bottom !important;
                 }
-                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}] .zk-th-btn {
+                table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-btn {
                     flex-direction: column !important;
                     justify-content: flex-end !important;
                     align-items: center !important;
@@ -1561,7 +1576,7 @@
                     gap: 2px !important;
                     width: 100%;
                 }
-                body.aa-helper-compact-headers .zk-th-label--compact {
+                th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-label--compact {
                     display: flex;
                     flex-direction: column;
                     align-items: center;
@@ -1571,11 +1586,11 @@
                     font-weight: 600;
                     text-align: center;
                 }
-                body.aa-helper-compact-headers .zk-th-word {
+                th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-word {
                     display: block;
                     white-space: nowrap;
                 }
-                body.aa-helper-compact-headers .zk-th-sub {
+                th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-sub {
                     display: block;
                     font-size: 9px;
                     line-height: 1.05;
@@ -1584,7 +1599,7 @@
                     white-space: nowrap;
                     margin-top: 1px;
                 }
-                body.aa-helper-compact-headers table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}] .zk-th-btn svg {
+                table[data-aa-helper-target] thead tr:nth-child(2) th[${ATTRS.zakkiCol}].zk-th-one-word .zk-th-btn svg {
                     width: 11px !important;
                     height: 11px !important;
                     flex-shrink: 0;
@@ -1594,6 +1609,17 @@
                     font-size: 11.5px;
                     line-height: 1.25;
                     font-variant-numeric: tabular-nums;
+                }
+                .aa-zf-oneword {
+                    padding: 0 5px !important;
+                    min-width: 28px !important;
+                    font-size: 10px !important;
+                    font-weight: 700 !important;
+                }
+                .aa-zf-oneword.is-active {
+                    background: var(--zk-accent-soft) !important;
+                    border-color: var(--zk-accent) !important;
+                    color: var(--zk-accent-text) !important;
                 }
                 .zk-dnd-item.aa-dnd-over-top {
                     box-shadow: inset 0 2px 0 0 #4f46e5;
@@ -2622,12 +2648,22 @@
             document.head.appendChild(style);
         }
 
+        function applyModelColumnWidth() {
+            if (typeof document === 'undefined' || !document.body) return;
+            if (analysisPrefs.modelWidth) {
+                document.body.style.setProperty('--zk-model-width', `${analysisPrefs.modelWidth}px`);
+            } else {
+                document.body.style.removeProperty('--zk-model-width');
+            }
+        }
+
         function applyBodyStateClasses() {
             if (typeof document === 'undefined' || !document.body) return;
             const activeCount = getActiveZakkiFields().length;
             document.body.classList.toggle('aa-helper-zakki-on', showZakki && activeCount > 0);
             document.body.classList.toggle('aa-helper-hide-native', hideNative);
             document.body.classList.toggle('aa-helper-compact-headers', compactHeaders);
+            applyModelColumnWidth();
         }
 
         // ---------------------------------------------------------------------
@@ -4779,12 +4815,14 @@
             else th.removeAttribute('aria-sort');
             const btn = th.querySelector('button');
             if (!btn) return;
-            const modeKey = compactHeaders ? 'compact' : 'normal';
+            const useOneWord = isFieldOneWordHeader(colId);
+            const modeKey = useOneWord ? 'one-word' : 'normal';
+            th.classList.toggle('zk-th-one-word', useOneWord);
             if (field && th.dataset.zkHeaderMode !== modeKey) {
                 const labelEl = btn.querySelector('.zk-th-label');
                 if (labelEl) {
                     const tpl = document.createElement('template');
-                    tpl.innerHTML = renderZakkiHeaderLabelHtml(field, compactHeaders);
+                    tpl.innerHTML = renderZakkiHeaderLabelHtml(field, useOneWord);
                     labelEl.replaceWith(tpl.content.firstElementChild);
                 }
                 th.dataset.zkHeaderMode = modeKey;
@@ -4804,19 +4842,20 @@
         }
 
         function createZakkiMetricTh(table, fieldMeta) {
+            const useOneWord = isFieldOneWordHeader(fieldMeta.id);
             const th = document.createElement('th');
             th.className =
-                'text-left align-middle font-medium [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] text-black h-9 p-0 bg-brand-blue-light';
+                `text-left align-middle font-medium [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px] text-black h-9 p-0 bg-brand-blue-light${useOneWord ? ' zk-th-one-word' : ''}`;
             th.setAttribute('colspan', '1');
             th.setAttribute(ATTRS.zakkiCol, fieldMeta.id);
-            th.dataset.zkHeaderMode = compactHeaders ? 'compact' : 'normal';
-            th.style.cssText = `position: sticky; top: 36px; z-index: 20; border-right: 1px solid hsl(var(--neutral-200)); min-width: ${getEffectiveFieldMinWidth(fieldMeta)}; max-width: 9007199254740991px;`;
+            th.dataset.zkHeaderMode = useOneWord ? 'one-word' : 'normal';
+            th.style.cssText = `position: sticky; top: 36px; z-index: 20; border-right: 1px solid hsl(var(--neutral-200)); min-width: ${getEffectiveFieldMinWidth(fieldMeta, useOneWord)}; max-width: 9007199254740991px;`;
             th.title = fieldMeta.tooltip || fieldMeta.label;
             applyFieldWidth(th, fieldMeta);
 
             const dir = customSortCol === fieldMeta.id ? customSortDir : null;
             th.innerHTML = `<button type="button" class="zk-th-btn inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full" style="cursor:pointer;">
-                ${renderZakkiHeaderLabelHtml(fieldMeta, compactHeaders)}
+                ${renderZakkiHeaderLabelHtml(fieldMeta, useOneWord)}
                 ${createSortIconSvg(dir)}
             </button>`;
 
@@ -7412,7 +7451,14 @@ ${'<'}/script>
                     <div class="zk-card zk-card--accent">
                         <div class="zk-card__head">
                             <span class="zk-card__title">Column order (left → right)</span>
-                            <span class="zk-hint">${activeFields.length} columns</span>
+                            <span class="zk-hint">${activeFields.length} columns · 1W = 1 word/line</span>
+                        </div>
+                        <div class="zk-row" style="gap:6px;margin-bottom:6px;align-items:center;">
+                            <span class="zk-field__label" style="white-space:nowrap;">Model width</span>
+                            <input type="number" min="100" max="500" step="1" id="aa-zf-model-width" class="zk-input" style="width:74px;" placeholder="auto" value="${analysisPrefs.modelWidth || ''}">
+                            <span class="zk-hint">px</span>
+                            <button type="button" id="aa-zf-model-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
+                            <button type="button" id="aa-zf-model-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
                         </div>
                         <div id="aa-zf-order-list" class="zk-dnd-list">
                             ${
@@ -7432,6 +7478,9 @@ ${'<'}/script>
                                                 )}</span>
                                             </div>
                                             <div class="zk-dnd-item__actions">
+                                                <button type="button" class="zk-btn zk-btn--sm aa-zf-oneword ${isFieldOneWordHeader(f.id) ? 'is-active' : ''}" data-field-id="${escapeHtml(
+                                                    f.id
+                                                )}" aria-pressed="${isFieldOneWordHeader(f.id) ? 'true' : 'false'}" title="Toggle 1 word per line for ${escapeHtml(f.label)} header (overrides global Compact)">1W</button>
                                                 <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-up" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} left" ${
                                                     idx === 0 ? 'disabled' : ''
                                                 }>↑</button>
@@ -7539,6 +7588,35 @@ ${'<'}/script>
                     fullSync();
                 });
             }
+
+            const modelWidthInput = panel.querySelector('#aa-zf-model-width');
+            panel.querySelector('#aa-zf-model-width-apply')?.addEventListener('click', () => {
+                if (!modelWidthInput || !modelWidthInput.value || !modelWidthInput.validity.valid) {
+                    showToast('Enter a Model width from 100 to 500 px.', 'warning');
+                    return;
+                }
+                analysisPrefs.modelWidth = Math.round(modelWidthInput.valueAsNumber);
+                saveAnalysisPrefs();
+                applyModelColumnWidth();
+                fullSync();
+            });
+            panel.querySelector('#aa-zf-model-width-reset')?.addEventListener('click', () => {
+                analysisPrefs.modelWidth = null;
+                saveAnalysisPrefs();
+                applyModelColumnWidth();
+                fullSync();
+            });
+
+            panel.querySelectorAll('.aa-zf-oneword').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const fieldId = btn.dataset.fieldId;
+                    if (!fieldId) return;
+                    const nextVal = !isFieldOneWordHeader(fieldId);
+                    analysisPrefs.oneWordHeaders[fieldId] = nextVal;
+                    saveAnalysisPrefs();
+                    fullSync();
+                });
+            });
 
             panel.querySelector('#aa-zf-reset').addEventListener('click', () => {
                 const prevCfg = JSON.stringify({ zakkiFieldsConfig, customSortCol, customSortDir });
@@ -9782,6 +9860,13 @@ ${'<'}/script>
                             <button type="button" id="aa-an-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
                             <button type="button" id="aa-an-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
                         </div>
+                        <div class="zk-row" style="margin-top:6px;">
+                            <span class="zk-field__label" style="min-width:96px;">Model (sticky)</span>
+                            <input type="number" min="100" max="500" step="1" id="aa-an-model-width" class="zk-input" style="width:80px;" placeholder="auto" value="${analysisPrefs.modelWidth || ''}">
+                            <span class="zk-hint">px</span>
+                            <button type="button" id="aa-an-model-width-apply" class="zk-btn zk-btn--sm zk-btn--primary">Apply</button>
+                            <button type="button" id="aa-an-model-width-reset" class="zk-btn zk-btn--sm zk-btn--ghost">Reset</button>
+                        </div>
                     </section>
 
                     <section class="zk-card">
@@ -9892,6 +9977,20 @@ ${'<'}/script>
                 analysisPrefs.widths[widthField.value] = widthInput.valueAsNumber; saveAnalysisPrefs(); fullSync();
             });
             panel.querySelector('#aa-an-width-reset').addEventListener('click', () => { delete analysisPrefs.widths[widthField.value]; saveAnalysisPrefs(); fullSync(); });
+            const anModelWidth = panel.querySelector('#aa-an-model-width');
+            panel.querySelector('#aa-an-model-width-apply')?.addEventListener('click', () => {
+                if (!anModelWidth || !anModelWidth.value || !anModelWidth.validity.valid) { showToast('Enter a Model width from 100 to 500 px.', 'warning'); return; }
+                analysisPrefs.modelWidth = Math.round(anModelWidth.valueAsNumber);
+                saveAnalysisPrefs();
+                applyModelColumnWidth();
+                fullSync();
+            });
+            panel.querySelector('#aa-an-model-width-reset')?.addEventListener('click', () => {
+                analysisPrefs.modelWidth = null;
+                saveAnalysisPrefs();
+                applyModelColumnWidth();
+                fullSync();
+            });
 
             panel.querySelector('#aa-an-compare-pareto')?.addEventListener('click', () => {
                 comparisonKeys.clear();

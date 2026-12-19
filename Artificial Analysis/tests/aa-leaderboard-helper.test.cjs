@@ -505,19 +505,27 @@ test('GM Storage Cloud Sync & localStorage migration', () => {
 
 test('Compact 1-word-per-line header helpers & persistence', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
-    assert.match(source, /body\.aa-helper-compact-headers[\s\S]*?height:\s*auto\s*!important;/);
-    assert.match(source, /body\.aa-helper-compact-headers[\s\S]*?flex-direction:\s*column\s*!important;/);
-    assert.match(source, /body\.aa-helper-compact-headers\s+\.zk-th-word\s*\{\s*display:\s*block;\s*white-space:\s*nowrap;\s*\}/);
+    assert.match(source, /th\[\$\{ATTRS\.zakkiCol\}\]\.zk-th-one-word[\s\S]*?height:\s*auto\s*!important;/);
+    assert.match(source, /th\[\$\{ATTRS\.zakkiCol\}\]\.zk-th-one-word\s+\.zk-th-btn[\s\S]*?flex-direction:\s*column\s*!important;/);
+    assert.match(source, /th\[\$\{ATTRS\.zakkiCol\}\]\.zk-th-one-word\s+\.zk-th-word\s*\{\s*display:\s*block;\s*white-space:\s*nowrap;\s*\}/);
+    assert.match(source, /var\(--zk-model-width,\s*235px\)/);
+    assert.match(source, /var\(--zk-model-width,\s*165px\)/);
     assert.match(source, /initialCompactHeaders:\s*includeConfig\s*\?\s*prevCompactHeaders\s*:\s*false/);
+    assert.match(source, /id="aa-zf-model-width"/);
+    assert.match(source, /id="aa-an-model-width"/);
+    assert.match(source, /aa-zf-oneword/);
 
     const marker = '        init();';
     const hooks = [
         'getCompactHeaderLabel', 'splitHeaderWords', 'getEffectiveFieldMinWidth', 'renderZakkiHeaderLabelHtml',
+        'isFieldOneWordHeader', 'normalizeAnalysisPrefs',
         'getFieldMeta', 'exportUserConfigObject', 'importUserConfigObject', 'reloadStateFromStorage',
         'KEYS', 'safeSetStorage',
         'getCompactHeaders: () => compactHeaders',
         'setCompactHeaders: (v) => { compactHeaders = Boolean(v); }',
         'setAnalysisWidth: (id, w) => { analysisPrefs.widths[id] = w; }',
+        'setAnalysisPrefs: (v) => { analysisPrefs = normalizeAnalysisPrefs(v); }',
+        'getAnalysisPrefs: () => analysisPrefs',
     ];
     const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
     const store = new Map();
@@ -552,13 +560,26 @@ test('Compact 1-word-per-line header helpers & persistence', () => {
     const totalP = api.getFieldMeta('custom:total-parameters');
     const totalPHtml = api.renderZakkiHeaderLabelHtml(totalP, true);
     assert.equal(totalPHtml.includes('<span class="zk-th-sub">B</span>'), true);
+    // Per-field 1W override + modelWidth validation
+    api.setAnalysisPrefs({ modelWidth: 185, oneWordHeaders: { 'native:intelligenceIndex': true, 'custom:cai': false } });
+    assert.equal(api.getAnalysisPrefs().modelWidth, 185);
+    assert.equal(api.isFieldOneWordHeader('native:intelligenceIndex'), true);
+    api.setCompactHeaders(true);
+    assert.equal(api.isFieldOneWordHeader('custom:cai'), false); // explicit OFF overrides global ON
+    assert.equal(api.isFieldOneWordHeader('custom:aa-cai'), true); // no override inherits global ON
+    api.setAnalysisPrefs({ modelWidth: 40 }); // below 100px rejected
+    assert.equal(api.getAnalysisPrefs().modelWidth, null);
     // Export / import / reload roundtrip
     api.setCompactHeaders(true);
+    api.setAnalysisPrefs({ modelWidth: 210, oneWordHeaders: { 'native:intelligenceIndex': false } });
     const exported = api.exportUserConfigObject();
     assert.equal(exported.compactHeaders, true);
+    assert.equal(exported.analysisPrefs.modelWidth, 210);
+    assert.equal(exported.analysisPrefs.oneWordHeaders['native:intelligenceIndex'], false);
     api.setCompactHeaders(false);
     api.importUserConfigObject(exported);
     assert.equal(api.getCompactHeaders(), true);
+    assert.equal(api.getAnalysisPrefs().modelWidth, 210);
     api.safeSetStorage(api.KEYS.compactHeaders, 'false');
     api.reloadStateFromStorage();
     assert.equal(api.getCompactHeaders(), false);
