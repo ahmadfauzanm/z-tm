@@ -613,3 +613,66 @@ test('SPA navigation matches whole site and guards non-leaderboard routes', () =
     assert.match(source, /const chipsBar = document\.getElementById\('aa-helper-chips-bar'\);\s*\r?\n\s*if \(chipsBar\) chipsBar\.style\.display = '';/);
     assert.match(source, /if \(chipsBar\) chipsBar\.style\.display = 'none';/);
 });
+
+test('Release Date custom field parsing, DD MMM YYYY formatting, sorting, and export', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const marker = '        init();';
+    const hooks = [
+        'parseReleaseDateToMs', 'formatReleaseDateDisplay', 'parseReleaseDatesFromHtml',
+        'lookupReleaseDate', 'serializeReleaseDates', 'resolveFieldCell', 'getFieldMeta',
+        'buildCellForExport', 'rememberReactParameters', 'normalizeAnalysisPrefs',
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    const store = new Map();
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', instrumented)((v) => { api = v; }, localStorage, { warn() {}, error() {}, log() {} });
+
+    // Date parsing & DD MMM YYYY formatting
+    assert.equal(api.formatReleaseDateDisplay('2026-12-03'), '03 Dec 2026');
+    assert.equal(api.formatReleaseDateDisplay('2025-01-09'), '09 Jan 2025');
+    assert.equal(api.formatReleaseDateDisplay('invalid'), '--');
+    assert.equal(api.parseReleaseDateToMs('2026-02-31'), null);
+    assert.ok(api.parseReleaseDateToMs('2026-12-03') > api.parseReleaseDateToMs('2026-11-09'));
+
+    // RSC / HTML parsing (escaped + unescaped patterns)
+    const sampleHtml = [
+        '{\\"slug\\":\\"claude-fable-5-2\\",\\"name\\":\\"Claude Fable 5.2\\",\\"releaseDate\\":\\"2026-11-09\\"}',
+        '{"slug":"minimax-m4","name":"MiniMax-M4 (Max)","shortName":"MiniMax-M4","releaseDate":"2026-12-03"}',
+    ].join('\n');
+    const added = api.parseReleaseDatesFromHtml(sampleHtml);
+    assert.equal(added, 2);
+
+    // Lookup by slug and by model name fallback
+    api.rememberReactParameters({ release: { slug: 'minimax-m4', name: 'MiniMax-M4' }, shortName: 'MiniMax-M4' });
+    const field = api.getFieldMeta('custom:release-date');
+    assert.equal(field.label, 'Release Date');
+    const cell1 = api.resolveFieldCell(field, 'MiniMax-M4', 'Max');
+    assert.equal(cell1.text, '03 Dec 2026');
+    assert.equal(cell1.num, Date.UTC(2026, 11, 3));
+    const cell2 = api.resolveFieldCell(field, 'Claude Fable 5.2', 'High');
+    assert.equal(cell2.text, '09 Nov 2026');
+    assert.ok(cell1.num > cell2.num);
+
+    // XLSX export keeps display string (never raw epoch timestamp)
+    const fakeTd = {
+        textContent: '03 Dec 2026',
+        getAttribute: (a) => (a === 'data-aa-zakki-col' ? 'custom:release-date' : a === 'data-aa-sort-val' ? String(cell1.num) : null),
+    };
+    const xlCell = api.buildCellForExport(fakeTd);
+    assert.equal(xlCell.t, 's');
+    assert.equal(xlCell.v, '03 Dec 2026');
+
+    // Excluded from numeric analysis prefs
+    const prefs = api.normalizeAnalysisPrefs({ qualityField: 'custom:release-date' });
+    assert.notEqual(prefs.qualityField, 'custom:release-date');
+
+    // Serialization for snapshot/cache
+    const ser = api.serializeReleaseDates();
+    assert.equal(ser.bySlug['minimax-m4'], '2026-12-03');
+    assert.equal(ser.bySlug['claude-fable-5-2'], '2026-11-09');
+});

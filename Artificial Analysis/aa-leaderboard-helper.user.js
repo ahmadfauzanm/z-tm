@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.10.4
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
+// @version      2.11.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
@@ -23,7 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.10.4';
+        const SCRIPT_VERSION = '2.11.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -241,6 +241,7 @@
             { id: 'custom:agent-count', kind: 'custom', label: 'Coding Agent Count', subLabel: '', tooltip: 'Number of distinct agents with a Coding Agent Index score', minWidth: '125px', bold: false },
             { id: 'custom:reward-hacking', kind: 'custom', label: 'Reward Hacking', subLabel: '%', tooltip: 'Reward hacking rate on FrontierCode-AA 2.0 from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
             { id: 'custom:safety-refusal', kind: 'custom', label: 'Safety Refusal', subLabel: '%', tooltip: 'Safety refusal / fallback rate from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
+            { id: 'custom:release-date', kind: 'custom', label: 'Release Date', subLabel: '', tooltip: 'Model release date from Artificial Analysis /models catalog (DD MMM YYYY; sortable chronologically)', minWidth: '115px', bold: false },
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
 
@@ -257,6 +258,7 @@
             'custom:agent-count': '60px',
             'custom:reward-hacking': '64px',
             'custom:safety-refusal': '66px',
+            'custom:release-date': '88px',
             'custom:formula': '68px',
             'native:intelligenceIndex': '60px',
             'native:frontiercode-2-0': '60px',
@@ -783,6 +785,13 @@
         const discoveredModels = new Set();
         const sanitizedHtmlCache = new Map();
         const parameterCacheKey = 'aa_helper_v2_parameter_cache_v2';
+        const releaseDateCacheKey = 'aa_helper_v2_release_dates_v1';
+        const releaseDateStore = new Map();
+        const releaseDateByName = new Map();
+        let releaseDateLoaded = false;
+        let releaseDateFetchedAt = 0;
+        let releaseDatePromise = null;
+        let releaseDateRetryAt = 0;
         const parameterStore = new Map();
         const parameterRetryAt = new Map();
         const modelSlugMap = new Map(); // modelName or modelName|||variant -> slug
@@ -807,6 +816,26 @@
                 parameterStore.set(slug, { total, active: total !== null && active !== null && active > total ? null : active, fetchedAt: value.fetchedAt, source: typeof value.source === 'string' ? value.source : 'AA model specifications' });
             }
         } catch { /* corrupt storage: start with an empty cache */ }
+        try {
+            const savedDates = IS_EXPORTED_SNAPSHOT ? cfg.initialReleaseDates : JSON.parse(safeGetStorage(releaseDateCacheKey) || '{}');
+            const entries = savedDates && typeof savedDates === 'object' ? (savedDates.bySlug || savedDates) : {};
+            if (savedDates && Number.isFinite(savedDates.fetchedAt)) {
+                releaseDateFetchedAt = savedDates.fetchedAt;
+                releaseDateLoaded = true;
+            }
+            for (const [slug, iso] of Object.entries(entries || {})) {
+                if (/^[a-z0-9][a-z0-9._-]*$/i.test(slug) && typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+                    releaseDateStore.set(slug, iso);
+                }
+            }
+            if (savedDates && savedDates.byName && typeof savedDates.byName === 'object') {
+                for (const [nameKey, iso] of Object.entries(savedDates.byName)) {
+                    if (nameKey && typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+                        releaseDateByName.set(nameKey.toLowerCase(), iso);
+                    }
+                }
+            }
+        } catch { /* corrupt storage: start with an empty release date cache */ }
 
         function createAgentScoreStore() {
             return { exact: new Map(), lower: new Map() };
@@ -911,7 +940,7 @@
         })();
 
         function normalizeAnalysisPrefs(raw) {
-            const validField = (id, fallback) => typeof id === 'string' && getFieldMeta(id) && !['native:actions', 'native:isOpenWeights'].includes(id) ? id : fallback;
+            const validField = (id, fallback) => typeof id === 'string' && getFieldMeta(id) && !['native:actions', 'native:isOpenWeights', 'custom:release-date'].includes(id) ? id : fallback;
             const formulaField = (id, fallback) => id === 'custom:formula' ? fallback : validField(id, fallback);
             const widths = Object.create(null);
             for (const [id, val] of Object.entries(raw?.widths || {})) if (typeof id === 'string' && getFieldMeta(id) && Number.isFinite(val) && val >= 70 && val <= 500) widths[id] = Math.round(val);
@@ -3813,6 +3842,150 @@
             if (pending) pending.then((res) => { if (!openSourceOnly || res > 0) fullSync(); }).catch((err) => console.warn('[AA Helper] Parameter data:', err));
         }
 
+        const RELEASE_MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+        function parseReleaseDateToMs(isoStr) {
+            if (typeof isoStr !== 'string') return null;
+            const m = isoStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (!m) return null;
+            const y = Number(m[1]);
+            const mo = Number(m[2]);
+            const d = Number(m[3]);
+            if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+            const ms = Date.UTC(y, mo - 1, d);
+            const dt = new Date(ms);
+            if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+            return ms;
+        }
+
+        function formatReleaseDateDisplay(isoStr) {
+            const ms = parseReleaseDateToMs(isoStr);
+            if (ms === null) return '--';
+            const dt = new Date(ms);
+            const day = String(dt.getUTCDate()).padStart(2, '0');
+            const mon = RELEASE_MONTHS_SHORT[dt.getUTCMonth()];
+            return `${day} ${mon} ${dt.getUTCFullYear()}`;
+        }
+
+        function parseReleaseDatesFromHtml(htmlText) {
+            if (typeof htmlText !== 'string' || !htmlText) return 0;
+            const unesc = htmlText.replace(/\\"/g, '"');
+            let added = 0;
+            const record = (slug, name, iso) => {
+                if (!iso || parseReleaseDateToMs(iso) === null) return;
+                const cleanIso = iso.slice(0, 10);
+                if (slug && /^[a-z0-9][a-z0-9._-]*$/i.test(slug)) {
+                    if (!releaseDateStore.has(slug)) added++;
+                    releaseDateStore.set(slug, cleanIso);
+                }
+                const cleanName = cleanText(name || '');
+                if (cleanName) {
+                    const lower = cleanName.toLowerCase();
+                    if (!releaseDateByName.has(lower)) releaseDateByName.set(lower, cleanIso);
+                }
+            };
+            // Pattern 1: {"slug":"...","name":"...","releaseDate":"YYYY-MM-DD"} (model catalog embedded on /models/<slug>)
+            const reCatalog = /\{"slug":"([^"]+)","name":"([^"]+)","releaseDate":"(\d{4}-\d{2}-\d{2})"/g;
+            let m;
+            while ((m = reCatalog.exec(unesc)) !== null) {
+                record(m[1], m[2], m[3]);
+            }
+            // Pattern 2: "slug":"...",...,"name":"...",...,"releaseDate":"YYYY-MM-DD" (initialModels on /models)
+            const reInitial = /"slug":"([a-z0-9][a-z0-9._-]*)"[^}]{0,260}?"releaseDate":"(\d{4}-\d{2}-\d{2})"/gi;
+            while ((m = reInitial.exec(unesc)) !== null) {
+                const chunk = m[0];
+                const nameMatch = chunk.match(/"name":"([^"]+)"/);
+                record(m[1], nameMatch ? nameMatch[1] : '', m[2]);
+            }
+            return added;
+        }
+
+        function serializeReleaseDates(allowedModels = null) {
+            const bySlug = {};
+            const byName = {};
+            const allowedSlugs = allowedModels ? new Set() : null;
+            if (allowedModels) {
+                for (const model of allowedModels) {
+                    const slug = getParameterSlug(model, '');
+                    if (slug) allowedSlugs.add(slug);
+                    const lower = cleanText(model).toLowerCase();
+                    if (lower && releaseDateByName.has(lower)) byName[lower] = releaseDateByName.get(lower);
+                }
+            }
+            for (const [slug, iso] of releaseDateStore.entries()) {
+                if (!allowedSlugs || allowedSlugs.has(slug)) bySlug[slug] = iso;
+            }
+            if (!allowedModels) {
+                for (const [nameKey, iso] of releaseDateByName.entries()) byName[nameKey] = iso;
+            }
+            return { fetchedAt: releaseDateFetchedAt || Date.now(), bySlug, byName };
+        }
+
+        function lookupReleaseDate(modelName, variantName = '') {
+            const slug = getParameterSlug(modelName, variantName);
+            let iso = slug ? releaseDateStore.get(slug) : null;
+            if (!iso && modelName) {
+                iso = releaseDateByName.get(cleanText(modelName).toLowerCase()) || null;
+            }
+            if (!iso) return null;
+            const ms = parseReleaseDateToMs(iso);
+            if (ms === null) return null;
+            return { iso, display: formatReleaseDateDisplay(iso), ms };
+        }
+
+        function releaseDateDataNeeded() {
+            return Boolean(showZakki && getActiveZakkiFields().some((f) => f.id === 'custom:release-date'));
+        }
+
+        function ensureReleaseDateData(forceRefresh = false) {
+            if (IS_EXPORTED_SNAPSHOT) return null;
+            if (releaseDatePromise) return releaseDatePromise;
+            const isFresh = releaseDateLoaded && releaseDateStore.size > 0 && Date.now() - releaseDateFetchedAt < 6 * 3600000;
+            if (!forceRefresh && (isFresh || Date.now() < releaseDateRetryAt)) return null;
+
+            const sampleSlug = Array.from(modelSlugMap.values())[0] || 'claude-fable-5-2';
+            const urls = [`/models/${encodeURIComponent(sampleSlug)}`, '/models'];
+            releaseDatePromise = Promise.allSettled(
+                urls.map(async (url) => {
+                    const controller = new AbortController();
+                    const timeout = setTimeout(() => controller.abort(), 15000);
+                    try {
+                        const res = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+                        if (!res.ok) throw new Error('HTTP ' + res.status);
+                        return parseReleaseDatesFromHtml(await res.text());
+                    } finally {
+                        clearTimeout(timeout);
+                    }
+                })
+            )
+                .then((results) => {
+                    const okCount = results.filter((r) => r.status === 'fulfilled').length;
+                    if (okCount > 0 && releaseDateStore.size > 0) {
+                        releaseDateLoaded = true;
+                        releaseDateFetchedAt = Date.now();
+                        safeSetStorage(releaseDateCacheKey, JSON.stringify(serializeReleaseDates()));
+                    } else {
+                        releaseDateRetryAt = Date.now() + 5 * 60000;
+                    }
+                    return releaseDateStore.size;
+                })
+                .catch((err) => {
+                    releaseDateRetryAt = Date.now() + 5 * 60000;
+                    console.warn('[AA Helper] Release date fetch failed:', err);
+                    return 0;
+                })
+                .finally(() => {
+                    releaseDatePromise = null;
+                });
+            return releaseDatePromise;
+        }
+
+        function requestReleaseDateData() {
+            if (releaseDatePromise) return;
+            const pending = ensureReleaseDateData(false);
+            if (pending) pending.then((count) => { if (count > 0 && !isBusy) fullSync(); }).catch(() => {});
+        }
+
         function addAgentScoreEntry(store, key, agent, score) {
             if (!key || typeof score !== 'number' || !Number.isFinite(score)) return;
             const lower = key.toLowerCase();
@@ -4697,6 +4870,21 @@
                             title: ref ? `Safety Refusal (lower is better)\n${formatAgentScoreTooltip(ref, formatPercentScore)}` : 'No safety refusal data for exact variant',
                         };
                     }
+                    case 'custom:release-date': {
+                        const rec = lookupReleaseDate(modelName, variantName);
+                        const text = rec ? rec.display : '--';
+                        const title = rec
+                            ? `Release Date: ${rec.iso} (${rec.display})`
+                            : releaseDatePromise
+                              ? 'Loading release dates from AA /models...'
+                              : 'No release date available';
+                        return {
+                            text,
+                            html: `<div class="text-center whitespace-nowrap">${escapeHtml(text)}</div>`,
+                            num: rec ? rec.ms : null,
+                            title,
+                        };
+                    }
                     case 'custom:formula': {
                         const formula = analysisPrefs.formula;
                         const left = getFieldMeta(formula.left);
@@ -4878,8 +5066,8 @@
                     } else {
                         td.removeAttribute(ATTRS.sortVal);
                     }
-                    const source = PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
-                    td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
+                    const source = f.id === 'custom:release-date' ? 'AA /models catalog' : PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
+                    td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) && f.id !== 'custom:release-date' ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
                 }
                 anchorAfter = td;
             }
@@ -6036,6 +6224,7 @@
             const rawScore = td.getAttribute(ATTRS.sortVal);
             const num = rawScore !== null && rawScore !== '' ? Number(rawScore) : rawCell?.num;
             const display = buildExcelCell(td.textContent);
+            if (zakkiCol === 'custom:release-date') return display;
             if (!Number.isFinite(num)) return display;
             let fmt = display.z || '0.########';
             if (PARAMETER_FIELDS.has(zakkiCol)) fmt = '#,##0.######" B"';
@@ -6069,6 +6258,7 @@
 
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 if (parameterDataNeeded()) await ensureParameterData();
+                if (releaseDateDataNeeded()) await ensureReleaseDateData();
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
                 renderFilterChipsBar(table);
@@ -6734,6 +6924,7 @@
                 captureStarted = true;
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 if (parameterDataNeeded()) await ensureParameterData();
+                if (releaseDateDataNeeded()) await ensureReleaseDateData();
 
                 removeAllSubstituteRows(table);
                 restoreOriginalDomOrder(table, true);
@@ -6991,6 +7182,7 @@
                     initialRewardHackingScores: serializeAgentScoreStore(rewardHackingStore, allowedModels),
                     initialSafetyRefusalScores: serializeAgentScoreStore(safetyRefusalStore, allowedModels),
                     initialModelParameters: serializeModelParameters(allowedModels),
+                    initialReleaseDates: serializeReleaseDates(allowedModels),
                     initialModelSlugs: serializeModelSlugs(allowedModels),
                     initialFilterState: includeConfig ? normalizeFilterState(filterState) : createDefaultFilterState(),
                     initialPresets: includeConfig ? loadPresets() : {},
@@ -7255,6 +7447,7 @@ ${'<'}/script>
             } else if (name === 'analysis') {
                 requestCodingAgentsData();
                 if (parameterDataNeeded()) requestParameterData();
+                if (releaseDateDataNeeded()) requestReleaseDateData();
             } else if (name === 'config') {
                 configPanelStatus = null;
             }
@@ -9607,9 +9800,9 @@ ${'<'}/script>
                 if (!byField.has(id)) byField.set(id, []);
                 byField.get(id).push(td);
             }
-            for (const cells of byField.values()) {
+            for (const [id, cells] of byField.entries()) {
                 for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
-                if (!analysisPrefs.heatmap) continue;
+                if (!analysisPrefs.heatmap || id === 'custom:release-date') continue;
                 const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
                 if (!valid.length) continue;
                 const min = valid.reduce((a,c) => Math.min(a,c.value), Infinity);
@@ -10877,6 +11070,7 @@ ${'<'}/script>
                 if (getTable() !== table || !table.isConnected) return;
                 if ((showZakki && getActiveZakkiFields().some((f) => requiresAgentData(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && requiresAgentData(r.fieldId)))) requestCodingAgentsData();
                 if (parameterDataNeeded()) requestParameterData();
+                if (releaseDateDataNeeded()) requestReleaseDateData();
 
                 if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
