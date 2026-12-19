@@ -32,6 +32,9 @@ async function runRegressionSuite(source, env = {}) {
         'getStorageSyncInfo','safeGetStorage','safeSetStorage','safeRemoveStorage','reloadStateFromStorage','unwrapDomNode','KEYS',
         'detectIntelligenceIndexVersion','getActiveFilterSummaryLines','renderManualActiveRulesList','exportUserConfigObject',
         'summarizePresetState','isPresetModified','getSplitManualItems',
+        'normalizeGitHubSyncConfig','encodeRepoPath','utf8ToBase64','base64ToUtf8','compareSemver','parseUserscriptVersion',
+        'setGitHubSyncConfig: (v) => { githubSyncConfig = normalizeGitHubSyncConfig(v); }',
+        'pullConfigFromGitHub','pushConfigToGitHub','checkScriptUpdateFromGitHub',
         'getPriorityModels: () => priorityModels','getHideNative: () => hideNative',
         'setFilter: (v) => { filterState = normalizeFilterState(v); }',
         'setSyncing: (v) => { isSyncing = v; }','getSyncing: () => isSyncing',
@@ -397,6 +400,32 @@ async function runRegressionSuite(source, env = {}) {
     api.setFilter({ ...samplePreset, license: { mode: 'open', combinator: 'and' } });
     check('isPresetModified returns true when state differs from preset', api.isPresetModified(samplePreset) === true);
     api.setFilter({});
+
+    // v2.8.0 checks: Direct In-Page GitHub Sync (Config Push/Pull, Script Update Check, Token Privacy)
+    check('normalizeGitHubSyncConfig strips full GitHub URL and .git suffix', api.normalizeGitHubSyncConfig({ repo: 'https://github.com/ahmadfauzanm/z-tampermonkey.git', configPath: '/Artificial Analysis/cfg.json' }).repo === 'ahmadfauzanm/z-tampermonkey' && api.normalizeGitHubSyncConfig({ configPath: '/Artificial Analysis/cfg.json' }).configPath === 'Artificial Analysis/cfg.json');
+    check('encodeRepoPath encodes spaces without encoding slashes', api.encodeRepoPath('Artificial Analysis/aa-helper-config.json') === 'Artificial%20Analysis/aa-helper-config.json');
+    check('utf8ToBase64 and base64ToUtf8 roundtrip Unicode cleanly', api.base64ToUtf8(api.utf8ToBase64('𝜏²-Bench • GPT-6.3 Astra — ✓')) === '𝜏²-Bench • GPT-6.3 Astra — ✓');
+    check('compareSemver orders versions numerically', api.compareSemver('2.10.0', '2.8.0') === 1 && api.compareSemver('2.8.0', '2.8.0') === 0 && api.compareSemver('2.7.9', '2.8.0') === -1);
+    check('parseUserscriptVersion extracts @version from header', api.parseUserscriptVersion('// ==UserScript==\n// @version      2.9.1\n// ==/UserScript==') === '2.9.1');
+    api.setGitHubSyncConfig({ repo: 'ahmadfauzanm/z-tampermonkey', branch: 'main', configPath: 'Artificial Analysis/aa-helper-config.json', scriptPath: 'Artificial Analysis/aa-leaderboard-helper.user.js', token: 'github_pat_SUPER_SECRET_123' });
+    check('exportUserConfigObject never leaks GitHub PAT', !JSON.stringify(api.exportUserConfigObject()).includes('github_pat_SUPER_SECRET_123'));
+
+    // Mock GitHub Contents API for Pull & Script Update check
+    const remoteCfg = { schema: 'aa-leaderboard-helper-config', version: 2, priorityModels: ['GPT-6.3 Astra', 'Claude Fable 5.2'] };
+    mockRoutes.set('https://api.github.com/repos/ahmadfauzanm/z-tampermonkey/contents/Artificial%20Analysis/aa-helper-config.json?ref=main', () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ sha: 'abc123', content: api.utf8ToBase64(JSON.stringify(remoteCfg)) }),
+    }));
+    const pulled = await api.pullConfigFromGitHub({ silent: true });
+    check('pullConfigFromGitHub imports remote config via Contents API', pulled === true && api.getPriorityModels().join(',') === 'GPT-6.3 Astra,Claude Fable 5.2');
+    mockRoutes.set('https://api.github.com/repos/ahmadfauzanm/z-tampermonkey/contents/Artificial%20Analysis/aa-leaderboard-helper.user.js?ref=main', () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ content: api.utf8ToBase64('// ==UserScript==\n// @version 2.9.0\n// ==/UserScript==') }),
+    }));
+    const upd = await api.checkScriptUpdateFromGitHub({ silent: true });
+    check('checkScriptUpdateFromGitHub detects newer remote version', upd && upd.remoteVersion === '2.9.0' && upd.hasUpdate === true);
 
     return {passed,skipped};
 }

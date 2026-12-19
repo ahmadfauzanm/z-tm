@@ -1,6 +1,18 @@
-# Artificial Analysis Leaderboard Helper — 2.7.0
+# Artificial Analysis Leaderboard Helper — 2.8.0
 
-This release adds **simultaneous per-model Include & Exclude rules** in `Filters → Model names`, **Preset Summary / Preview** with a `Modified` indicator, and fixes a crash in the Filter Chips bar (`splitRules.otherNumericRules`).
+This release adds **Direct In-Page GitHub Sync** right in the website's bottom-right dock (`Sync ▾`) and `Config` tab — supporting one-click **Pull Config**, **Push Config**, **Auto-pull on load**, and **Check / Install Script Update** for both **Public** and **Private** GitHub repositories.
+
+## 2.8.0 — Direct In-Page GitHub Sync (Config & Script Update)
+
+- **Dock `Sync ▾` menu (direct on-page access):**
+  - Added a `Sync ▾` popover menu right next to `Export ▾` with one-click actions: **Pull config from GitHub**, **Push config to GitHub**, **Check script update**, **Open / Install script from GitHub**, and **GitHub Sync settings…**.
+  - Displays an update badge (`vX.Y.Z`) directly on the `Sync ▾` button whenever a newer userscript version is detected on GitHub.
+- **`Config` tab GitHub Sync card & security:**
+  - Configure repository (`owner/repo`, defaults to `ahmadfauzanm/z-tampermonkey`), branch (`main`), config JSON path, userscript path, Fine-grained GitHub PAT (`Contents: Read & Write`), and optional **Auto-pull config on page load**.
+  - Uses `GM_xmlhttpRequest` (`@connect api.github.com`, `@connect raw.githubusercontent.com`) so requests bypass host page CSP cleanly, with UTF-8 Base64 encoding and a 10-second **Undo** toast on Pull.
+  - **Token privacy:** GitHub PAT is stored strictly locally on the device and is **never** included in JSON config exports, GitHub pushes, or HTML snapshots.
+- **Script auto-update headers & in-page update checker:**
+  - Added `@updateURL` and `@downloadURL` headers pointing to `ahmadfauzanm/z-tampermonkey` for native Tampermonkey updates on public repos, plus an in-page **Check script update** & **Install / Download `.user.js`** flow that works for both public and private repos.
 
 ## 2.7.0 — Per-Model Include/Exclude, Preset Preview & Filter Chips Fix
 

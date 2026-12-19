@@ -1,16 +1,21 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.7.0
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, Status: Current awareness, param size buckets), Priority Models, Tampermonkey Cloud Sync (GM storage), Config Export/Import with Undo, and XLSX/HTML Export.
+// @version      2.8.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier+Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/leaderboards/models*
+// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_listValues
+// @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @connect      api.github.com
+// @connect      raw.githubusercontent.com
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -18,6 +23,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
+        const SCRIPT_VERSION = '2.8.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -35,6 +41,7 @@
             analysisPrefs: `${SNAP_PREFIX}analysis_prefs`,
             analysisBaseline: `${SNAP_PREFIX}analysis_baseline`,
             dockCollapsed: `${SNAP_PREFIX}dock_collapsed`,
+            githubSync: `${SNAP_PREFIX}github_sync`,
         };
 
         const ATTRS = {
@@ -866,6 +873,322 @@
         let compareSearchTerm = '';
         let dockCollapsed = safeGetStorage(KEYS.dockCollapsed) === 'true';
         let exportMenuOpen = false;
+        let syncMenuOpen = false;
+        let githubSyncBusy = false;
+        let remoteScriptCheck = null; // { remoteVersion, hasUpdate, rawUrl, contentText, checkedAt }
+
+        function createDefaultGitHubSyncConfig() {
+            return {
+                repo: 'ahmadfauzanm/z-tampermonkey',
+                branch: 'main',
+                configPath: 'Artificial Analysis/aa-helper-config.json',
+                scriptPath: 'Artificial Analysis/aa-leaderboard-helper.user.js',
+                token: '',
+                autoPull: false,
+                lastSyncAt: '',
+                lastSyncAction: '',
+                lastRemoteVersion: '',
+            };
+        }
+
+        function normalizeGitHubSyncConfig(raw) {
+            const def = createDefaultGitHubSyncConfig();
+            if (!raw || typeof raw !== 'object') return def;
+            let repo = cleanText(raw.repo || def.repo)
+                .replace(/^https?:\/\/github\.com\//i, '')
+                .replace(/\.git$/i, '')
+                .replace(/^\/+|\/+$/g, '');
+            const repoParts = repo.split('/').filter(Boolean);
+            repo = repoParts.length >= 2 ? `${repoParts[0]}/${repoParts[1]}` : def.repo;
+            const branch = cleanText(raw.branch || def.branch) || def.branch;
+            const configPath = String(raw.configPath || def.configPath).trim().replace(/^\/+/, '') || def.configPath;
+            const scriptPath = String(raw.scriptPath || def.scriptPath).trim().replace(/^\/+/, '') || def.scriptPath;
+            const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+            return {
+                repo,
+                branch,
+                configPath,
+                scriptPath,
+                token,
+                autoPull: Boolean(raw.autoPull),
+                lastSyncAt: typeof raw.lastSyncAt === 'string' ? raw.lastSyncAt : '',
+                lastSyncAction: typeof raw.lastSyncAction === 'string' ? raw.lastSyncAction : '',
+                lastRemoteVersion: typeof raw.lastRemoteVersion === 'string' ? raw.lastRemoteVersion : '',
+            };
+        }
+
+        let githubSyncConfig = (() => {
+            if (IS_EXPORTED_SNAPSHOT) return createDefaultGitHubSyncConfig();
+            try {
+                const raw = safeGetStorage(KEYS.githubSync);
+                if (raw) return normalizeGitHubSyncConfig(JSON.parse(raw));
+            } catch {
+                // ignore
+            }
+            return createDefaultGitHubSyncConfig();
+        })();
+
+        function saveGitHubSyncConfig() {
+            if (IS_EXPORTED_SNAPSHOT) return;
+            safeSetStorage(KEYS.githubSync, JSON.stringify(githubSyncConfig));
+        }
+
+        function encodeRepoPath(repoPath) {
+            return String(repoPath || '')
+                .replace(/^\/+/, '')
+                .split('/')
+                .map((seg) => encodeURIComponent(seg))
+                .join('/');
+        }
+
+        function utf8ToBase64(str) {
+            const bytes = new TextEncoder().encode(String(str || ''));
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin);
+        }
+
+        function base64ToUtf8(b64) {
+            const cleaned = String(b64 || '').replace(/\s+/g, '');
+            const bin = atob(cleaned);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder().decode(bytes);
+        }
+
+        function compareSemver(a, b) {
+            const pa = String(a || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+            const pb = String(b || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+            const len = Math.max(pa.length, pb.length);
+            for (let i = 0; i < len; i++) {
+                const da = pa[i] || 0;
+                const db = pb[i] || 0;
+                if (da > db) return 1;
+                if (da < db) return -1;
+            }
+            return 0;
+        }
+
+        function parseUserscriptVersion(scriptText) {
+            const m = String(scriptText || '').match(/^\s*\/\/\s*@version\s+([^\s]+)/m);
+            return m ? m[1].trim() : null;
+        }
+
+        function formatGitHubError(status, message = '') {
+            if (status === 401) return 'GitHub authentication failed (401). Check or regenerate your Personal Access Token.';
+            if (status === 403) return 'GitHub permission denied (403). Ensure your Fine-grained PAT has "Contents: Read and write" for this repo.';
+            if (status === 404) return 'Repository or file not found (404). For private repos, enter a GitHub PAT in Config → GitHub Sync.';
+            if (status === 409) return 'GitHub file conflict (409). Please try again.';
+            return `GitHub API error (${status})${message ? ': ' + message : ''}`;
+        }
+
+        function githubApiRequest({ url, method = 'GET', token = '', body = null }) {
+            const headers = {
+                Accept: 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+            };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            if (body !== null) headers['Content-Type'] = 'application/json';
+            const payload = body !== null ? JSON.stringify(body) : undefined;
+
+            if (typeof GM_xmlhttpRequest === 'function') {
+                return new Promise((resolve, reject) => {
+                    GM_xmlhttpRequest({
+                        method,
+                        url,
+                        headers,
+                        data: payload,
+                        timeout: 20000,
+                        onload: (res) => {
+                            let json = null;
+                            try { json = res.responseText ? JSON.parse(res.responseText) : null; } catch { /* ignore */ }
+                            resolve({ ok: res.status >= 200 && res.status < 300, status: res.status, text: res.responseText || '', json });
+                        },
+                        onerror: () => reject(new Error('Network error contacting GitHub API.')),
+                        ontimeout: () => reject(new Error('GitHub API request timed out.')),
+                    });
+                });
+            }
+
+            return fetch(url, { method, headers, body: payload }).then(async (res) => {
+                const text = await res.text();
+                let json = null;
+                try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
+                return { ok: res.ok, status: res.status, text, json };
+            });
+        }
+
+        async function pullConfigFromGitHub({ silent = false } = {}) {
+            if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return false;
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            githubSyncBusy = true;
+            updateFloatingUI();
+            try {
+                const url = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.configPath)}?ref=${encodeURIComponent(cfgGh.branch)}`;
+                const res = await githubApiRequest({ url, method: 'GET', token: cfgGh.token });
+                if (!res.ok || !res.json || typeof res.json.content !== 'string') {
+                    throw new Error(formatGitHubError(res.status, res.json?.message));
+                }
+                const decoded = base64ToUtf8(res.json.content);
+                const parsed = JSON.parse(decoded);
+                const prevConfig = exportUserConfigObject();
+                importUserConfigObject(parsed);
+                githubSyncConfig.lastSyncAt = new Date().toISOString();
+                githubSyncConfig.lastSyncAction = 'pull';
+                saveGitHubSyncConfig();
+                configPanelStatus = { ok: true, text: `Pulled config from GitHub (${cfgGh.repo}/${cfgGh.configPath}).` };
+                await fullSync();
+                renderActivePanel();
+                showToast(
+                    silent ? `Auto-synced config from GitHub (${cfgGh.repo}).` : `Pulled config from GitHub (${cfgGh.repo}).`,
+                    'success',
+                    10000,
+                    {
+                        label: 'Undo',
+                        onClick: () => {
+                            try {
+                                importUserConfigObject(prevConfig);
+                                configPanelStatus = { ok: true, text: 'Restored previous local config.' };
+                                fullSync();
+                                renderActivePanel();
+                            } catch {
+                                // ignore
+                            }
+                        },
+                    }
+                );
+                return true;
+            } catch (err) {
+                const msg = err?.message || String(err);
+                configPanelStatus = { ok: false, text: `GitHub Pull failed: ${msg}` };
+                if (!silent) showToast(`GitHub Pull failed: ${msg}`, 'error', 7000);
+                renderActivePanel();
+                return false;
+            } finally {
+                githubSyncBusy = false;
+                updateFloatingUI();
+            }
+        }
+
+        async function pushConfigToGitHub() {
+            if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return false;
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!cfgGh.token) {
+                configPanelStatus = { ok: false, text: 'Enter a GitHub Fine-grained PAT (Contents: Read & Write) in Config → GitHub Sync before pushing.' };
+                showToast('GitHub PAT required to push config. Opening Config tab…', 'warning', 6000);
+                openPanel('config', null, { toggle: false });
+                return false;
+            }
+            githubSyncBusy = true;
+            updateFloatingUI();
+            try {
+                const baseUrl = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.configPath)}`;
+                let existingSha = null;
+                const headRes = await githubApiRequest({ url: `${baseUrl}?ref=${encodeURIComponent(cfgGh.branch)}`, method: 'GET', token: cfgGh.token });
+                if (headRes.ok && headRes.json && headRes.json.sha) {
+                    existingSha = headRes.json.sha;
+                } else if (headRes.status !== 404) {
+                    throw new Error(formatGitHubError(headRes.status, headRes.json?.message));
+                }
+                const configPayload = JSON.stringify(exportUserConfigObject(), null, 2) + '\n';
+                const putBody = {
+                    message: `chore(aa-helper): sync config (${formatExportTimestamp().displayStamp})`,
+                    content: utf8ToBase64(configPayload),
+                    branch: cfgGh.branch,
+                    ...(existingSha ? { sha: existingSha } : {}),
+                };
+                const putRes = await githubApiRequest({ url: baseUrl, method: 'PUT', token: cfgGh.token, body: putBody });
+                if (!putRes.ok) {
+                    throw new Error(formatGitHubError(putRes.status, putRes.json?.message));
+                }
+                githubSyncConfig.lastSyncAt = new Date().toISOString();
+                githubSyncConfig.lastSyncAction = 'push';
+                saveGitHubSyncConfig();
+                configPanelStatus = { ok: true, text: `Pushed config to GitHub (${cfgGh.repo}/${cfgGh.configPath}).` };
+                renderActivePanel();
+                showToast(`Pushed config to GitHub (${cfgGh.repo}).`, 'success');
+                return true;
+            } catch (err) {
+                const msg = err?.message || String(err);
+                configPanelStatus = { ok: false, text: `GitHub Push failed: ${msg}` };
+                showToast(`GitHub Push failed: ${msg}`, 'error', 7000);
+                renderActivePanel();
+                return false;
+            } finally {
+                githubSyncBusy = false;
+                updateFloatingUI();
+            }
+        }
+
+        async function checkScriptUpdateFromGitHub({ silent = false } = {}) {
+            if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return null;
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            githubSyncBusy = true;
+            updateFloatingUI();
+            try {
+                const apiUrl = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.scriptPath)}?ref=${encodeURIComponent(cfgGh.branch)}`;
+                const rawUrl = `https://raw.githubusercontent.com/${cfgGh.repo}/${encodeURIComponent(cfgGh.branch)}/${encodeRepoPath(cfgGh.scriptPath)}`;
+                const res = await githubApiRequest({ url: apiUrl, method: 'GET', token: cfgGh.token });
+                if (!res.ok || !res.json || typeof res.json.content !== 'string') {
+                    throw new Error(formatGitHubError(res.status, res.json?.message));
+                }
+                const scriptText = base64ToUtf8(res.json.content);
+                const remoteVersion = parseUserscriptVersion(scriptText);
+                if (!remoteVersion) throw new Error('Could not find @version in remote userscript.');
+                const hasUpdate = compareSemver(remoteVersion, SCRIPT_VERSION) > 0;
+                remoteScriptCheck = {
+                    remoteVersion,
+                    hasUpdate,
+                    rawUrl,
+                    contentText: scriptText,
+                    checkedAt: new Date().toISOString(),
+                };
+                githubSyncConfig.lastRemoteVersion = remoteVersion;
+                saveGitHubSyncConfig();
+                const statusMsg = hasUpdate
+                    ? `Script update available: v${remoteVersion} (installed: v${SCRIPT_VERSION}).`
+                    : `Script is up to date (v${SCRIPT_VERSION}).`;
+                configPanelStatus = { ok: true, text: statusMsg };
+                renderActivePanel();
+                if (!silent || hasUpdate) {
+                    showToast(
+                        statusMsg,
+                        hasUpdate ? 'info' : 'success',
+                        hasUpdate ? 10000 : 4500,
+                        hasUpdate ? { label: 'Install update', onClick: () => installScriptUpdateFromGitHub() } : null
+                    );
+                }
+                return remoteScriptCheck;
+            } catch (err) {
+                const msg = err?.message || String(err);
+                configPanelStatus = { ok: false, text: `Script update check failed: ${msg}` };
+                if (!silent) showToast(`Script update check failed: ${msg}`, 'error', 7000);
+                renderActivePanel();
+                return null;
+            } finally {
+                githubSyncBusy = false;
+                updateFloatingUI();
+            }
+        }
+
+        function installScriptUpdateFromGitHub({ downloadFile = false } = {}) {
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            const rawUrl = remoteScriptCheck?.rawUrl || `https://raw.githubusercontent.com/${cfgGh.repo}/${encodeURIComponent(cfgGh.branch)}/${encodeRepoPath(cfgGh.scriptPath)}`;
+            if (downloadFile && remoteScriptCheck?.contentText) {
+                const blob = new Blob([remoteScriptCheck.contentText], { type: 'text/javascript;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `aa-leaderboard-helper-v${remoteScriptCheck.remoteVersion || 'latest'}.user.js`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+                showToast('Downloaded updated .user.js — open or drag it into browser/Tampermonkey to install.', 'info', 7000);
+                return;
+            }
+            window.open(rawUrl, '_blank', 'noopener,noreferrer');
+        }
         let lastPanelOpener = null;
         let analysisDirty = false;
         let analysisDraft = null;
@@ -2100,7 +2423,7 @@
         }
 
         function applyBodyStateClasses() {
-            if (!document.body) return;
+            if (typeof document === 'undefined' || !document.body) return;
             const activeCount = getActiveZakkiFields().length;
             document.body.classList.toggle('aa-helper-zakki-on', showZakki && activeCount > 0);
             document.body.classList.toggle('aa-helper-hide-native', hideNative);
@@ -6678,8 +7001,41 @@ ${'<'}/script>
             }
         }
 
+        function closeSyncMenu({ restoreFocus = false } = {}) {
+            syncMenuOpen = false;
+            const menu = document.getElementById('aa-helper-sync-menu');
+            const btn = document.getElementById('aa-helper-sync-menu-btn');
+            if (menu) menu.classList.remove('is-open');
+            if (btn) {
+                btn.setAttribute('aria-expanded', 'false');
+                btn.classList.remove('is-active');
+                if (restoreFocus) btn.focus({ preventScroll: true });
+            }
+        }
+
+        function positionSyncMenu() {
+            const menu = document.getElementById('aa-helper-sync-menu');
+            const btn = document.getElementById('aa-helper-sync-menu-btn');
+            if (!menu || !btn) return;
+            const rect = btn.getBoundingClientRect();
+            const menuW = Math.max(menu.offsetWidth || 240, 240);
+            const menuH = menu.offsetHeight || 200;
+            const rightEdge = Math.min(window.innerWidth - 8, Math.max(menuW + 8, rect.right));
+            const left = Math.max(8, rightEdge - menuW);
+            const bottom = Math.max(8, window.innerHeight - rect.top + 8);
+            menu.style.left = `${Math.round(left)}px`;
+            if (window.innerHeight - bottom - menuH >= 8) {
+                menu.style.bottom = `${Math.round(bottom)}px`;
+                menu.style.top = 'auto';
+            } else {
+                menu.style.top = `${Math.max(8, Math.round(rect.bottom + 8))}px`;
+                menu.style.bottom = 'auto';
+            }
+        }
+
         function openPanel(name, opener = null, { toggle = true, focusTab = true } = {}) {
             closeExportMenu();
+            closeSyncMenu();
             if (toggle && activePanel === name) {
                 closePanel();
                 return;
@@ -8342,6 +8698,79 @@ ${'<'}/script>
                 </div>
                 <div class="aa-panel-scroll">
                     ${statusHtml}
+                    ${
+                        !IS_EXPORTED_SNAPSHOT
+                            ? (() => {
+                                  const gh = normalizeGitHubSyncConfig(githubSyncConfig);
+                                  const hasToken = Boolean(gh.token);
+                                  const hasUpdate = Boolean(remoteScriptCheck?.hasUpdate);
+                                  const lastSyncStr = gh.lastSyncAt
+                                      ? `${gh.lastSyncAction === 'push' ? 'Pushed' : 'Pulled'} ${new Date(gh.lastSyncAt).toLocaleString()}`
+                                      : 'Never synced yet';
+                                  return `<div class="zk-card zk-card--accent">
+                                      <div class="zk-card__head">
+                                          <span class="zk-card__title">GitHub Sync (Config &amp; Script)</span>
+                                          <div class="zk-card__actions" style="gap:4px;">
+                                              <span class="zk-badge zk-badge--neutral">v${escapeHtml(SCRIPT_VERSION)}</span>
+                                              ${hasUpdate ? `<span class="zk-badge zk-badge--warning">Update v${escapeHtml(remoteScriptCheck.remoteVersion)}</span>` : ''}
+                                          </div>
+                                      </div>
+                                      <div class="zk-hint">
+                                          Repo: <code>${escapeHtml(gh.repo)}</code> (${escapeHtml(gh.branch)}) • ${escapeHtml(lastSyncStr)}
+                                          ${gh.autoPull ? ' • <strong>Auto-pull ON</strong>' : ''}
+                                      </div>
+                                      <div class="zk-row" style="flex-wrap:wrap;gap:6px;">
+                                          <button type="button" id="aa-gh-pull" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''}>Pull config</button>
+                                          <button type="button" id="aa-gh-push" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Push config</button>
+                                          <button type="button" id="aa-gh-check-script" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Check script update</button>
+                                          ${
+                                              hasUpdate
+                                                  ? `<button type="button" id="aa-gh-install-script" class="zk-btn zk-btn--sm zk-btn--primary">Install v${escapeHtml(remoteScriptCheck.remoteVersion)}</button>
+                                                     ${hasToken && remoteScriptCheck?.contentText ? `<button type="button" id="aa-gh-download-script" class="zk-btn zk-btn--sm" title="Download .user.js directly (for private repos)">Download .user.js</button>` : ''}`
+                                                  : ''
+                                          }
+                                      </div>
+                                      <details ${!hasToken ? 'open' : ''}>
+                                          <summary class="zk-hint" style="cursor:pointer;font-weight:600;">GitHub Sync settings ${hasToken ? '(PAT configured)' : '(setup PAT for Push / Private repo)'}</summary>
+                                          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                                              <div class="zk-row" style="gap:6px;">
+                                                  <label style="flex:2;display:flex;flex-direction:column;gap:3px;">
+                                                      <span class="zk-hint">Repository (owner/repo)</span>
+                                                      <input id="aa-gh-repo" class="zk-input" type="text" value="${escapeHtml(gh.repo)}" placeholder="owner/repo" />
+                                                  </label>
+                                                  <label style="flex:1;display:flex;flex-direction:column;gap:3px;">
+                                                      <span class="zk-hint">Branch</span>
+                                                      <input id="aa-gh-branch" class="zk-input" type="text" value="${escapeHtml(gh.branch)}" placeholder="main" />
+                                                  </label>
+                                              </div>
+                                              <label style="display:flex;flex-direction:column;gap:3px;">
+                                                  <span class="zk-hint">Config file path</span>
+                                                  <input id="aa-gh-config-path" class="zk-input" type="text" value="${escapeHtml(gh.configPath)}" />
+                                              </label>
+                                              <label style="display:flex;flex-direction:column;gap:3px;">
+                                                  <span class="zk-hint">Userscript file path (for Check Update)</span>
+                                                  <input id="aa-gh-script-path" class="zk-input" type="text" value="${escapeHtml(gh.scriptPath)}" />
+                                              </label>
+                                              <label style="display:flex;flex-direction:column;gap:3px;">
+                                                  <span class="zk-hint">GitHub Fine-grained PAT (Contents: Read &amp; Write — local only, never exported)</span>
+                                                  <div class="zk-row" style="gap:4px;">
+                                                      <input id="aa-gh-token" class="zk-input" style="flex:1;" type="password" autocomplete="off" value="${escapeHtml(gh.token)}" placeholder="github_pat_..." />
+                                                      <button type="button" id="aa-gh-token-toggle" class="zk-btn zk-btn--sm zk-btn--ghost">Show</button>
+                                                  </div>
+                                              </label>
+                                              <div class="zk-row" style="justify-content:space-between;align-items:center;">
+                                                  <label class="zk-check" style="padding:2px 4px;">
+                                                      <input id="aa-gh-autopull" type="checkbox" ${gh.autoPull ? 'checked' : ''} />
+                                                      <span>Auto-pull config on page load</span>
+                                                  </label>
+                                                  <button type="button" id="aa-gh-save" class="zk-btn zk-btn--sm zk-btn--primary">Save settings</button>
+                                              </div>
+                                          </div>
+                                      </details>
+                                  </div>`;
+                              })()
+                            : ''
+                    }
                     <div class="zk-card ${syncInfo.cloudSyncReady ? 'zk-card--accent' : ''}">
                         <div class="zk-card__head">
                             <span class="zk-card__title">Tampermonkey Cloud Sync</span>
@@ -8403,6 +8832,44 @@ ${'<'}/script>
 
             const nextBody = panel.querySelector('.aa-panel-scroll');
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+
+            panel.querySelector('#aa-gh-token-toggle')?.addEventListener('click', (e) => {
+                const inp = panel.querySelector('#aa-gh-token');
+                if (!inp) return;
+                const isPwd = inp.type === 'password';
+                inp.type = isPwd ? 'text' : 'password';
+                e.currentTarget.textContent = isPwd ? 'Hide' : 'Show';
+            });
+            panel.querySelector('#aa-gh-save')?.addEventListener('click', () => {
+                githubSyncConfig = normalizeGitHubSyncConfig({
+                    ...githubSyncConfig,
+                    repo: panel.querySelector('#aa-gh-repo')?.value,
+                    branch: panel.querySelector('#aa-gh-branch')?.value,
+                    configPath: panel.querySelector('#aa-gh-config-path')?.value,
+                    scriptPath: panel.querySelector('#aa-gh-script-path')?.value,
+                    token: panel.querySelector('#aa-gh-token')?.value,
+                    autoPull: Boolean(panel.querySelector('#aa-gh-autopull')?.checked),
+                });
+                saveGitHubSyncConfig();
+                configPanelStatus = { ok: true, text: `Saved GitHub Sync settings (${githubSyncConfig.repo}).` };
+                showToast('Saved GitHub Sync settings.', 'success');
+                renderActivePanel();
+            });
+            panel.querySelector('#aa-gh-pull')?.addEventListener('click', () => {
+                pullConfigFromGitHub();
+            });
+            panel.querySelector('#aa-gh-push')?.addEventListener('click', () => {
+                pushConfigToGitHub();
+            });
+            panel.querySelector('#aa-gh-check-script')?.addEventListener('click', () => {
+                checkScriptUpdateFromGitHub();
+            });
+            panel.querySelector('#aa-gh-install-script')?.addEventListener('click', () => {
+                installScriptUpdateFromGitHub({ downloadFile: false });
+            });
+            panel.querySelector('#aa-gh-download-script')?.addEventListener('click', () => {
+                installScriptUpdateFromGitHub({ downloadFile: true });
+            });
 
             panel.querySelector('#aa-cfg-gm-reload')?.addEventListener('click', () => {
                 const prevConfig = exportUserConfigObject();
@@ -9315,6 +9782,7 @@ ${'<'}/script>
         }
 
         function renderActivePanel() {
+            if (typeof document === 'undefined') return;
             const panel = getOrCreatePanelElement();
             const content = panel.querySelector('#aa-helper-panel-content');
             const titleEl = panel.querySelector('#aa-helper-drawer-title');
@@ -9664,6 +10132,7 @@ ${'<'}/script>
             analysisBtn.textContent = 'Analysis';
 
             const openExportMenu = ({ focusFirst = false } = {}) => {
+                closeSyncMenu();
                 exportMenuOpen = true;
                 const menu = document.getElementById('aa-helper-export-menu');
                 if (menu) {
@@ -9677,6 +10146,41 @@ ${'<'}/script>
                 exportMenuBtn.setAttribute('aria-expanded', 'true');
                 exportMenuBtn.classList.add('is-active');
             };
+
+            const openSyncMenu = ({ focusFirst = false } = {}) => {
+                closeExportMenu();
+                syncMenuOpen = true;
+                const menu = document.getElementById('aa-helper-sync-menu');
+                if (menu) {
+                    menu.classList.add('is-open');
+                    positionSyncMenu();
+                    if (focusFirst) {
+                        const firstItem = menu.querySelector('.zk-menu__item:not(:disabled)');
+                        if (firstItem && typeof firstItem.focus === 'function') firstItem.focus({ preventScroll: true });
+                    }
+                }
+                syncMenuBtn.setAttribute('aria-expanded', 'true');
+                syncMenuBtn.classList.add('is-active');
+            };
+
+            const syncMenuBtn = mkBtn('aa-helper-sync-menu-btn', 'Sync config (Pull/Push) and check script updates on GitHub', () => {
+                if (isBusy || githubSyncBusy) return;
+                if (syncMenuOpen) {
+                    closeSyncMenu();
+                } else {
+                    openSyncMenu({ focusFirst: false });
+                }
+            });
+            syncMenuBtn.textContent = 'Sync ▾';
+            syncMenuBtn.setAttribute('aria-haspopup', 'menu');
+            syncMenuBtn.setAttribute('aria-expanded', 'false');
+            syncMenuBtn.addEventListener('keydown', (e) => {
+                if (isBusy || githubSyncBusy) return;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    openSyncMenu({ focusFirst: true });
+                }
+            });
 
             const exportMenuBtn = mkBtn('aa-helper-export-menu-btn', 'Export Excel, Interactive HTML, or Config backup', () => {
                 if (isBusy) return;
@@ -9714,6 +10218,7 @@ ${'<'}/script>
 
             const collapseBarBtn = mkBtn('aa-helper-bar-collapse-btn', 'Collapse or expand Zakki toolbar', () => {
                 closeExportMenu();
+                closeSyncMenu();
                 dockCollapsed = bar.classList.toggle('aa-bar-collapsed');
                 safeSetStorage(KEYS.dockCollapsed, String(dockCollapsed));
                 collapseBarBtn.textContent = dockCollapsed ? '☰ Controls' : '▾';
@@ -9733,6 +10238,7 @@ ${'<'}/script>
             const toolsGroup = document.createElement('div');
             toolsGroup.className = 'aa-tb-group';
             toolsGroup.append(fieldsBtn, analysisBtn, exportMenuBtn);
+            if (!IS_EXPORTED_SNAPSHOT) toolsGroup.append(syncMenuBtn);
 
             const sep1 = document.createElement('span');
             sep1.className = 'aa-tb-sep';
@@ -9816,12 +10322,88 @@ ${'<'}/script>
 
                 window.addEventListener('resize', () => {
                     if (exportMenuOpen) positionExportMenu();
+                    if (syncMenuOpen) positionSyncMenu();
                 });
 
                 document.addEventListener('pointerdown', (e) => {
                     if (!exportMenuOpen) return;
                     if (menu.contains(e.target) || exportMenuBtn.contains(e.target)) return;
                     closeExportMenu();
+                });
+            }
+
+            // GitHub Sync Popover Menu (direct in-page access)
+            if (!IS_EXPORTED_SNAPSHOT && !document.getElementById('aa-helper-sync-menu')) {
+                const smenu = document.createElement('div');
+                smenu.id = 'aa-helper-sync-menu';
+                smenu.className = 'zk-menu';
+                smenu.setAttribute('role', 'menu');
+                smenu.setAttribute('aria-labelledby', 'aa-helper-sync-menu-btn');
+
+                const mkSyncItem = (id, label, title, onClick) => {
+                    const b = document.createElement('button');
+                    b.id = id;
+                    b.type = 'button';
+                    b.className = 'zk-menu__item';
+                    b.setAttribute('role', 'menuitem');
+                    b.textContent = label;
+                    if (title) b.title = title;
+                    b.addEventListener('click', () => {
+                        closeSyncMenu();
+                        onClick(b);
+                    });
+                    return b;
+                };
+
+                const pullBtn = mkSyncItem('aa-helper-sync-pull-btn', 'Pull config from GitHub', 'Download and apply saved config from GitHub repository', () => {
+                    pullConfigFromGitHub();
+                });
+                const pushBtn = mkSyncItem('aa-helper-sync-push-btn', 'Push config to GitHub', 'Upload current config to GitHub repository (requires PAT)', () => {
+                    pushConfigToGitHub();
+                });
+                const sepScript = document.createElement('div');
+                sepScript.className = 'zk-menu__sep';
+                const checkScriptBtn = mkSyncItem('aa-helper-sync-check-script-btn', 'Check script update', 'Compare installed userscript version with GitHub', () => {
+                    checkScriptUpdateFromGitHub();
+                });
+                const installScriptBtn = mkSyncItem('aa-helper-sync-install-script-btn', 'Open / Install script from GitHub', 'Open raw userscript URL to trigger Tampermonkey update', () => {
+                    installScriptUpdateFromGitHub({ downloadFile: Boolean(githubSyncConfig.token && remoteScriptCheck?.contentText) });
+                });
+                const sepSet = document.createElement('div');
+                sepSet.className = 'zk-menu__sep';
+                const settingsBtn = mkSyncItem('aa-helper-sync-settings-btn', 'GitHub Sync settings…', 'Configure repository, branch, file paths, PAT, and auto-pull', (btn) => {
+                    if (!isBusy) openPanel('config', btn, { toggle: false });
+                });
+
+                smenu.append(pullBtn, pushBtn, sepScript, checkScriptBtn, installScriptBtn, sepSet, settingsBtn);
+                document.body.appendChild(smenu);
+
+                smenu.addEventListener('keydown', (e) => {
+                    if (!syncMenuOpen) return;
+                    const items = Array.from(smenu.querySelectorAll('.zk-menu__item:not(:disabled)'));
+                    if (items.length === 0) return;
+                    const currentIdx = items.indexOf(document.activeElement);
+                    if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        items[(currentIdx + 1) % items.length].focus({ preventScroll: true });
+                    } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        items[(currentIdx - 1 + items.length) % items.length].focus({ preventScroll: true });
+                    } else if (e.key === 'Home') {
+                        e.preventDefault();
+                        items[0].focus({ preventScroll: true });
+                    } else if (e.key === 'End') {
+                        e.preventDefault();
+                        items[items.length - 1].focus({ preventScroll: true });
+                    } else if (e.key === 'Tab') {
+                        closeSyncMenu();
+                    }
+                });
+
+                document.addEventListener('pointerdown', (e) => {
+                    if (!syncMenuOpen) return;
+                    if (smenu.contains(e.target) || syncMenuBtn.contains(e.target)) return;
+                    closeSyncMenu();
                 });
             }
 
@@ -9842,6 +10424,7 @@ ${'<'}/script>
         }
 
         function updateFloatingUI(statusText = null) {
+            if (typeof document === 'undefined') return;
             const expandBtn = document.getElementById('aa-helper-expand-btn');
             const zakkiBtn = document.getElementById('aa-helper-zakki-toggle-btn');
             const nativeBtn = document.getElementById('aa-helper-native-toggle-btn');
@@ -9851,6 +10434,7 @@ ${'<'}/script>
             const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
             const exportMenuBtn = document.getElementById('aa-helper-export-menu-btn');
+            const syncMenuBtn = document.getElementById('aa-helper-sync-menu-btn');
             const exportBtn = document.getElementById('aa-helper-export-btn');
             const exportWebBtn = document.getElementById('aa-helper-export-web-btn');
             const exportViewBtn = document.getElementById('aa-helper-export-view-btn');
@@ -9884,9 +10468,19 @@ ${'<'}/script>
                 }
             }
 
-            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
+            [expandBtn, zakkiBtn, nativeBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, syncMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
+            if (syncMenuBtn) {
+                syncMenuBtn.disabled = busy || githubSyncBusy;
+                if (githubSyncBusy) {
+                    syncMenuBtn.textContent = 'Syncing…';
+                } else if (remoteScriptCheck?.hasUpdate) {
+                    setBtnWithBadge(syncMenuBtn, 'Sync ▾', `v${remoteScriptCheck.remoteVersion}`);
+                } else {
+                    syncMenuBtn.textContent = 'Sync ▾';
+                }
+            }
 
             const panel = document.getElementById('aa-helper-panel');
             if (panel) panel.inert = busy;
@@ -10170,6 +10764,10 @@ ${'<'}/script>
                         closeExportMenu({ restoreFocus: true });
                         return;
                     }
+                    if (syncMenuOpen) {
+                        closeSyncMenu({ restoreFocus: true });
+                        return;
+                    }
                     if (activePanel) {
                         closePanel();
                     }
@@ -10193,7 +10791,12 @@ ${'<'}/script>
                 if (table && table.querySelector('tbody tr') && isReactHydrated(table)) {
                     clearInterval(bootInterval);
                     attachListeners();
-                    setTimeout(() => fullSync(), 150);
+                    setTimeout(async () => {
+                        await fullSync();
+                        if (githubSyncConfig.autoPull) {
+                            pullConfigFromGitHub({ silent: true });
+                        }
+                    }, 150);
                 } else if (bootElapsed >= 30000) {
                     clearInterval(bootInterval);
                 }
@@ -10228,6 +10831,7 @@ ${'<'}/script>
                         }
                         if (document.body) document.body.classList.remove('aa-helper-drawer-open');
                         closeExportMenu();
+                        closeSyncMenu();
                         activePanel = null;
                         return;
                     }
