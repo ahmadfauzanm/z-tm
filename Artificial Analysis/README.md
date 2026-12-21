@@ -1,6 +1,14 @@
-# Artificial Analysis Leaderboard Helper — 2.12.0
+# Artificial Analysis Leaderboard Helper — 2.12.1
 
-This release upgrades Config Sync to **Smart Secret Gist Auto-Sync** with a **Guided 2-Step In-App Setup**, **conflict resolution**, **real-time multi-tab sync**, and **zero repo commit noise** — while keeping full backward compatibility with GitHub Repository Sync.
+This release fixes `Time per Task` unit conversion (seconds → minutes from AA's raw `intelligenceIndexTimePerTask` field), adds a configurable **Auto-Sync delay timer**, and includes **Smart Secret Gist Auto-Sync** with guided 2-step setup and multi-tab live sync.
+
+## 2.12.1 — Time per Task Seconds-to-Minutes Fix & Configurable Auto-Sync Timer
+
+- **Bug fix (`Time per Task` 60× inflation):**
+  - Artificial Analysis's React payload stores `intelligenceIndexTimePerTask` in **seconds** (e.g. `3032.75` s = `50.5` min) and divides by 60 in its cell renderer. Previously, the helper read the raw seconds value directly as minutes, inflating `Time per Task`, `Estimated Total Token Output` (60× too high), and `Cost per Task / Time per Task` (60× too low).
+  - Added `normalizeTimePerTaskMinutes()` and DOM calibration in `resolveDomNumeric()` so raw seconds are accurately converted to minutes while never double-dividing already-converted minute values.
+- **Configurable Auto-Sync debounce timer:**
+  - Added a `Delay (s)` setting (`2`–`300` seconds, default `6` s) next to **Auto-Sync (2-way)** in `Config → Cloud Config Sync` so you can tune how quickly local edits are auto-pushed.
 
 ## 2.12.0 — Smart Secret Gist Auto-Sync, Guided Setup & Multi-Tab Live Sync
 

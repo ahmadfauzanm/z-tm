@@ -801,4 +801,44 @@ test('v2.12.0 Smart Secret Gist Sync, conflict detection, mergePresets, and guid
     assert.ok(mergedPresets.LocalPreset, 'local preset preserved during merge');
     assert.ok(mergedPresets.AnotherRemotePreset, 'remote preset merged');
     assert.equal(api.getPendingSyncConflict(), null);
+
+    // 8. Configurable autoSyncDelaySec clamping (2-300s, default 6s)
+    assert.match(source, /id="aa-gh-autosync-delay"/);
+    assert.equal(api.normalizeGitHubSyncConfig({}).autoSyncDelaySec, 6);
+    assert.equal(api.normalizeGitHubSyncConfig({ autoSyncDelaySec: 1 }).autoSyncDelaySec, 2);
+    assert.equal(api.normalizeGitHubSyncConfig({ autoSyncDelaySec: 30 }).autoSyncDelaySec, 30);
+    assert.equal(api.normalizeGitHubSyncConfig({ autoSyncDelaySec: 999 }).autoSyncDelaySec, 300);
+});
+
+test('v2.12.1 Time per Task converts raw React seconds (intelligenceIndexTimePerTask) to minutes', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const marker = '        init();';
+    const hooks = ['normalizeTimePerTaskMinutes', 'formatReactValue', 'resolveDomNumeric'];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    const store = new Map();
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', instrumented)((v) => { api = v; }, localStorage, { warn() {}, error() {}, log() {} });
+
+    // Raw seconds from AA RSC (3032.75s = 50.5458 min)
+    const rawSec = 3032.7501448070675;
+    const fmtAlias = api.formatReactValue('timePerTask', rawSec, { intelligenceIndexTimePerTask: rawSec });
+    assert.equal(fmtAlias.text, '50.5');
+    assert.ok(Math.abs(fmtAlias.num - 50.5458357) < 1e-4);
+
+    // Direct intelligenceIndexTimePerTask column id
+    const fmtDirect = api.formatReactValue('intelligenceIndexTimePerTask', 839.1959, {});
+    assert.equal(fmtDirect.text, '14.0');
+
+    // Already-converted minutes should NOT be double-divided
+    const fmtAlreadyMin = api.formatReactValue('timePerTask', rawSec / 60, { intelligenceIndexTimePerTask: rawSec });
+    assert.equal(fmtAlreadyMin.text, '50.5');
+
+    // DOM calibration recovers exact minutes if cached value was raw seconds
+    const domResolved = api.resolveDomNumeric('50.5', 'timePerTask', { num: rawSec, text: '3,032.8' }, true);
+    assert.ok(Math.abs(domResolved - 50.5458357) < 1e-4);
 });

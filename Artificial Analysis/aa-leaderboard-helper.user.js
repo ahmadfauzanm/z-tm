@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.12.0
+// @version      2.12.1
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, Smart Secret Gist & GitHub Auto-Sync (Guided 1-Click Setup, Conflict Resolution, Multi-Tab Live Sync & Script Update), Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -24,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.12.0';
+        const SCRIPT_VERSION = '2.12.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1059,6 +1059,7 @@
                 token: '',
                 autoPull: false,
                 autoSync: false,
+                autoSyncDelaySec: 6,
                 lastSyncAt: '',
                 lastSyncAction: '',
                 lastSyncedHash: '',
@@ -1096,6 +1097,8 @@
             const configPath = String(raw.configPath || def.configPath).trim().replace(/^\/+/, '') || def.configPath;
             const scriptPath = String(raw.scriptPath || def.scriptPath).trim().replace(/^\/+/, '') || def.scriptPath;
             const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+            const rawDelay = Number(raw.autoSyncDelaySec);
+            const autoSyncDelaySec = Number.isFinite(rawDelay) ? Math.min(300, Math.max(2, Math.round(rawDelay))) : def.autoSyncDelaySec;
             return {
                 mode,
                 gistId,
@@ -1107,6 +1110,7 @@
                 token,
                 autoPull: Boolean(raw.autoPull),
                 autoSync: Boolean(raw.autoSync),
+                autoSyncDelaySec,
                 lastSyncAt: typeof raw.lastSyncAt === 'string' ? raw.lastSyncAt : '',
                 lastSyncAction: typeof raw.lastSyncAction === 'string' ? raw.lastSyncAction : '',
                 lastSyncedHash: typeof raw.lastSyncedHash === 'string' ? raw.lastSyncedHash : '',
@@ -1240,12 +1244,13 @@
             const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
             if (!cfgGh.autoSync || !cfgGh.token) return;
             if (autoPushDebounceTimer) clearTimeout(autoPushDebounceTimer);
+            const delayMs = Math.min(300, Math.max(2, Number(cfgGh.autoSyncDelaySec) || 6)) * 1000;
             autoPushDebounceTimer = setTimeout(() => {
                 autoPushDebounceTimer = null;
                 if (githubSyncBusy || pendingSyncConflict) return;
                 if (!hasUnsyncedLocalChanges() && (cfgGh.mode !== 'gist' || cfgGh.gistId)) return;
                 smartSyncConfig({ silent: true, preferPushOnFirst: true });
-            }, 6000);
+            }, delayMs);
         }
 
         onLocalConfigChangedCallback = () => {
@@ -3705,6 +3710,23 @@
             return base;
         }
 
+        function normalizeTimePerTaskMinutes(val, orig = null, colId = 'timePerTask') {
+            if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+            if (orig && typeof orig.intelligenceIndexTimePerTask === 'number' && Number.isFinite(orig.intelligenceIndexTimePerTask)) {
+                const rawSec = orig.intelligenceIndexTimePerTask;
+                if (Math.abs(val - rawSec) <= Math.max(1e-6, Math.abs(val) * 1e-6)) {
+                    return val / 60;
+                }
+                if (Math.abs(val - rawSec / 60) <= Math.max(1e-4, Math.abs(val) * 1e-4)) {
+                    return val;
+                }
+            }
+            if (colId === 'intelligenceIndexTimePerTask') {
+                return val / 60;
+            }
+            return val;
+        }
+
         function resolveDomNumeric(text, colId, cached, preferReact) {
             const parsed = parseGenericSortNum(text, colId);
             if (parsed === null || !preferReact || !Number.isFinite(cached?.num)) return parsed;
@@ -3712,6 +3734,9 @@
             const percent = /%$/.test(cleanText(text));
             const oldPercent = /%$/.test(cleanText(cached.text));
             const tolerance = Math.max(0.05, Math.abs(parsed) * 0.005);
+            if ((colId === 'timePerTask' || colId === 'intelligenceIndexTimePerTask') && Math.abs(raw / 60 - parsed) <= tolerance) {
+                return raw / 60;
+            }
             if (percent && !oldPercent) {
                 if (Math.abs(raw * 100 - parsed) <= tolerance) {
                     if (!observedPercentFields.has(colId)) {
@@ -3918,7 +3943,13 @@
             } else if (USD_COLS.has(colId)) {
                 text = typeof val === 'number' ? formatUsdValue(val) : String(val);
             } else if (colId === 'timePerTask' || colId === 'intelligenceIndexTimePerTask') {
-                text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : String(val);
+                if (typeof val === 'number') {
+                    num = normalizeTimePerTaskMinutes(val, orig, colId);
+                    text = num !== null ? num.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '--';
+                } else {
+                    text = String(val);
+                    num = parseMinutesValue(text);
+                }
             } else if (colId === 'timeToFirstAnswerToken' || colId === 'timeToFirstToken') {
                 text = typeof val === 'number' ? val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(val);
             } else if (colId === 'outputSpeed') {
@@ -5185,7 +5216,7 @@
             const costRaw = readColumnValueFromReactRow(row, orig, 'intelligenceIndexCostPerTask');
             const cost = typeof costRaw === 'number' && Number.isFinite(costRaw) ? costRaw : null;
             const timeRaw = readColumnValueFromReactRow(row, orig, 'timePerTask');
-            const time = typeof timeRaw === 'number' && Number.isFinite(timeRaw) ? timeRaw : null;
+            const time = typeof timeRaw === 'number' && Number.isFinite(timeRaw) ? normalizeTimePerTaskMinutes(timeRaw, orig, 'timePerTask') : null;
             const speedRaw = readColumnValueFromReactRow(row, orig, 'outputSpeed');
             const avgTokS = typeof speedRaw === 'number' && Number.isFinite(speedRaw) ? speedRaw : speedRaw === undefined && prev ? prev.avgTokS : null;
 
@@ -9991,7 +10022,7 @@ ${'<'}/script>
                                               : `Mode: <strong>GitHub Repo</strong> (<code>${escapeHtml(gh.repo)}</code> · ${escapeHtml(gh.branch)})`
                                       }
                                       <br/>${escapeHtml(lastSyncStr)}
-                                      ${gh.autoSync ? ' • <strong>Auto-Sync ON</strong>' : gh.autoPull ? ' • <strong>Auto-pull ON</strong>' : ''}
+                                      ${gh.autoSync ? ` • <strong>Auto-Sync ON (${escapeHtml(String(gh.autoSyncDelaySec))}s)</strong>` : gh.autoPull ? ' • <strong>Auto-pull ON</strong>' : ''}
                                   </div>
                                   <div class="zk-row" style="flex-wrap:wrap;gap:6px;">
                                       <button type="button" id="aa-gh-smart-sync" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''} title="Automatically pull remote updates or push local changes (safe conflict detection)">${githubSyncBusy ? 'Syncing…' : 'Smart Sync now'}</button>
@@ -10093,10 +10124,16 @@ ${'<'}/script>
                                           </details>
 
                                           <div style="display:flex;flex-direction:column;gap:4px;">
-                                              <label class="zk-check" style="padding:2px 4px;">
-                                                  <input id="aa-gh-autosync" type="checkbox" ${draft.autoSync ? 'checked' : ''} />
-                                                  <span><strong>Auto-Sync (2-way)</strong> — auto-pull on load &amp; auto-push 6s after changes</span>
-                                              </label>
+                                              <div class="zk-row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                                                  <label class="zk-check" style="padding:2px 4px;flex:1;">
+                                                      <input id="aa-gh-autosync" type="checkbox" ${draft.autoSync ? 'checked' : ''} />
+                                                      <span><strong>Auto-Sync (2-way)</strong> — auto-pull on load &amp; auto-push after delay</span>
+                                                  </label>
+                                                  <label class="zk-row" style="gap:4px;align-items:center;" title="Debounce delay before auto-pushing local changes (2–300 seconds)">
+                                                      <span class="zk-hint">Delay (s)</span>
+                                                      <input id="aa-gh-autosync-delay" class="zk-input" type="number" min="2" max="300" step="1" style="width:66px;height:26px;padding:0 6px;" value="${escapeHtml(String(draft.autoSyncDelaySec ?? gh.autoSyncDelaySec ?? 6))}" />
+                                                  </label>
+                                              </div>
                                               <label class="zk-check" style="padding:2px 4px;">
                                                   <input id="aa-gh-autopull" type="checkbox" ${draft.autoPull ? 'checked' : ''} />
                                                   <span>Auto-pull only on page load (read-only sync)</span>
@@ -10199,6 +10236,7 @@ ${'<'}/script>
                     configPath: valOf('#aa-gh-config-path', base.configPath),
                     scriptPath: valOf('#aa-gh-script-path', base.scriptPath),
                     autoSync: chkOf('#aa-gh-autosync', base.autoSync),
+                    autoSyncDelaySec: valOf('#aa-gh-autosync-delay', base.autoSyncDelaySec),
                     autoPull: chkOf('#aa-gh-autopull', base.autoPull),
                 };
             };
@@ -10207,7 +10245,7 @@ ${'<'}/script>
                 githubSyncFormDraft = readGitHubFormValues();
             };
 
-            ['#aa-gh-token', '#aa-gh-gist-id', '#aa-gh-repo', '#aa-gh-branch', '#aa-gh-config-path', '#aa-gh-script-path'].forEach((sel) => {
+            ['#aa-gh-token', '#aa-gh-gist-id', '#aa-gh-repo', '#aa-gh-branch', '#aa-gh-config-path', '#aa-gh-script-path', '#aa-gh-autosync-delay'].forEach((sel) => {
                 panel.querySelector(sel)?.addEventListener('input', syncDraftFromInputs);
             });
             ['#aa-gh-autosync', '#aa-gh-autopull'].forEach((sel) => {
