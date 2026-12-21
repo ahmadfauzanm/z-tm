@@ -676,3 +676,129 @@ test('Release Date custom field parsing, DD MMM YYYY formatting, sorting, and ex
     assert.equal(ser.bySlug['minimax-m4'], '2026-12-03');
     assert.equal(ser.bySlug['claude-fable-5-2'], '2026-11-09');
 });
+
+test('v2.12.0 Smart Secret Gist Sync, conflict detection, mergePresets, and guided setup', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    assert.match(source, /\/\/ @grant\s+GM_addValueChangeListener/);
+    assert.match(source, /https:\/\/github\.com\/settings\/tokens\/new\?scopes=gist&description=AA%20Leaderboard%20Helper%20Sync/);
+    assert.match(source, /id="aa-gh-connect-setup"/);
+    assert.match(source, /id="aa-gh-smart-sync"/);
+
+    const marker = '        init();';
+    const hooks = [
+        'normalizeGistId', 'normalizeGitHubSyncConfig', 'computeConfigHash', 'summarizeConfigDiff',
+        'exportUserConfigObject', 'importUserConfigObject', 'loadPresets', 'savePresets',
+        'smartSyncConfig', 'resolveSyncConflict', 'pullConfigFromGitHub', 'pushConfigToGitHub',
+        'getGitHubSyncConfig: () => githubSyncConfig',
+        'setGitHubSyncConfig: (v) => { githubSyncConfig = normalizeGitHubSyncConfig(v); }',
+        'getPendingSyncConflict: () => pendingSyncConflict',
+        'getPriorityModels: () => priorityModels',
+        'setPriorityModels: (v) => { priorityModels = [...v]; savePriorityModels(); }',
+        'overrideSync: (fn) => { syncOnce = fn; }',
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+
+    const store = new Map();
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+
+    const gistsDb = new Map();
+    let fetchLog = [];
+    const mockFetch = async (url, opts = {}) => {
+        const method = (opts.method || 'GET').toUpperCase();
+        fetchLog.push(`${method} ${url}`);
+        if (url === 'https://api.github.com/gists?per_page=100' && method === 'GET') {
+            return { ok: true, status: 200, text: async () => JSON.stringify(Array.from(gistsDb.values())), headers: { get: () => '' } };
+        }
+        if (url === 'https://api.github.com/gists' && method === 'POST') {
+            const body = JSON.parse(opts.body);
+            const id = 'a1b2c3d4e5f60001';
+            const gist = { id, description: body.description, public: false, updated_at: '2026-12-21T04:00:00Z', html_url: `https://gist.github.com/${id}`, files: {} };
+            for (const [fn, fobj] of Object.entries(body.files)) gist.files[fn] = { filename: fn, content: fobj.content };
+            gistsDb.set(id, gist);
+            return { ok: true, status: 201, text: async () => JSON.stringify(gist), headers: { get: () => '"etag-1"' } };
+        }
+        const m = url.match(/^https:\/\/api\.github\.com\/gists\/([^/?]+)/);
+        if (m) {
+            const id = decodeURIComponent(m[1]);
+            const gist = gistsDb.get(id);
+            if (!gist) return { ok: false, status: 404, text: async () => JSON.stringify({ message: 'Not Found' }), headers: { get: () => '' } };
+            if (method === 'GET') {
+                return { ok: true, status: 200, text: async () => JSON.stringify(gist), headers: { get: () => '"etag-2"' } };
+            }
+            if (method === 'PATCH') {
+                const body = JSON.parse(opts.body);
+                for (const [fn, fobj] of Object.entries(body.files)) gist.files[fn] = { filename: fn, content: fobj.content };
+                gist.updated_at = '2026-12-21T05:00:00Z';
+                return { ok: true, status: 200, text: async () => JSON.stringify(gist), headers: { get: () => '"etag-3"' } };
+            }
+        }
+        return { ok: false, status: 404, text: async () => '{}', headers: { get: () => '' } };
+    };
+
+    let api;
+    new Function('expose', 'fetch', 'localStorage', 'setTimeout', 'clearTimeout', 'console', instrumented)(
+        (v) => { api = v; },
+        mockFetch,
+        localStorage,
+        () => 1,
+        () => {},
+        { warn() {}, error() {}, log() {} }
+    );
+    api.overrideSync(async () => {});
+
+    // 1. Gist ID extraction & backward-compatible mode inference
+    assert.equal(api.normalizeGistId('https://gist.github.com/ahmadfauzanm/a1b2c3d4e5f60001'), 'a1b2c3d4e5f60001');
+    assert.equal(api.normalizeGitHubSyncConfig({}).mode, 'gist');
+    assert.equal(api.normalizeGitHubSyncConfig({ repo: 'owner/repo' }).mode, 'repo');
+    assert.equal(api.normalizeGitHubSyncConfig({ gistId: 'a1b2c3d4e5f60001' }).mode, 'gist');
+
+    // 2. Canonical hash ignores volatile exportedAt
+    const c1 = { ...api.exportUserConfigObject(), exportedAt: '2026-01-01T00:00:00Z', intelligenceIndexVersion: 'v5.0' };
+    const c2 = { ...c1, exportedAt: '2026-12-21T12:00:00Z', intelligenceIndexVersion: 'v5.1' };
+    assert.equal(api.computeConfigHash(c1), api.computeConfigHash(c2));
+
+    // 3. First Smart Sync auto-creates Secret Gist and pushes local config
+    api.setGitHubSyncConfig({ mode: 'gist', token: 'ghp_test_token_123' });
+    api.setPriorityModels(['GPT-6.3 Astra']);
+    const r1 = await api.smartSyncConfig({ silent: true });
+    assert.equal(r1.status, 'created-and-pushed');
+    assert.equal(api.getGitHubSyncConfig().gistId, 'a1b2c3d4e5f60001');
+
+    // 4. Second Smart Sync with no changes is a clean no-op
+    const r2 = await api.smartSyncConfig({ silent: true });
+    assert.equal(r2.status, 'noop');
+
+    // 5. Local edit only -> Smart Sync auto-pushes
+    api.setPriorityModels(['GPT-6.3 Astra', 'Claude Fable 5.2']);
+    const r3 = await api.smartSyncConfig({ silent: true });
+    assert.equal(r3.status, 'pushed');
+    const savedGistJson = JSON.parse(gistsDb.get('a1b2c3d4e5f60001').files['aa-leaderboard-helper-config.json'].content);
+    assert.deepEqual(savedGistJson.priorityModels, ['GPT-6.3 Astra', 'Claude Fable 5.2']);
+
+    // 6. Remote edit only -> Smart Sync auto-pulls
+    savedGistJson.priorityModels = ['Gemini 4 Neon'];
+    savedGistJson.filterPresets = { RemotePreset: { creators: { mode: 'custom', selected: ['Google'] } } };
+    gistsDb.get('a1b2c3d4e5f60001').files['aa-leaderboard-helper-config.json'].content = JSON.stringify(savedGistJson);
+    const r4 = await api.smartSyncConfig({ silent: true });
+    assert.equal(r4.status, 'pulled');
+    assert.deepEqual(api.getPriorityModels(), ['Gemini 4 Neon']);
+
+    // 7. Simultaneous local + remote edit -> Conflict detected, resolved via Merge Presets
+    api.savePresets({ LocalPreset: { creators: { mode: 'custom', selected: ['OpenAI'] } }, RemotePreset: { creators: { mode: 'custom', selected: ['Google'] } } });
+    savedGistJson.filterPresets = { AnotherRemotePreset: { creators: { mode: 'custom', selected: ['Anthropic'] } } };
+    savedGistJson.priorityModels = ['Claude Fable 5.2'];
+    gistsDb.get('a1b2c3d4e5f60001').files['aa-leaderboard-helper-config.json'].content = JSON.stringify(savedGistJson);
+    const r5 = await api.smartSyncConfig({ silent: true });
+    assert.equal(r5.status, 'conflict');
+    assert.ok(api.getPendingSyncConflict());
+
+    await api.resolveSyncConflict('merge');
+    const mergedPresets = api.loadPresets();
+    assert.ok(mergedPresets.LocalPreset, 'local preset preserved during merge');
+    assert.ok(mergedPresets.AnotherRemotePreset, 'remote preset merged');
+    assert.equal(api.getPendingSyncConflict(), null);
+});

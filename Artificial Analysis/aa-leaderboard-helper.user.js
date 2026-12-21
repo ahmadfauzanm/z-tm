@@ -1,17 +1,18 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.11.0
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, In-Page GitHub Sync (Config Push/Pull & Script Update) + Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
+// @version      2.12.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, Smart Secret Gist & GitHub Auto-Sync (Guided 1-Click Setup, Conflict Resolution, Multi-Tab Live Sync & Script Update), Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
-// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
-// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_listValues
+// @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      api.github.com
@@ -23,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.11.0';
+        const SCRIPT_VERSION = '2.12.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -103,16 +104,36 @@
             }
         }
 
+        const SYNCED_CONFIG_STORAGE_KEYS = new Set([
+            KEYS.showZakki,
+            KEYS.hideNative,
+            KEYS.compactHeaders,
+            KEYS.zakkiFields,
+            KEYS.filterState,
+            KEYS.filterPresets,
+            KEYS.activePreset,
+            KEYS.priorityModels,
+            KEYS.filterEnabled,
+            KEYS.priorityEnabled,
+            KEYS.analysisPrefs,
+        ]);
+
+        let isApplyingRemoteConfig = false;
+        let onLocalConfigChangedCallback = null;
+
         function safeSetStorage(key, val) {
             try {
                 const strVal = String(val);
                 if (HAS_GM_STORAGE) {
                     GM_setValue(key, strVal);
-                    return;
+                } else {
+                    localStorage.setItem(key, strVal);
                 }
-                localStorage.setItem(key, strVal);
             } catch {
                 // ignore quota or file:// restrictions
+            }
+            if (!isApplyingRemoteConfig && SYNCED_CONFIG_STORAGE_KEYS.has(key) && typeof onLocalConfigChangedCallback === 'function') {
+                onLocalConfigChangedCallback(key);
             }
         }
 
@@ -129,6 +150,9 @@
                 if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
             } catch {
                 // ignore
+            }
+            if (!isApplyingRemoteConfig && SYNCED_CONFIG_STORAGE_KEYS.has(key) && typeof onLocalConfigChangedCallback === 'function') {
+                onLocalConfigChangedCallback(key);
             }
         }
 
@@ -1013,24 +1037,55 @@
         let syncMenuOpen = false;
         let githubSyncBusy = false;
         let remoteScriptCheck = null; // { remoteVersion, hasUpdate, rawUrl, contentText, checkedAt }
+        let githubSyncFormDraft = null; // Preserves unsaved form edits across background fullSync re-renders
+        let pendingSyncConflict = null; // { remoteConfig, remoteHash, remoteUpdatedAt, remoteEtag, summary }
+        let lastSyncErrorText = '';
+        let autoPushDebounceTimer = null;
+
+        const DEFAULT_GIST_FILENAME = 'aa-leaderboard-helper-config.json';
+        const GIST_DESCRIPTION = 'Artificial Analysis Leaderboard Helper Config (Auto-Synced)';
+        const GITHUB_GIST_TOKEN_CREATE_URL = 'https://github.com/settings/tokens/new?scopes=gist&description=AA%20Leaderboard%20Helper%20Sync';
+        const GITHUB_FINE_GRAINED_TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new';
 
         function createDefaultGitHubSyncConfig() {
             return {
-                repo: 'ahmadfauzanm/z-tampermonkey',
+                mode: 'gist',
+                gistId: '',
+                gistFilename: DEFAULT_GIST_FILENAME,
+                repo: 'ahmadfauzanm/tampermonkey',
                 branch: 'main',
                 configPath: 'Artificial Analysis/aa-helper-config.json',
                 scriptPath: 'Artificial Analysis/aa-leaderboard-helper.user.js',
                 token: '',
                 autoPull: false,
+                autoSync: false,
                 lastSyncAt: '',
                 lastSyncAction: '',
+                lastSyncedHash: '',
+                lastRemoteUpdatedAt: '',
+                lastRemoteEtag: '',
                 lastRemoteVersion: '',
+                lastScriptCheckAt: '',
             };
+        }
+
+        function normalizeGistId(rawGistId) {
+            const s = String(rawGistId || '').trim();
+            if (!s) return '';
+            const urlMatch = s.match(/gist\.github\.com\/(?:[^/\s]+\/)?([a-f0-9]{8,64})/i);
+            if (urlMatch) return urlMatch[1];
+            const clean = s.replace(/^\/+|\/+$/g, '').split('/')[0];
+            return /^[a-f0-9]{8,64}$/i.test(clean) ? clean : '';
         }
 
         function normalizeGitHubSyncConfig(raw) {
             const def = createDefaultGitHubSyncConfig();
             if (!raw || typeof raw !== 'object') return def;
+            const hasExplicitMode = raw.mode === 'gist' || raw.mode === 'repo';
+            const gistId = normalizeGistId(raw.gistId);
+            const hasLegacyRepoFields = Boolean(raw.repo || raw.configPath);
+            const mode = hasExplicitMode ? raw.mode : gistId ? 'gist' : hasLegacyRepoFields ? 'repo' : def.mode;
+            const gistFilename = String(raw.gistFilename || def.gistFilename).trim().replace(/^\/+/, '') || def.gistFilename;
             let repo = cleanText(raw.repo || def.repo)
                 .replace(/^https?:\/\/github\.com\//i, '')
                 .replace(/\.git$/i, '')
@@ -1042,15 +1097,23 @@
             const scriptPath = String(raw.scriptPath || def.scriptPath).trim().replace(/^\/+/, '') || def.scriptPath;
             const token = typeof raw.token === 'string' ? raw.token.trim() : '';
             return {
+                mode,
+                gistId,
+                gistFilename,
                 repo,
                 branch,
                 configPath,
                 scriptPath,
                 token,
                 autoPull: Boolean(raw.autoPull),
+                autoSync: Boolean(raw.autoSync),
                 lastSyncAt: typeof raw.lastSyncAt === 'string' ? raw.lastSyncAt : '',
                 lastSyncAction: typeof raw.lastSyncAction === 'string' ? raw.lastSyncAction : '',
+                lastSyncedHash: typeof raw.lastSyncedHash === 'string' ? raw.lastSyncedHash : '',
+                lastRemoteUpdatedAt: typeof raw.lastRemoteUpdatedAt === 'string' ? raw.lastRemoteUpdatedAt : '',
+                lastRemoteEtag: typeof raw.lastRemoteEtag === 'string' ? raw.lastRemoteEtag : '',
                 lastRemoteVersion: typeof raw.lastRemoteVersion === 'string' ? raw.lastRemoteVersion : '',
+                lastScriptCheckAt: typeof raw.lastScriptCheckAt === 'string' ? raw.lastScriptCheckAt : '',
             };
         }
 
@@ -1069,6 +1132,126 @@
             if (IS_EXPORTED_SNAPSHOT) return;
             safeSetStorage(KEYS.githubSync, JSON.stringify(githubSyncConfig));
         }
+
+        function getCanonicalConfigString(cfgObj = null) {
+            const src = cfgObj && typeof cfgObj === 'object' ? cfgObj : exportUserConfigObject();
+            const normalized = {
+                schema: 'aa-leaderboard-helper-config',
+                version: 2,
+                showZakki: Boolean(src.showZakki),
+                hideNative: Boolean(src.hideNative),
+                compactHeaders: Boolean(src.compactHeaders),
+                zakkiFields: src.zakkiFields
+                    ? {
+                          order: Array.isArray(src.zakkiFields.order) ? [...src.zakkiFields.order] : [],
+                          enabled: Array.isArray(src.zakkiFields.enabled) ? [...src.zakkiFields.enabled] : [],
+                      }
+                    : null,
+                filterState: src.filterState ? normalizeFilterState(src.filterState) : null,
+                filterPresets: (() => {
+                    const out = {};
+                    const rawPresets = src.filterPresets && typeof src.filterPresets === 'object' ? src.filterPresets : {};
+                    for (const k of Object.keys(rawPresets).sort()) {
+                        out[k] = normalizeFilterState(rawPresets[k]);
+                    }
+                    return out;
+                })(),
+                activePreset: typeof src.activePreset === 'string' ? src.activePreset : '',
+                priorityModels: Array.isArray(src.priorityModels) ? [...src.priorityModels] : [],
+                filterEnabled: Boolean(src.filterEnabled),
+                priorityEnabled: Boolean(src.priorityEnabled),
+                analysisPrefs: src.analysisPrefs ? normalizeAnalysisPrefs(src.analysisPrefs) : null,
+            };
+            return JSON.stringify(normalized);
+        }
+
+        function computeConfigHash(cfgObj = null) {
+            const str = getCanonicalConfigString(cfgObj);
+            let h1 = 0x811c9dc5;
+            let h2 = 0x811c9dc5;
+            for (let i = 0; i < str.length; i++) {
+                const c = str.charCodeAt(i);
+                h1 ^= c;
+                h1 = Math.imul(h1, 0x01000193);
+                h2 ^= c ^ (i & 0xff);
+                h2 = Math.imul(h2, 0x01000193);
+            }
+            return ((h1 >>> 0).toString(16).padStart(8, '0')) + ((h2 >>> 0).toString(16).padStart(8, '0'));
+        }
+
+        function isCloudSyncConfigured(cfgGh = githubSyncConfig) {
+            const c = normalizeGitHubSyncConfig(cfgGh);
+            return c.mode === 'gist' ? Boolean(c.token) : Boolean(c.token || c.repo);
+        }
+
+        function hasUnsyncedLocalChanges() {
+            if (IS_EXPORTED_SNAPSHOT) return false;
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!cfgGh.token || !cfgGh.lastSyncedHash) return false;
+            try {
+                return computeConfigHash() !== cfgGh.lastSyncedHash;
+            } catch {
+                return false;
+            }
+        }
+
+        function summarizeConfigDiff(localCfg, remoteCfg) {
+            const parts = [];
+            try {
+                const lPresets = Object.keys(localCfg?.filterPresets || {});
+                const rPresets = Object.keys(remoteCfg?.filterPresets || {});
+                const rOnly = rPresets.filter((p) => !lPresets.includes(p));
+                const lOnly = lPresets.filter((p) => !rPresets.includes(p));
+                if (rOnly.length > 0 || lOnly.length > 0) {
+                    const segs = [];
+                    if (rOnly.length > 0) segs.push(`+${rOnly.length} remote`);
+                    if (lOnly.length > 0) segs.push(`${lOnly.length} local-only`);
+                    parts.push(`Presets (${segs.join(', ')})`);
+                } else if (JSON.stringify(localCfg?.filterPresets || {}) !== JSON.stringify(remoteCfg?.filterPresets || {})) {
+                    parts.push('Presets modified');
+                }
+                if (JSON.stringify(localCfg?.zakkiFields?.enabled || []) !== JSON.stringify(remoteCfg?.zakkiFields?.enabled || [])) {
+                    parts.push('Zakki fields');
+                }
+                if (JSON.stringify(localCfg?.filterState || {}) !== JSON.stringify(remoteCfg?.filterState || {})) {
+                    parts.push('Active filters');
+                }
+                if (JSON.stringify(localCfg?.priorityModels || []) !== JSON.stringify(remoteCfg?.priorityModels || [])) {
+                    parts.push('Priority models');
+                }
+                if (JSON.stringify(localCfg?.analysisPrefs || {}) !== JSON.stringify(remoteCfg?.analysisPrefs || {})) {
+                    parts.push('Analysis/Layout prefs');
+                }
+                if (
+                    Boolean(localCfg?.showZakki) !== Boolean(remoteCfg?.showZakki) ||
+                    Boolean(localCfg?.hideNative) !== Boolean(remoteCfg?.hideNative) ||
+                    Boolean(localCfg?.compactHeaders) !== Boolean(remoteCfg?.compactHeaders)
+                ) {
+                    parts.push('Display toggles');
+                }
+            } catch {
+                // ignore
+            }
+            return parts.length > 0 ? parts.join(' • ') : 'Settings differ';
+        }
+
+        function scheduleAutoSyncPush() {
+            if (IS_EXPORTED_SNAPSHOT || isApplyingRemoteConfig) return;
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!cfgGh.autoSync || !cfgGh.token) return;
+            if (autoPushDebounceTimer) clearTimeout(autoPushDebounceTimer);
+            autoPushDebounceTimer = setTimeout(() => {
+                autoPushDebounceTimer = null;
+                if (githubSyncBusy || pendingSyncConflict) return;
+                if (!hasUnsyncedLocalChanges() && (cfgGh.mode !== 'gist' || cfgGh.gistId)) return;
+                smartSyncConfig({ silent: true, preferPushOnFirst: true });
+            }, 6000);
+        }
+
+        onLocalConfigChangedCallback = () => {
+            scheduleAutoSyncPush();
+            updateFloatingUI();
+        };
 
         function encodeRepoPath(repoPath) {
             return String(repoPath || '')
@@ -1111,20 +1294,42 @@
             return m ? m[1].trim() : null;
         }
 
-        function formatGitHubError(status, message = '') {
-            if (status === 401) return 'GitHub authentication failed (401). Check or regenerate your Personal Access Token.';
-            if (status === 403) return 'GitHub permission denied (403). Ensure your Fine-grained PAT has "Contents: Read and write" for this repo.';
-            if (status === 404) return 'Repository or file not found (404). For private repos, enter a GitHub PAT in Config → GitHub Sync.';
-            if (status === 409) return 'GitHub file conflict (409). Please try again.';
+        function formatGitHubError(status, message = '', mode = 'gist') {
+            if (status === 401) return 'GitHub authentication failed (401). Token invalid or expired — generate a new token and paste it in Config → Sync.';
+            if (status === 403) {
+                return mode === 'gist'
+                    ? 'GitHub permission denied (403). Make sure your token has the "gist" scope (Classic PAT) or "Gists: Read and write" (Fine-grained PAT).'
+                    : 'GitHub permission denied (403). Ensure your Fine-grained PAT has "Contents: Read and write" for this repo.';
+            }
+            if (status === 404) {
+                return mode === 'gist'
+                    ? 'Secret Gist not found (404). Clear the Gist ID and click "Connect & Auto-Setup" to auto-create or rediscover it.'
+                    : 'Repository or file not found (404). For private repos, enter a GitHub PAT in Config → Sync.';
+            }
+            if (status === 409) return 'GitHub file conflict (409). Please run Smart Sync again.';
             return `GitHub API error (${status})${message ? ': ' + message : ''}`;
         }
 
-        function githubApiRequest({ url, method = 'GET', token = '', body = null }) {
+        function parseRawResponseHeaders(rawHeaders) {
+            const map = Object.create(null);
+            if (!rawHeaders || typeof rawHeaders !== 'string') return map;
+            for (const line of rawHeaders.split(/\r?\n/)) {
+                const idx = line.indexOf(':');
+                if (idx <= 0) continue;
+                const k = line.slice(0, idx).trim().toLowerCase();
+                const v = line.slice(idx + 1).trim();
+                map[k] = v;
+            }
+            return map;
+        }
+
+        function githubApiRequest({ url, method = 'GET', token = '', body = null, etag = '', accept = 'application/vnd.github+json' }) {
             const headers = {
-                Accept: 'application/vnd.github+json',
+                Accept: accept,
                 'X-GitHub-Api-Version': '2022-11-28',
             };
             if (token) headers.Authorization = `Bearer ${token}`;
+            if (etag && method === 'GET') headers['If-None-Match'] = etag;
             if (body !== null) headers['Content-Type'] = 'application/json';
             const payload = body !== null ? JSON.stringify(body) : undefined;
 
@@ -1139,7 +1344,16 @@
                         onload: (res) => {
                             let json = null;
                             try { json = res.responseText ? JSON.parse(res.responseText) : null; } catch { /* ignore */ }
-                            resolve({ ok: res.status >= 200 && res.status < 300, status: res.status, text: res.responseText || '', json });
+                            const respHeaders = parseRawResponseHeaders(res.responseHeaders);
+                            resolve({
+                                ok: res.status >= 200 && res.status < 300,
+                                notModified: res.status === 304,
+                                status: res.status,
+                                text: res.responseText || '',
+                                json,
+                                etag: respHeaders.etag || '',
+                                oauthScopes: respHeaders['x-oauth-scopes'] || '',
+                            });
                         },
                         onerror: () => reject(new Error('Network error contacting GitHub API.')),
                         ontimeout: () => reject(new Error('GitHub API request timed out.')),
@@ -1148,48 +1362,301 @@
             }
 
             return fetch(url, { method, headers, body: payload }).then(async (res) => {
-                const text = await res.text();
+                const text = res.status === 304 ? '' : await res.text();
                 let json = null;
                 try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
-                return { ok: res.ok, status: res.status, text, json };
+                const respEtag = res.headers && typeof res.headers.get === 'function' ? res.headers.get('etag') || '' : '';
+                const respScopes = res.headers && typeof res.headers.get === 'function' ? res.headers.get('x-oauth-scopes') || '' : '';
+                return {
+                    ok: res.ok,
+                    notModified: res.status === 304,
+                    status: res.status,
+                    text,
+                    json,
+                    etag: respEtag,
+                    oauthScopes: respScopes,
+                };
             });
         }
 
-        async function pullConfigFromGitHub({ silent = false } = {}) {
+        async function findExistingHelperGist(token, filename = DEFAULT_GIST_FILENAME) {
+            if (!token) return null;
+            const res = await githubApiRequest({ url: 'https://api.github.com/gists?per_page=100', method: 'GET', token });
+            if (!res.ok || !Array.isArray(res.json)) {
+                throw new Error(formatGitHubError(res.status, res.json?.message, 'gist'));
+            }
+            const found = res.json.find((g) => {
+                if (!g || !g.files) return false;
+                if (Object.prototype.hasOwnProperty.call(g.files, filename)) return true;
+                if (typeof g.description === 'string' && g.description.includes('Artificial Analysis Leaderboard Helper Config')) return true;
+                return false;
+            });
+            return found ? { id: found.id, htmlUrl: found.html_url || `https://gist.github.com/${found.id}`, updatedAt: found.updated_at || '' } : null;
+        }
+
+        async function createHelperSecretGist(token, filename, contentStr) {
+            const res = await githubApiRequest({
+                url: 'https://api.github.com/gists',
+                method: 'POST',
+                token,
+                body: {
+                    description: GIST_DESCRIPTION,
+                    public: false,
+                    files: {
+                        [filename]: { content: contentStr },
+                    },
+                },
+            });
+            if (!res.ok || !res.json || !res.json.id) {
+                throw new Error(formatGitHubError(res.status, res.json?.message, 'gist'));
+            }
+            return {
+                id: res.json.id,
+                htmlUrl: res.json.html_url || `https://gist.github.com/${res.json.id}`,
+                updatedAt: res.json.updated_at || new Date().toISOString(),
+                etag: res.etag || '',
+            };
+        }
+
+        async function fetchRemoteConfigFromProvider(cfgGh, { useEtag = false } = {}) {
+            if (cfgGh.mode === 'gist') {
+                let gistId = cfgGh.gistId;
+                if (!gistId && cfgGh.token) {
+                    const discovered = await findExistingHelperGist(cfgGh.token, cfgGh.gistFilename);
+                    if (discovered) {
+                        gistId = discovered.id;
+                        githubSyncConfig.gistId = gistId;
+                        saveGitHubSyncConfig();
+                    }
+                }
+                if (!gistId) {
+                    return { missing: true, mode: 'gist' };
+                }
+                const res = await githubApiRequest({
+                    url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+                    method: 'GET',
+                    token: cfgGh.token,
+                    etag: useEtag ? cfgGh.lastRemoteEtag : '',
+                });
+                if (res.notModified) {
+                    return { notModified: true, mode: 'gist', gistId };
+                }
+                if (!res.ok || !res.json || !res.json.files) {
+                    throw new Error(formatGitHubError(res.status, res.json?.message, 'gist'));
+                }
+                const files = res.json.files;
+                const fileObj =
+                    files[cfgGh.gistFilename] ||
+                    Object.values(files).find((f) => f && typeof f.filename === 'string' && f.filename.endsWith('.json')) ||
+                    Object.values(files)[0];
+                if (!fileObj) {
+                    throw new Error('Secret Gist does not contain a config JSON file.');
+                }
+                let rawText = typeof fileObj.content === 'string' ? fileObj.content : '';
+                if (fileObj.truncated && fileObj.raw_url) {
+                    const rawRes = await githubApiRequest({ url: fileObj.raw_url, method: 'GET', token: cfgGh.token, accept: '*/*' });
+                    if (rawRes.ok) rawText = rawRes.text;
+                }
+                const parsed = JSON.parse(rawText);
+                return {
+                    missing: false,
+                    notModified: false,
+                    mode: 'gist',
+                    gistId,
+                    parsed,
+                    remoteHash: computeConfigHash(parsed),
+                    remoteUpdatedAt: res.json.updated_at || '',
+                    etag: res.etag || '',
+                    sourceLabel: `Secret Gist (${gistId.slice(0, 8)}…)`,
+                };
+            }
+
+            // Repo mode (GitHub Contents API)
+            const url = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.configPath)}?ref=${encodeURIComponent(cfgGh.branch)}`;
+            const res = await githubApiRequest({
+                url,
+                method: 'GET',
+                token: cfgGh.token,
+                etag: useEtag ? cfgGh.lastRemoteEtag : '',
+            });
+            if (res.notModified) {
+                return { notModified: true, mode: 'repo' };
+            }
+            if (res.status === 404) {
+                return { missing: true, mode: 'repo' };
+            }
+            if (!res.ok || !res.json || typeof res.json.content !== 'string') {
+                throw new Error(formatGitHubError(res.status, res.json?.message, 'repo'));
+            }
+            const decoded = base64ToUtf8(res.json.content);
+            const parsed = JSON.parse(decoded);
+            return {
+                missing: false,
+                notModified: false,
+                mode: 'repo',
+                sha: res.json.sha || '',
+                parsed,
+                remoteHash: computeConfigHash(parsed),
+                remoteUpdatedAt: res.json.sha || '',
+                etag: res.etag || '',
+                sourceLabel: `${cfgGh.repo}/${cfgGh.configPath}`,
+            };
+        }
+
+        async function pushConfigToProvider(cfgGh, configObj) {
+            const configPayload = JSON.stringify(configObj, null, 2) + '\n';
+            if (cfgGh.mode === 'gist') {
+                let gistId = cfgGh.gistId;
+                if (!gistId) {
+                    const discovered = await findExistingHelperGist(cfgGh.token, cfgGh.gistFilename);
+                    if (discovered) {
+                        gistId = discovered.id;
+                        githubSyncConfig.gistId = gistId;
+                    }
+                }
+                if (!gistId) {
+                    const created = await createHelperSecretGist(cfgGh.token, cfgGh.gistFilename, configPayload);
+                    githubSyncConfig.gistId = created.id;
+                    return {
+                        created: true,
+                        gistId: created.id,
+                        remoteUpdatedAt: created.updatedAt,
+                        etag: created.etag,
+                        targetLabel: `Secret Gist (${created.id.slice(0, 8)}…)`,
+                    };
+                }
+                const patchRes = await githubApiRequest({
+                    url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`,
+                    method: 'PATCH',
+                    token: cfgGh.token,
+                    body: {
+                        description: GIST_DESCRIPTION,
+                        files: {
+                            [cfgGh.gistFilename]: { content: configPayload },
+                        },
+                    },
+                });
+                if (!patchRes.ok || !patchRes.json) {
+                    throw new Error(formatGitHubError(patchRes.status, patchRes.json?.message, 'gist'));
+                }
+                return {
+                    created: false,
+                    gistId,
+                    remoteUpdatedAt: patchRes.json.updated_at || new Date().toISOString(),
+                    etag: patchRes.etag || '',
+                    targetLabel: `Secret Gist (${gistId.slice(0, 8)}…)`,
+                };
+            }
+
+            // Repo mode (GitHub Contents API)
+            const baseUrl = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.configPath)}`;
+            let existingSha = null;
+            const headRes = await githubApiRequest({ url: `${baseUrl}?ref=${encodeURIComponent(cfgGh.branch)}`, method: 'GET', token: cfgGh.token });
+            if (headRes.ok && headRes.json && headRes.json.sha) {
+                existingSha = headRes.json.sha;
+            } else if (headRes.status !== 404) {
+                throw new Error(formatGitHubError(headRes.status, headRes.json?.message, 'repo'));
+            }
+            const putBody = {
+                message: `chore(aa-helper): sync config (${formatExportTimestamp().displayStamp})`,
+                content: utf8ToBase64(configPayload),
+                branch: cfgGh.branch,
+                ...(existingSha ? { sha: existingSha } : {}),
+            };
+            const putRes = await githubApiRequest({ url: baseUrl, method: 'PUT', token: cfgGh.token, body: putBody });
+            if (!putRes.ok) {
+                throw new Error(formatGitHubError(putRes.status, putRes.json?.message, 'repo'));
+            }
+            return {
+                created: !existingSha,
+                remoteUpdatedAt: putRes.json?.content?.sha || '',
+                etag: putRes.etag || '',
+                targetLabel: `${cfgGh.repo}/${cfgGh.configPath}`,
+            };
+        }
+
+        async function pullConfigFromGitHub({ silent = false, force = false, mergePresets = false } = {}) {
             if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return false;
             const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (cfgGh.mode === 'gist' && !cfgGh.token && !cfgGh.gistId) {
+                configPanelStatus = { ok: false, text: 'Enter your GitHub Token (scope: gist) in Config → Sync before pulling.' };
+                if (!silent) {
+                    showToast('GitHub Token required for Secret Gist Sync. Opening Config tab…', 'warning', 6000);
+                    openPanel('config', null, { toggle: false });
+                }
+                return false;
+            }
             githubSyncBusy = true;
+            lastSyncErrorText = '';
             updateFloatingUI();
             try {
-                const url = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.configPath)}?ref=${encodeURIComponent(cfgGh.branch)}`;
-                const res = await githubApiRequest({ url, method: 'GET', token: cfgGh.token });
-                if (!res.ok || !res.json || typeof res.json.content !== 'string') {
-                    throw new Error(formatGitHubError(res.status, res.json?.message));
+                const remote = await fetchRemoteConfigFromProvider(cfgGh, { useEtag: !force });
+                if (remote.notModified) {
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'noop';
+                    saveGitHubSyncConfig();
+                    configPanelStatus = { ok: true, text: 'Already up to date with remote config (304 Not Modified).' };
+                    if (!silent) showToast('Config is already up to date.', 'info', 3000);
+                    renderActivePanel();
+                    return true;
                 }
-                const decoded = base64ToUtf8(res.json.content);
-                const parsed = JSON.parse(decoded);
+                if (remote.missing) {
+                    throw new Error(
+                        cfgGh.mode === 'gist'
+                            ? 'No Secret Gist found yet. Click "Push config" or "Connect & Auto-Setup" to create one automatically.'
+                            : formatGitHubError(404, '', 'repo')
+                    );
+                }
                 const prevConfig = exportUserConfigObject();
-                importUserConfigObject(parsed);
+                const localHash = computeConfigHash(prevConfig);
+                if (!force && !mergePresets && remote.remoteHash === localHash) {
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'noop';
+                    githubSyncConfig.lastSyncedHash = localHash;
+                    githubSyncConfig.lastRemoteUpdatedAt = remote.remoteUpdatedAt || githubSyncConfig.lastRemoteUpdatedAt;
+                    githubSyncConfig.lastRemoteEtag = remote.etag || githubSyncConfig.lastRemoteEtag;
+                    saveGitHubSyncConfig();
+                    pendingSyncConflict = null;
+                    configPanelStatus = { ok: true, text: `Already in sync with ${remote.sourceLabel}.` };
+                    if (!silent) showToast(`Config already matches ${remote.sourceLabel}.`, 'info', 3000);
+                    renderActivePanel();
+                    return true;
+                }
+
+                const diffSummary = summarizeConfigDiff(prevConfig, remote.parsed);
+                isApplyingRemoteConfig = true;
+                try {
+                    importUserConfigObject(remote.parsed, { mergePresets });
+                } finally {
+                    isApplyingRemoteConfig = false;
+                }
+                const appliedHash = computeConfigHash();
                 githubSyncConfig.lastSyncAt = new Date().toISOString();
                 githubSyncConfig.lastSyncAction = 'pull';
+                githubSyncConfig.lastSyncedHash = appliedHash;
+                githubSyncConfig.lastRemoteUpdatedAt = remote.remoteUpdatedAt || '';
+                githubSyncConfig.lastRemoteEtag = remote.etag || '';
                 saveGitHubSyncConfig();
-                configPanelStatus = { ok: true, text: `Pulled config from GitHub (${cfgGh.repo}/${cfgGh.configPath}).` };
+                pendingSyncConflict = null;
+                configPanelStatus = { ok: true, text: `Pulled config from ${remote.sourceLabel} (${diffSummary}).` };
                 await fullSync();
                 renderActivePanel();
                 showToast(
-                    silent ? `Auto-synced config from GitHub (${cfgGh.repo}).` : `Pulled config from GitHub (${cfgGh.repo}).`,
+                    silent ? `Auto-synced config from ${remote.sourceLabel}.` : `Pulled config from ${remote.sourceLabel} (${diffSummary}).`,
                     'success',
                     10000,
                     {
                         label: 'Undo',
                         onClick: () => {
                             try {
+                                isApplyingRemoteConfig = true;
                                 importUserConfigObject(prevConfig);
+                                isApplyingRemoteConfig = false;
                                 configPanelStatus = { ok: true, text: 'Restored previous local config.' };
                                 fullSync();
                                 renderActivePanel();
                             } catch {
-                                // ignore
+                                isApplyingRemoteConfig = false;
                             }
                         },
                     }
@@ -1197,8 +1664,9 @@
                 return true;
             } catch (err) {
                 const msg = err?.message || String(err);
-                configPanelStatus = { ok: false, text: `GitHub Pull failed: ${msg}` };
-                if (!silent) showToast(`GitHub Pull failed: ${msg}`, 'error', 7000);
+                lastSyncErrorText = msg;
+                configPanelStatus = { ok: false, text: `Pull failed: ${msg}` };
+                if (!silent) showToast(`Sync Pull failed: ${msg}`, 'error', 7000);
                 renderActivePanel();
                 return false;
             } finally {
@@ -1207,48 +1675,343 @@
             }
         }
 
-        async function pushConfigToGitHub() {
+        async function pushConfigToGitHub({ force = false, silent = false } = {}) {
             if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return false;
             const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
             if (!cfgGh.token) {
-                configPanelStatus = { ok: false, text: 'Enter a GitHub Fine-grained PAT (Contents: Read & Write) in Config → GitHub Sync before pushing.' };
-                showToast('GitHub PAT required to push config. Opening Config tab…', 'warning', 6000);
-                openPanel('config', null, { toggle: false });
+                configPanelStatus = {
+                    ok: false,
+                    text: cfgGh.mode === 'gist'
+                        ? 'Enter a GitHub Token (scope: gist) in Config → Sync before pushing.'
+                        : 'Enter a GitHub Fine-grained PAT (Contents: Read & Write) in Config → Sync before pushing.',
+                };
+                if (!silent) {
+                    showToast('GitHub Token required to push config. Opening Config tab…', 'warning', 6000);
+                    openPanel('config', null, { toggle: false });
+                }
                 return false;
             }
+            const currentObj = exportUserConfigObject();
+            const currentHash = computeConfigHash(currentObj);
+            if (!force && cfgGh.lastSyncedHash && currentHash === cfgGh.lastSyncedHash && (cfgGh.mode !== 'gist' || cfgGh.gistId)) {
+                configPanelStatus = { ok: true, text: 'No local changes to push — already in sync.' };
+                if (!silent) showToast('No local changes to push.', 'info', 3000);
+                renderActivePanel();
+                return true;
+            }
             githubSyncBusy = true;
+            lastSyncErrorText = '';
             updateFloatingUI();
             try {
-                const baseUrl = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.configPath)}`;
-                let existingSha = null;
-                const headRes = await githubApiRequest({ url: `${baseUrl}?ref=${encodeURIComponent(cfgGh.branch)}`, method: 'GET', token: cfgGh.token });
-                if (headRes.ok && headRes.json && headRes.json.sha) {
-                    existingSha = headRes.json.sha;
-                } else if (headRes.status !== 404) {
-                    throw new Error(formatGitHubError(headRes.status, headRes.json?.message));
-                }
-                const configPayload = JSON.stringify(exportUserConfigObject(), null, 2) + '\n';
-                const putBody = {
-                    message: `chore(aa-helper): sync config (${formatExportTimestamp().displayStamp})`,
-                    content: utf8ToBase64(configPayload),
-                    branch: cfgGh.branch,
-                    ...(existingSha ? { sha: existingSha } : {}),
-                };
-                const putRes = await githubApiRequest({ url: baseUrl, method: 'PUT', token: cfgGh.token, body: putBody });
-                if (!putRes.ok) {
-                    throw new Error(formatGitHubError(putRes.status, putRes.json?.message));
-                }
+                const pushed = await pushConfigToProvider(cfgGh, currentObj);
                 githubSyncConfig.lastSyncAt = new Date().toISOString();
                 githubSyncConfig.lastSyncAction = 'push';
+                githubSyncConfig.lastSyncedHash = currentHash;
+                githubSyncConfig.lastRemoteUpdatedAt = pushed.remoteUpdatedAt || '';
+                githubSyncConfig.lastRemoteEtag = pushed.etag || '';
                 saveGitHubSyncConfig();
-                configPanelStatus = { ok: true, text: `Pushed config to GitHub (${cfgGh.repo}/${cfgGh.configPath}).` };
+                pendingSyncConflict = null;
+                const msg = pushed.created
+                    ? `Created ${pushed.targetLabel} and pushed config.`
+                    : `Pushed config to ${pushed.targetLabel}.`;
+                configPanelStatus = { ok: true, text: msg };
                 renderActivePanel();
-                showToast(`Pushed config to GitHub (${cfgGh.repo}).`, 'success');
+                if (!silent) showToast(msg, 'success');
                 return true;
             } catch (err) {
                 const msg = err?.message || String(err);
-                configPanelStatus = { ok: false, text: `GitHub Push failed: ${msg}` };
-                showToast(`GitHub Push failed: ${msg}`, 'error', 7000);
+                lastSyncErrorText = msg;
+                configPanelStatus = { ok: false, text: `Push failed: ${msg}` };
+                if (!silent) showToast(`Sync Push failed: ${msg}`, 'error', 7000);
+                renderActivePanel();
+                return false;
+            } finally {
+                githubSyncBusy = false;
+                updateFloatingUI();
+            }
+        }
+
+        async function smartSyncConfig({ silent = false, preferPushOnFirst = false } = {}) {
+            if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return { status: 'busy' };
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!cfgGh.token && cfgGh.mode === 'gist' && !cfgGh.gistId) {
+                configPanelStatus = { ok: false, text: 'Paste your GitHub Token (scope: gist) in Config → Sync to start syncing.' };
+                if (!silent) {
+                    showToast('Setup GitHub Token first. Opening Config tab…', 'warning', 5500);
+                    openPanel('config', null, { toggle: false });
+                }
+                return { status: 'needs-setup' };
+            }
+            githubSyncBusy = true;
+            lastSyncErrorText = '';
+            updateFloatingUI();
+            try {
+                const localObj = exportUserConfigObject();
+                const localHash = computeConfigHash(localObj);
+                const remote = await fetchRemoteConfigFromProvider(cfgGh, { useEtag: Boolean(cfgGh.lastSyncedHash && localHash === cfgGh.lastSyncedHash) });
+
+                if (remote.notModified) {
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'noop';
+                    saveGitHubSyncConfig();
+                    pendingSyncConflict = null;
+                    configPanelStatus = { ok: true, text: 'Already in sync (remote unchanged).' };
+                    if (!silent) showToast('Config is already in sync.', 'info', 2800);
+                    renderActivePanel();
+                    return { status: 'noop' };
+                }
+
+                // Remote doesn't exist yet -> auto-create & push!
+                if (remote.missing) {
+                    if (!cfgGh.token) {
+                        throw new Error('Remote config not found and no GitHub Token configured to create it.');
+                    }
+                    const pushed = await pushConfigToProvider(cfgGh, localObj);
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'push';
+                    githubSyncConfig.lastSyncedHash = localHash;
+                    githubSyncConfig.lastRemoteUpdatedAt = pushed.remoteUpdatedAt || '';
+                    githubSyncConfig.lastRemoteEtag = pushed.etag || '';
+                    saveGitHubSyncConfig();
+                    pendingSyncConflict = null;
+                    const msg = `Auto-created ${pushed.targetLabel} and synced your current config.`;
+                    configPanelStatus = { ok: true, text: msg };
+                    renderActivePanel();
+                    if (!silent) showToast(msg, 'success', 6000);
+                    return { status: 'created-and-pushed', gistId: pushed.gistId || '' };
+                }
+
+                // Already identical!
+                if (remote.remoteHash === localHash) {
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'noop';
+                    githubSyncConfig.lastSyncedHash = localHash;
+                    githubSyncConfig.lastRemoteUpdatedAt = remote.remoteUpdatedAt || '';
+                    githubSyncConfig.lastRemoteEtag = remote.etag || '';
+                    saveGitHubSyncConfig();
+                    pendingSyncConflict = null;
+                    configPanelStatus = { ok: true, text: `Already in sync with ${remote.sourceLabel}.` };
+                    if (!silent) showToast('Config is already in sync.', 'info', 2800);
+                    renderActivePanel();
+                    return { status: 'noop' };
+                }
+
+                const lastHash = cfgGh.lastSyncedHash || '';
+                const localChanged = Boolean(lastHash) && localHash !== lastHash;
+                const remoteChanged = !lastHash || remote.remoteHash !== lastHash;
+
+                // Case 1: Only local changed -> Push!
+                if (localChanged && !remoteChanged && cfgGh.token) {
+                    const pushed = await pushConfigToProvider(cfgGh, localObj);
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'push';
+                    githubSyncConfig.lastSyncedHash = localHash;
+                    githubSyncConfig.lastRemoteUpdatedAt = pushed.remoteUpdatedAt || '';
+                    githubSyncConfig.lastRemoteEtag = pushed.etag || '';
+                    saveGitHubSyncConfig();
+                    pendingSyncConflict = null;
+                    configPanelStatus = { ok: true, text: `Auto-pushed local changes to ${pushed.targetLabel}.` };
+                    renderActivePanel();
+                    if (!silent) showToast(`Synced (pushed) to ${pushed.targetLabel}.`, 'success', 4000);
+                    return { status: 'pushed' };
+                }
+
+                // Case 2: Only remote changed (or first sync when not preferring push) -> Pull!
+                if ((!localChanged && remoteChanged) || (!lastHash && !preferPushOnFirst)) {
+                    const diffSummary = summarizeConfigDiff(localObj, remote.parsed);
+                    isApplyingRemoteConfig = true;
+                    try {
+                        importUserConfigObject(remote.parsed);
+                    } finally {
+                        isApplyingRemoteConfig = false;
+                    }
+                    const appliedHash = computeConfigHash();
+                    githubSyncConfig.lastSyncAt = new Date().toISOString();
+                    githubSyncConfig.lastSyncAction = 'pull';
+                    githubSyncConfig.lastSyncedHash = appliedHash;
+                    githubSyncConfig.lastRemoteUpdatedAt = remote.remoteUpdatedAt || '';
+                    githubSyncConfig.lastRemoteEtag = remote.etag || '';
+                    saveGitHubSyncConfig();
+                    pendingSyncConflict = null;
+                    configPanelStatus = { ok: true, text: `Synced (pulled) from ${remote.sourceLabel}: ${diffSummary}.` };
+                    await fullSync();
+                    renderActivePanel();
+                    showToast(
+                        silent ? `Auto-synced config from ${remote.sourceLabel}.` : `Synced (pulled) from ${remote.sourceLabel}.`,
+                        'success',
+                        10000,
+                        {
+                            label: 'Undo',
+                            onClick: () => {
+                                try {
+                                    isApplyingRemoteConfig = true;
+                                    importUserConfigObject(localObj);
+                                    isApplyingRemoteConfig = false;
+                                    configPanelStatus = { ok: true, text: 'Restored previous local config.' };
+                                    fullSync();
+                                    renderActivePanel();
+                                } catch {
+                                    isApplyingRemoteConfig = false;
+                                }
+                            },
+                        }
+                    );
+                    return { status: 'pulled' };
+                }
+
+                // Case 3: Both local AND remote changed -> Conflict! Ask user safely.
+                const diffSummary = summarizeConfigDiff(localObj, remote.parsed);
+                pendingSyncConflict = {
+                    remoteConfig: remote.parsed,
+                    remoteHash: remote.remoteHash,
+                    remoteUpdatedAt: remote.remoteUpdatedAt || '',
+                    remoteEtag: remote.etag || '',
+                    sourceLabel: remote.sourceLabel,
+                    summary: diffSummary,
+                };
+                configPanelStatus = {
+                    ok: false,
+                    text: `Sync conflict detected (${diffSummary}). Choose how to resolve below.`,
+                };
+                renderActivePanel();
+                showToast('Sync conflict detected — choose Keep Local, Use Remote, or Merge in Config tab.', 'warning', 9000, {
+                    label: 'Resolve',
+                    onClick: () => openPanel('config', null, { toggle: false }),
+                });
+                return { status: 'conflict', summary: diffSummary };
+            } catch (err) {
+                const msg = err?.message || String(err);
+                lastSyncErrorText = msg;
+                configPanelStatus = { ok: false, text: `Smart Sync failed: ${msg}` };
+                if (!silent) showToast(`Smart Sync failed: ${msg}`, 'error', 7000);
+                renderActivePanel();
+                return { status: 'error', error: msg };
+            } finally {
+                githubSyncBusy = false;
+                updateFloatingUI();
+            }
+        }
+
+        async function resolveSyncConflict(strategy) {
+            if (!pendingSyncConflict) return false;
+            const conflict = pendingSyncConflict;
+            if (strategy === 'push') {
+                pendingSyncConflict = null;
+                return pushConfigToGitHub({ force: true });
+            }
+            if (strategy === 'pull') {
+                pendingSyncConflict = null;
+                return pullConfigFromGitHub({ force: true });
+            }
+            if (strategy === 'merge') {
+                const prevConfig = exportUserConfigObject();
+                isApplyingRemoteConfig = true;
+                try {
+                    importUserConfigObject(conflict.remoteConfig, { mergePresets: true });
+                } finally {
+                    isApplyingRemoteConfig = false;
+                }
+                pendingSyncConflict = null;
+                await fullSync();
+                const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+                if (cfgGh.token) {
+                    return pushConfigToGitHub({ force: true });
+                }
+                githubSyncConfig.lastSyncedHash = computeConfigHash();
+                saveGitHubSyncConfig();
+                configPanelStatus = { ok: true, text: 'Merged remote config with local presets.' };
+                renderActivePanel();
+                showToast('Merged remote config with local presets.', 'success', 8000, {
+                    label: 'Undo',
+                    onClick: () => {
+                        isApplyingRemoteConfig = true;
+                        importUserConfigObject(prevConfig);
+                        isApplyingRemoteConfig = false;
+                        fullSync();
+                        renderActivePanel();
+                    },
+                });
+                return true;
+            }
+            return false;
+        }
+
+        async function testGitHubSyncConnection({ autoSetup = false } = {}) {
+            if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return false;
+            const cfgGh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!cfgGh.token) {
+                configPanelStatus = { ok: false, text: 'Please paste your GitHub Token first.' };
+                showToast('Paste your GitHub Token first.', 'warning', 5000);
+                renderActivePanel();
+                return false;
+            }
+            githubSyncBusy = true;
+            lastSyncErrorText = '';
+            updateFloatingUI();
+            try {
+                const userRes = await githubApiRequest({ url: 'https://api.github.com/user', method: 'GET', token: cfgGh.token });
+                if (!userRes.ok || !userRes.json) {
+                    throw new Error(formatGitHubError(userRes.status, userRes.json?.message, cfgGh.mode));
+                }
+                const login = userRes.json.login || 'GitHub user';
+                const scopes = userRes.oauthScopes || '';
+                if (cfgGh.mode === 'gist' && scopes && !scopes.split(',').map((s) => s.trim()).includes('gist')) {
+                    throw new Error(`Authenticated as @${login}, but this token is missing the "gist" scope (scopes: ${scopes}).`);
+                }
+
+                if (cfgGh.mode === 'gist') {
+                    let gistId = cfgGh.gistId;
+                    let foundMsg = '';
+                    if (!gistId) {
+                        const existing = await findExistingHelperGist(cfgGh.token, cfgGh.gistFilename);
+                        if (existing) {
+                            gistId = existing.id;
+                            githubSyncConfig.gistId = gistId;
+                            saveGitHubSyncConfig();
+                            foundMsg = ` Found existing Secret Gist (${gistId.slice(0, 8)}…).`;
+                        }
+                    } else {
+                        const gRes = await githubApiRequest({ url: `https://api.github.com/gists/${encodeURIComponent(gistId)}`, method: 'GET', token: cfgGh.token });
+                        if (!gRes.ok) throw new Error(formatGitHubError(gRes.status, gRes.json?.message, 'gist'));
+                        foundMsg = ` Connected to Secret Gist (${gistId.slice(0, 8)}…).`;
+                    }
+
+                    if (autoSetup) {
+                        githubSyncBusy = false;
+                        updateFloatingUI();
+                        const syncRes = await smartSyncConfig({ silent: false });
+                        if (syncRes.status === 'created-and-pushed' || syncRes.status === 'pulled' || syncRes.status === 'pushed' || syncRes.status === 'noop') {
+                            configPanelStatus = {
+                                ok: true,
+                                text: `Connected as @${login}!${foundMsg || (syncRes.gistId ? ` Created Secret Gist (${syncRes.gistId.slice(0, 8)}…).` : '')} Ready for 1-click & Auto-Sync.`,
+                            };
+                            renderActivePanel();
+                            return true;
+                        }
+                        return syncRes.status !== 'error';
+                    }
+
+                    configPanelStatus = {
+                        ok: true,
+                        text: `Connected as @${login}!${foundMsg || ' No Secret Gist yet — click "Connect & Auto-Setup" or "Smart Sync" to create one automatically.'}`,
+                    };
+                    showToast(`Connected as @${login}.`, 'success');
+                    renderActivePanel();
+                    return true;
+                }
+
+                // Repo mode connection test
+                const repoRes = await githubApiRequest({ url: `https://api.github.com/repos/${cfgGh.repo}`, method: 'GET', token: cfgGh.token });
+                if (!repoRes.ok) throw new Error(formatGitHubError(repoRes.status, repoRes.json?.message, 'repo'));
+                configPanelStatus = { ok: true, text: `Connected as @${login} to repo ${cfgGh.repo} (${repoRes.json?.private ? 'Private' : 'Public'}).` };
+                showToast(`Connected as @${login} to ${cfgGh.repo}.`, 'success');
+                renderActivePanel();
+                return true;
+            } catch (err) {
+                const msg = err?.message || String(err);
+                lastSyncErrorText = msg;
+                configPanelStatus = { ok: false, text: `Connection test failed: ${msg}` };
+                showToast(`Connection failed: ${msg}`, 'error', 7000);
                 renderActivePanel();
                 return false;
             } finally {
@@ -1266,10 +2029,19 @@
                 const apiUrl = `https://api.github.com/repos/${cfgGh.repo}/contents/${encodeRepoPath(cfgGh.scriptPath)}?ref=${encodeURIComponent(cfgGh.branch)}`;
                 const rawUrl = `https://raw.githubusercontent.com/${cfgGh.repo}/${encodeURIComponent(cfgGh.branch)}/${encodeRepoPath(cfgGh.scriptPath)}`;
                 const res = await githubApiRequest({ url: apiUrl, method: 'GET', token: cfgGh.token });
-                if (!res.ok || !res.json || typeof res.json.content !== 'string') {
-                    throw new Error(formatGitHubError(res.status, res.json?.message));
+                if (!res.ok || !res.json) {
+                    throw new Error(formatGitHubError(res.status, res.json?.message, 'repo'));
                 }
-                const scriptText = base64ToUtf8(res.json.content);
+                let scriptText = '';
+                if (typeof res.json.content === 'string' && res.json.content.trim()) {
+                    scriptText = base64ToUtf8(res.json.content);
+                } else if (res.json.download_url) {
+                    const rawRes = await githubApiRequest({ url: res.json.download_url, method: 'GET', token: cfgGh.token, accept: '*/*' });
+                    if (!rawRes.ok) throw new Error(formatGitHubError(rawRes.status, '', 'repo'));
+                    scriptText = rawRes.text;
+                } else {
+                    throw new Error('Could not read remote userscript content.');
+                }
                 const remoteVersion = parseUserscriptVersion(scriptText);
                 if (!remoteVersion) throw new Error('Could not find @version in remote userscript.');
                 const hasUpdate = compareSemver(remoteVersion, SCRIPT_VERSION) > 0;
@@ -1281,6 +2053,7 @@
                     checkedAt: new Date().toISOString(),
                 };
                 githubSyncConfig.lastRemoteVersion = remoteVersion;
+                githubSyncConfig.lastScriptCheckAt = remoteScriptCheck.checkedAt;
                 saveGitHubSyncConfig();
                 const statusMsg = hasUpdate
                     ? `Script update available: v${remoteVersion} (installed: v${SCRIPT_VERSION}).`
@@ -8995,7 +9768,7 @@ ${'<'}/script>
             };
         }
 
-        function importUserConfigObject(parsed) {
+        function importUserConfigObject(parsed, { mergePresets = false } = {}) {
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                 throw new Error('Invalid JSON config format.');
             }
@@ -9038,6 +9811,12 @@ ${'<'}/script>
             }
             if (parsed.filterPresets && typeof parsed.filterPresets === 'object' && !Array.isArray(parsed.filterPresets)) {
                 const normalizedPresets = Object.create(null);
+                if (mergePresets) {
+                    const existing = loadPresets();
+                    for (const [name, rawPreset] of Object.entries(existing)) {
+                        normalizedPresets[name] = normalizeFilterState(rawPreset);
+                    }
+                }
                 for (const [name, rawPreset] of Object.entries(parsed.filterPresets)) {
                     const cleanName = cleanText(name);
                     if (cleanName && rawPreset && typeof rawPreset === 'object') {
@@ -9068,6 +9847,8 @@ ${'<'}/script>
                 safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
             }
 
+            analysisDirty = false;
+            analysisDraft = null;
             if (customSortCol !== null && (!showZakki || !zakkiFieldsConfig.enabled.includes(customSortCol))) {
                 customSortCol = null;
                 customSortDir = null;
@@ -9143,86 +9924,197 @@ ${'<'}/script>
                 ? `<div class="zk-alert ${configPanelStatus.ok ? 'zk-alert--success' : 'zk-alert--danger'}">${escapeHtml(configPanelStatus.text)}</div>`
                 : '';
 
+            const gh = normalizeGitHubSyncConfig(githubSyncConfig);
+            const draft = githubSyncFormDraft || gh;
+            const currentMode = draft.mode === 'repo' ? 'repo' : 'gist';
+            const hasToken = Boolean(gh.token);
+            const hasUpdate = Boolean(remoteScriptCheck?.hasUpdate);
+            const unsynced = hasUnsyncedLocalChanges();
+            const isGistConnected = currentMode === 'gist' && hasToken && Boolean(gh.gistId);
+            const syncBadge = pendingSyncConflict
+                ? { cls: 'zk-badge--warning', text: 'Conflict' }
+                : lastSyncErrorText
+                  ? { cls: 'zk-badge--warning', text: 'Sync error' }
+                  : unsynced
+                    ? { cls: 'zk-badge--warning', text: 'Unsynced changes' }
+                    : gh.lastSyncAt && hasToken
+                      ? { cls: 'zk-badge--success', text: 'Synced' }
+                      : { cls: 'zk-badge--neutral', text: hasToken ? 'Ready' : 'Setup needed' };
+            const lastSyncStr = gh.lastSyncAt
+                ? `${gh.lastSyncAction === 'push' ? 'Pushed' : gh.lastSyncAction === 'pull' ? 'Pulled' : 'Checked'} ${new Date(gh.lastSyncAt).toLocaleString()}`
+                : 'Never synced yet';
+
+            const conflictHtml = pendingSyncConflict
+                ? `<div class="zk-card" style="border-color:#f59e0b;background:#fffbeb;">
+                      <div class="zk-card__head">
+                          <span class="zk-card__title" style="color:#92400e;">Sync Conflict Detected</span>
+                          <span class="zk-badge zk-badge--warning">Action needed</span>
+                      </div>
+                      <div class="zk-hint" style="color:#78350f;">
+                          Both your local device and <strong>${escapeHtml(pendingSyncConflict.sourceLabel || 'remote')}</strong> changed since the last sync.
+                          <br/>Differences: <strong>${escapeHtml(pendingSyncConflict.summary)}</strong>
+                      </div>
+                      <div class="zk-row" style="flex-wrap:wrap;gap:6px;">
+                          <button type="button" id="aa-gh-conflict-merge" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''}>Merge presets + Pull &amp; Push</button>
+                          <button type="button" id="aa-gh-conflict-pull" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Use Remote (Pull)</button>
+                          <button type="button" id="aa-gh-conflict-push" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Keep Local (Push)</button>
+                          <button type="button" id="aa-gh-conflict-dismiss" class="zk-btn zk-btn--sm zk-btn--ghost">Dismiss</button>
+                      </div>
+                  </div>`
+                : '';
+
             panel.innerHTML = `
                 <div class="zk-panel-head">
                     <div class="zk-panel-head__meta">
-                        <span class="zk-badge ${syncInfo.cloudSyncReady ? 'zk-badge--success' : 'zk-badge--neutral'}">${syncInfo.cloudSyncReady ? 'Cloud Sync Ready' : 'Local Storage'}</span>
+                        <span class="zk-badge ${syncBadge.cls}">${escapeHtml(syncBadge.text)}</span>
+                        <span class="zk-badge ${syncInfo.cloudSyncReady ? 'zk-badge--success' : 'zk-badge--neutral'}">${syncInfo.cloudSyncReady ? 'GM Storage' : 'Local Storage'}</span>
                         <span class="zk-badge zk-badge--neutral">${presetCount} presets</span>
                     </div>
                 </div>
                 <div class="aa-panel-scroll">
                     ${statusHtml}
+                    ${conflictHtml}
                     ${
                         !IS_EXPORTED_SNAPSHOT
-                            ? (() => {
-                                  const gh = normalizeGitHubSyncConfig(githubSyncConfig);
-                                  const hasToken = Boolean(gh.token);
-                                  const hasUpdate = Boolean(remoteScriptCheck?.hasUpdate);
-                                  const lastSyncStr = gh.lastSyncAt
-                                      ? `${gh.lastSyncAction === 'push' ? 'Pushed' : 'Pulled'} ${new Date(gh.lastSyncAt).toLocaleString()}`
-                                      : 'Never synced yet';
-                                  return `<div class="zk-card zk-card--accent">
-                                      <div class="zk-card__head">
-                                          <span class="zk-card__title">GitHub Sync (Config &amp; Script)</span>
-                                          <div class="zk-card__actions" style="gap:4px;">
-                                              <span class="zk-badge zk-badge--neutral">v${escapeHtml(SCRIPT_VERSION)}</span>
-                                              ${hasUpdate ? `<span class="zk-badge zk-badge--warning">Update v${escapeHtml(remoteScriptCheck.remoteVersion)}</span>` : ''}
+                            ? `<div class="zk-card zk-card--accent">
+                                  <div class="zk-card__head">
+                                      <span class="zk-card__title">Cloud Config Sync (GitHub)</span>
+                                      <div class="zk-card__actions" style="gap:4px;">
+                                          <span class="zk-badge zk-badge--neutral">v${escapeHtml(SCRIPT_VERSION)}</span>
+                                          ${hasUpdate ? `<span class="zk-badge zk-badge--warning">Update v${escapeHtml(remoteScriptCheck.remoteVersion)}</span>` : ''}
+                                      </div>
+                                  </div>
+                                  <div class="zk-hint">
+                                      ${
+                                          currentMode === 'gist'
+                                              ? `Mode: <strong>Secret Gist</strong>${gh.gistId ? ` (<code>${escapeHtml(gh.gistId.slice(0, 10))}…</code> · <a href="https://gist.github.com/${encodeURIComponent(gh.gistId)}" target="_blank" rel="noopener noreferrer" style="color:var(--zk-accent-text);text-decoration:underline;">Open Gist ↗</a>)` : ' (auto-created on first connect)'}`
+                                              : `Mode: <strong>GitHub Repo</strong> (<code>${escapeHtml(gh.repo)}</code> · ${escapeHtml(gh.branch)})`
+                                      }
+                                      <br/>${escapeHtml(lastSyncStr)}
+                                      ${gh.autoSync ? ' • <strong>Auto-Sync ON</strong>' : gh.autoPull ? ' • <strong>Auto-pull ON</strong>' : ''}
+                                  </div>
+                                  <div class="zk-row" style="flex-wrap:wrap;gap:6px;">
+                                      <button type="button" id="aa-gh-smart-sync" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''} title="Automatically pull remote updates or push local changes (safe conflict detection)">${githubSyncBusy ? 'Syncing…' : 'Smart Sync now'}</button>
+                                      <button type="button" id="aa-gh-pull" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Pull</button>
+                                      <button type="button" id="aa-gh-push" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Push</button>
+                                      <button type="button" id="aa-gh-check-script" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Check script update</button>
+                                      ${
+                                          hasUpdate
+                                              ? `<button type="button" id="aa-gh-install-script" class="zk-btn zk-btn--sm zk-btn--primary">Install v${escapeHtml(remoteScriptCheck.remoteVersion)}</button>
+                                                 ${hasToken && remoteScriptCheck?.contentText ? `<button type="button" id="aa-gh-download-script" class="zk-btn zk-btn--sm" title="Download .user.js directly (for private repos)">Download .user.js</button>` : ''}`
+                                              : ''
+                                      }
+                                  </div>
+
+                                  <details ${!isGistConnected && !(currentMode === 'repo' && hasToken) ? 'open' : ''}>
+                                      <summary class="zk-hint" style="cursor:pointer;font-weight:600;">
+                                          ${currentMode === 'gist' ? (isGistConnected ? 'Secret Gist setup & settings (Connected ✓)' : 'Guided Secret Gist Setup (2 easy steps)') : 'GitHub Repo Sync settings'}
+                                      </summary>
+                                      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                                          <div class="zk-row" style="gap:6px;align-items:center;">
+                                              <span class="zk-hint" style="font-weight:600;">Sync provider:</span>
+                                              <div class="zk-seg" role="group" aria-label="Sync provider">
+                                                  <button type="button" id="aa-gh-mode-gist" class="zk-seg__btn ${currentMode === 'gist' ? 'is-active' : ''}">Secret Gist (Recommended)</button>
+                                                  <button type="button" id="aa-gh-mode-repo" class="zk-seg__btn ${currentMode === 'repo' ? 'is-active' : ''}">GitHub Repo</button>
+                                              </div>
                                           </div>
-                                      </div>
-                                      <div class="zk-hint">
-                                          Repo: <code>${escapeHtml(gh.repo)}</code> (${escapeHtml(gh.branch)}) • ${escapeHtml(lastSyncStr)}
-                                          ${gh.autoPull ? ' • <strong>Auto-pull ON</strong>' : ''}
-                                      </div>
-                                      <div class="zk-row" style="flex-wrap:wrap;gap:6px;">
-                                          <button type="button" id="aa-gh-pull" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''}>Pull config</button>
-                                          <button type="button" id="aa-gh-push" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Push config</button>
-                                          <button type="button" id="aa-gh-check-script" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Check script update</button>
+
                                           ${
-                                              hasUpdate
-                                                  ? `<button type="button" id="aa-gh-install-script" class="zk-btn zk-btn--sm zk-btn--primary">Install v${escapeHtml(remoteScriptCheck.remoteVersion)}</button>
-                                                     ${hasToken && remoteScriptCheck?.contentText ? `<button type="button" id="aa-gh-download-script" class="zk-btn zk-btn--sm" title="Download .user.js directly (for private repos)">Download .user.js</button>` : ''}`
+                                              currentMode === 'gist'
+                                                  ? `<div style="background:var(--zk-surface);border:1px solid var(--zk-border);border-radius:8px;padding:9px 10px;display:flex;flex-direction:column;gap:7px;">
+                                                        <div class="zk-hint" style="color:var(--zk-text);font-weight:600;">Panduan Cepat Setup Secret Gist (Cukup 1 Token, Gist dibuat otomatis!):</div>
+                                                        <ol class="zk-hint" style="margin:0 0 0 18px;padding:0;display:flex;flex-direction:column;gap:5px;">
+                                                            <li>
+                                                                Klik tombol di bawah untuk membuka GitHub dengan scope <code>gist</code> <strong>sudah otomatis tercentang</strong> → scroll ke bawah → klik <strong>Generate token</strong> → copy token (<code>ghp_...</code>).
+                                                                <div class="zk-row" style="margin-top:4px;flex-wrap:wrap;gap:6px;">
+                                                                    <a href="${GITHUB_GIST_TOKEN_CREATE_URL}" target="_blank" rel="noopener noreferrer" class="zk-btn zk-btn--sm zk-btn--primary" style="text-decoration:none;display:inline-flex;align-items:center;">1. Buat GitHub Token (scope gist) ↗</a>
+                                                                    <a href="${GITHUB_FINE_GRAINED_TOKEN_URL}" target="_blank" rel="noopener noreferrer" class="zk-btn zk-btn--sm zk-btn--ghost" style="text-decoration:none;display:inline-flex;align-items:center;" title="Alternatif Fine-grained PAT: pilih Account permissions → Gists: Read and write">Fine-grained PAT ↗</a>
+                                                                </div>
+                                                            </li>
+                                                            <li>Paste token di kotak bawah, lalu klik <strong>Connect &amp; Auto-Setup</strong>. Aplikasi akan <strong>otomatis membuat Secret Gist baru</strong> (atau otomatis menemukan Gist Anda yang sudah ada jika di device kedua).</li>
+                                                            <li>Aktifkan <strong>Auto-Sync (2-way)</strong> agar perubahan otomatis tersimpan ke cloud &amp; otomatis ter-pull saat buka halaman.</li>
+                                                        </ol>
+                                                    </div>`
                                                   : ''
                                           }
-                                      </div>
-                                      <details ${!hasToken ? 'open' : ''}>
-                                          <summary class="zk-hint" style="cursor:pointer;font-weight:600;">GitHub Sync settings ${hasToken ? '(PAT configured)' : '(setup PAT for Push / Private repo)'}</summary>
-                                          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
-                                              <div class="zk-row" style="gap:6px;">
-                                                  <label style="flex:2;display:flex;flex-direction:column;gap:3px;">
-                                                      <span class="zk-hint">Repository (owner/repo)</span>
-                                                      <input id="aa-gh-repo" class="zk-input" type="text" value="${escapeHtml(gh.repo)}" placeholder="owner/repo" />
-                                                  </label>
-                                                  <label style="flex:1;display:flex;flex-direction:column;gap:3px;">
-                                                      <span class="zk-hint">Branch</span>
-                                                      <input id="aa-gh-branch" class="zk-input" type="text" value="${escapeHtml(gh.branch)}" placeholder="main" />
+
+                                          <label style="display:flex;flex-direction:column;gap:3px;">
+                                              <span class="zk-hint">${currentMode === 'gist' ? 'GitHub Personal Access Token (scope: gist — local only, never exported)' : 'GitHub Fine-grained PAT (Contents: Read & Write — local only, never exported)'}</span>
+                                              <div class="zk-row" style="gap:4px;">
+                                                  <input id="aa-gh-token" class="zk-input" style="flex:1;" type="password" autocomplete="off" value="${escapeHtml(draft.token || '')}" placeholder="${currentMode === 'gist' ? 'ghp_... or github_pat_...' : 'github_pat_...'}" />
+                                                  <button type="button" id="aa-gh-token-toggle" class="zk-btn zk-btn--sm zk-btn--ghost">Show</button>
+                                              </div>
+                                          </label>
+
+                                          ${
+                                              currentMode === 'gist'
+                                                  ? `<label style="display:flex;flex-direction:column;gap:3px;">
+                                                        <span class="zk-hint">Secret Gist ID <span style="opacity:0.75;">(opsional — biarkan kosong untuk auto-create / auto-discover)</span></span>
+                                                        <input id="aa-gh-gist-id" class="zk-input" type="text" value="${escapeHtml(draft.gistId || '')}" placeholder="Kosongkan (otomatis terisi) atau paste Gist ID / URL" />
+                                                    </label>`
+                                                  : `<div class="zk-row" style="gap:6px;">
+                                                        <label style="flex:2;display:flex;flex-direction:column;gap:3px;">
+                                                            <span class="zk-hint">Repository (owner/repo)</span>
+                                                            <input id="aa-gh-repo" class="zk-input" type="text" value="${escapeHtml(draft.repo || gh.repo)}" placeholder="owner/repo" />
+                                                        </label>
+                                                        <label style="flex:1;display:flex;flex-direction:column;gap:3px;">
+                                                            <span class="zk-hint">Branch</span>
+                                                            <input id="aa-gh-branch" class="zk-input" type="text" value="${escapeHtml(draft.branch || gh.branch)}" placeholder="main" />
+                                                        </label>
+                                                    </div>
+                                                    <label style="display:flex;flex-direction:column;gap:3px;">
+                                                        <span class="zk-hint">Config file path</span>
+                                                        <input id="aa-gh-config-path" class="zk-input" type="text" value="${escapeHtml(draft.configPath || gh.configPath)}" />
+                                                    </label>`
+                                          }
+
+                                          <details>
+                                              <summary class="zk-hint" style="cursor:pointer;">Userscript update source (${escapeHtml(draft.repo || gh.repo)})</summary>
+                                              <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                                                  ${
+                                                      currentMode === 'gist'
+                                                          ? `<div class="zk-row" style="gap:6px;">
+                                                                <label style="flex:2;display:flex;flex-direction:column;gap:3px;">
+                                                                    <span class="zk-hint">Userscript Repo (owner/repo)</span>
+                                                                    <input id="aa-gh-repo" class="zk-input" type="text" value="${escapeHtml(draft.repo || gh.repo)}" placeholder="owner/repo" />
+                                                                </label>
+                                                                <label style="flex:1;display:flex;flex-direction:column;gap:3px;">
+                                                                    <span class="zk-hint">Branch</span>
+                                                                    <input id="aa-gh-branch" class="zk-input" type="text" value="${escapeHtml(draft.branch || gh.branch)}" placeholder="main" />
+                                                                </label>
+                                                            </div>`
+                                                          : ''
+                                                  }
+                                                  <label style="display:flex;flex-direction:column;gap:3px;">
+                                                      <span class="zk-hint">Userscript file path (for Check Update)</span>
+                                                      <input id="aa-gh-script-path" class="zk-input" type="text" value="${escapeHtml(draft.scriptPath || gh.scriptPath)}" />
                                                   </label>
                                               </div>
-                                              <label style="display:flex;flex-direction:column;gap:3px;">
-                                                  <span class="zk-hint">Config file path</span>
-                                                  <input id="aa-gh-config-path" class="zk-input" type="text" value="${escapeHtml(gh.configPath)}" />
+                                          </details>
+
+                                          <div style="display:flex;flex-direction:column;gap:4px;">
+                                              <label class="zk-check" style="padding:2px 4px;">
+                                                  <input id="aa-gh-autosync" type="checkbox" ${draft.autoSync ? 'checked' : ''} />
+                                                  <span><strong>Auto-Sync (2-way)</strong> — auto-pull on load &amp; auto-push 6s after changes</span>
                                               </label>
-                                              <label style="display:flex;flex-direction:column;gap:3px;">
-                                                  <span class="zk-hint">Userscript file path (for Check Update)</span>
-                                                  <input id="aa-gh-script-path" class="zk-input" type="text" value="${escapeHtml(gh.scriptPath)}" />
+                                              <label class="zk-check" style="padding:2px 4px;">
+                                                  <input id="aa-gh-autopull" type="checkbox" ${draft.autoPull ? 'checked' : ''} />
+                                                  <span>Auto-pull only on page load (read-only sync)</span>
                                               </label>
-                                              <label style="display:flex;flex-direction:column;gap:3px;">
-                                                  <span class="zk-hint">GitHub Fine-grained PAT (Contents: Read &amp; Write — local only, never exported)</span>
-                                                  <div class="zk-row" style="gap:4px;">
-                                                      <input id="aa-gh-token" class="zk-input" style="flex:1;" type="password" autocomplete="off" value="${escapeHtml(gh.token)}" placeholder="github_pat_..." />
-                                                      <button type="button" id="aa-gh-token-toggle" class="zk-btn zk-btn--sm zk-btn--ghost">Show</button>
-                                                  </div>
-                                              </label>
-                                              <div class="zk-row" style="justify-content:space-between;align-items:center;">
-                                                  <label class="zk-check" style="padding:2px 4px;">
-                                                      <input id="aa-gh-autopull" type="checkbox" ${gh.autoPull ? 'checked' : ''} />
-                                                      <span>Auto-pull config on page load</span>
-                                                  </label>
-                                                  <button type="button" id="aa-gh-save" class="zk-btn zk-btn--sm zk-btn--primary">Save settings</button>
-                                              </div>
                                           </div>
-                                      </details>
-                                  </div>`;
-                              })()
+
+                                          <div class="zk-row" style="flex-wrap:wrap;gap:6px;justify-content:flex-end;">
+                                              <button type="button" id="aa-gh-test" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Test connection</button>
+                                              <button type="button" id="aa-gh-save" class="zk-btn zk-btn--sm">Save</button>
+                                              ${
+                                                  currentMode === 'gist'
+                                                      ? `<button type="button" id="aa-gh-connect-setup" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''}>2. Connect &amp; Auto-Setup</button>`
+                                                      : ''
+                                              }
+                                          </div>
+                                      </div>
+                                  </details>
+                              </div>`
                             : ''
                     }
                     <div class="zk-card ${syncInfo.cloudSyncReady ? 'zk-card--accent' : ''}">
@@ -9287,6 +10179,70 @@ ${'<'}/script>
             const nextBody = panel.querySelector('.aa-panel-scroll');
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
 
+            const readGitHubFormValues = () => {
+                const base = githubSyncFormDraft || normalizeGitHubSyncConfig(githubSyncConfig);
+                const valOf = (sel, fallback) => {
+                    const el = panel.querySelector(sel);
+                    return el ? el.value : fallback;
+                };
+                const chkOf = (sel, fallback) => {
+                    const el = panel.querySelector(sel);
+                    return el ? Boolean(el.checked) : Boolean(fallback);
+                };
+                return {
+                    ...base,
+                    mode: currentMode,
+                    token: valOf('#aa-gh-token', base.token),
+                    gistId: valOf('#aa-gh-gist-id', base.gistId),
+                    repo: valOf('#aa-gh-repo', base.repo),
+                    branch: valOf('#aa-gh-branch', base.branch),
+                    configPath: valOf('#aa-gh-config-path', base.configPath),
+                    scriptPath: valOf('#aa-gh-script-path', base.scriptPath),
+                    autoSync: chkOf('#aa-gh-autosync', base.autoSync),
+                    autoPull: chkOf('#aa-gh-autopull', base.autoPull),
+                };
+            };
+
+            const syncDraftFromInputs = () => {
+                githubSyncFormDraft = readGitHubFormValues();
+            };
+
+            ['#aa-gh-token', '#aa-gh-gist-id', '#aa-gh-repo', '#aa-gh-branch', '#aa-gh-config-path', '#aa-gh-script-path'].forEach((sel) => {
+                panel.querySelector(sel)?.addEventListener('input', syncDraftFromInputs);
+            });
+            ['#aa-gh-autosync', '#aa-gh-autopull'].forEach((sel) => {
+                panel.querySelector(sel)?.addEventListener('change', syncDraftFromInputs);
+            });
+
+            const persistGitHubForm = ({ showFeedback = true } = {}) => {
+                const formVals = readGitHubFormValues();
+                const prevGistId = githubSyncConfig.gistId;
+                const prevMode = githubSyncConfig.mode;
+                githubSyncConfig = normalizeGitHubSyncConfig({
+                    ...githubSyncConfig,
+                    ...formVals,
+                    ...(formVals.mode !== prevMode || normalizeGistId(formVals.gistId) !== prevGistId
+                        ? { lastRemoteEtag: '', lastSyncedHash: '' }
+                        : {}),
+                });
+                githubSyncFormDraft = null;
+                saveGitHubSyncConfig();
+                if (showFeedback) {
+                    const label = githubSyncConfig.mode === 'gist' ? 'Secret Gist' : githubSyncConfig.repo;
+                    configPanelStatus = { ok: true, text: `Saved Sync settings (${label}).` };
+                    showToast('Saved Sync settings.', 'success');
+                }
+            };
+
+            panel.querySelector('#aa-gh-mode-gist')?.addEventListener('click', () => {
+                githubSyncFormDraft = { ...readGitHubFormValues(), mode: 'gist' };
+                renderActivePanel();
+            });
+            panel.querySelector('#aa-gh-mode-repo')?.addEventListener('click', () => {
+                githubSyncFormDraft = { ...readGitHubFormValues(), mode: 'repo' };
+                renderActivePanel();
+            });
+
             panel.querySelector('#aa-gh-token-toggle')?.addEventListener('click', (e) => {
                 const inp = panel.querySelector('#aa-gh-token');
                 if (!inp) return;
@@ -9295,27 +10251,46 @@ ${'<'}/script>
                 e.currentTarget.textContent = isPwd ? 'Hide' : 'Show';
             });
             panel.querySelector('#aa-gh-save')?.addEventListener('click', () => {
-                githubSyncConfig = normalizeGitHubSyncConfig({
-                    ...githubSyncConfig,
-                    repo: panel.querySelector('#aa-gh-repo')?.value,
-                    branch: panel.querySelector('#aa-gh-branch')?.value,
-                    configPath: panel.querySelector('#aa-gh-config-path')?.value,
-                    scriptPath: panel.querySelector('#aa-gh-script-path')?.value,
-                    token: panel.querySelector('#aa-gh-token')?.value,
-                    autoPull: Boolean(panel.querySelector('#aa-gh-autopull')?.checked),
-                });
-                saveGitHubSyncConfig();
-                configPanelStatus = { ok: true, text: `Saved GitHub Sync settings (${githubSyncConfig.repo}).` };
-                showToast('Saved GitHub Sync settings.', 'success');
+                persistGitHubForm({ showFeedback: true });
                 renderActivePanel();
+                updateFloatingUI();
+            });
+            panel.querySelector('#aa-gh-test')?.addEventListener('click', () => {
+                persistGitHubForm({ showFeedback: false });
+                testGitHubSyncConnection({ autoSetup: false });
+            });
+            panel.querySelector('#aa-gh-connect-setup')?.addEventListener('click', () => {
+                persistGitHubForm({ showFeedback: false });
+                testGitHubSyncConnection({ autoSetup: true });
+            });
+            panel.querySelector('#aa-gh-smart-sync')?.addEventListener('click', () => {
+                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                smartSyncConfig();
             });
             panel.querySelector('#aa-gh-pull')?.addEventListener('click', () => {
-                pullConfigFromGitHub();
+                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                pullConfigFromGitHub({ force: true });
             });
             panel.querySelector('#aa-gh-push')?.addEventListener('click', () => {
-                pushConfigToGitHub();
+                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                pushConfigToGitHub({ force: true });
+            });
+            panel.querySelector('#aa-gh-conflict-merge')?.addEventListener('click', () => {
+                resolveSyncConflict('merge');
+            });
+            panel.querySelector('#aa-gh-conflict-pull')?.addEventListener('click', () => {
+                resolveSyncConflict('pull');
+            });
+            panel.querySelector('#aa-gh-conflict-push')?.addEventListener('click', () => {
+                resolveSyncConflict('push');
+            });
+            panel.querySelector('#aa-gh-conflict-dismiss')?.addEventListener('click', () => {
+                pendingSyncConflict = null;
+                renderActivePanel();
+                updateFloatingUI();
             });
             panel.querySelector('#aa-gh-check-script')?.addEventListener('click', () => {
+                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
                 checkScriptUpdateFromGitHub();
             });
             panel.querySelector('#aa-gh-install-script')?.addEventListener('click', () => {
@@ -10838,11 +11813,14 @@ ${'<'}/script>
                     return b;
                 };
 
-                const pullBtn = mkSyncItem('aa-helper-sync-pull-btn', 'Pull config from GitHub', 'Download and apply saved config from GitHub repository', () => {
-                    pullConfigFromGitHub();
+                const smartSyncBtn = mkSyncItem('aa-helper-sync-smart-btn', 'Smart Sync now', 'Auto-detect changes: pull remote updates or push local changes safely', () => {
+                    smartSyncConfig();
                 });
-                const pushBtn = mkSyncItem('aa-helper-sync-push-btn', 'Push config to GitHub', 'Upload current config to GitHub repository (requires PAT)', () => {
-                    pushConfigToGitHub();
+                const pullBtn = mkSyncItem('aa-helper-sync-pull-btn', 'Pull config', 'Download and apply saved config from Secret Gist or GitHub repository', () => {
+                    pullConfigFromGitHub({ force: true });
+                });
+                const pushBtn = mkSyncItem('aa-helper-sync-push-btn', 'Push config', 'Upload current config to Secret Gist or GitHub repository', () => {
+                    pushConfigToGitHub({ force: true });
                 });
                 const sepScript = document.createElement('div');
                 sepScript.className = 'zk-menu__sep';
@@ -10854,11 +11832,11 @@ ${'<'}/script>
                 });
                 const sepSet = document.createElement('div');
                 sepSet.className = 'zk-menu__sep';
-                const settingsBtn = mkSyncItem('aa-helper-sync-settings-btn', 'GitHub Sync settings…', 'Configure repository, branch, file paths, PAT, and auto-pull', (btn) => {
+                const settingsBtn = mkSyncItem('aa-helper-sync-settings-btn', 'Sync setup & settings…', 'Guided Secret Gist setup, token, Auto-Sync, and GitHub Repo settings', (btn) => {
                     if (!isBusy) openPanel('config', btn, { toggle: false });
                 });
 
-                smenu.append(pullBtn, pushBtn, sepScript, checkScriptBtn, installScriptBtn, sepSet, settingsBtn);
+                smenu.append(smartSyncBtn, pullBtn, pushBtn, sepScript, checkScriptBtn, installScriptBtn, sepSet, settingsBtn);
                 document.body.appendChild(smenu);
 
                 smenu.addEventListener('keydown', (e) => {
@@ -10957,13 +11935,41 @@ ${'<'}/script>
             });
             if (syncMenuBtn) {
                 syncMenuBtn.disabled = busy || githubSyncBusy;
-                if (githubSyncBusy) {
-                    syncMenuBtn.textContent = 'Syncing…';
-                } else if (remoteScriptCheck?.hasUpdate) {
-                    setBtnWithBadge(syncMenuBtn, 'Sync ▾', `v${remoteScriptCheck.remoteVersion}`);
-                } else {
-                    syncMenuBtn.textContent = 'Sync ▾';
+                const ghCfg = normalizeGitHubSyncConfig(githubSyncConfig);
+                const unsynced = hasUnsyncedLocalChanges();
+                const dotColor = githubSyncBusy
+                    ? '#4f46e5'
+                    : pendingSyncConflict || lastSyncErrorText
+                      ? '#ef4444'
+                      : unsynced
+                        ? '#f59e0b'
+                        : ghCfg.token && ghCfg.lastSyncAt
+                          ? '#10b981'
+                          : '';
+                syncMenuBtn.textContent = '';
+                if (dotColor) {
+                    const dot = document.createElement('span');
+                    dot.className = 'aa-status-dot';
+                    dot.style.background = dotColor;
+                    syncMenuBtn.appendChild(dot);
                 }
+                const lbl = document.createElement('span');
+                lbl.textContent = githubSyncBusy ? 'Syncing…' : 'Sync ▾';
+                syncMenuBtn.appendChild(lbl);
+                if (!githubSyncBusy && remoteScriptCheck?.hasUpdate) {
+                    const badge = document.createElement('span');
+                    badge.className = 'zk-badge zk-badge--accent';
+                    badge.textContent = `v${remoteScriptCheck.remoteVersion}`;
+                    syncMenuBtn.appendChild(badge);
+                }
+                const tipParts = [
+                    `Config Sync (${ghCfg.mode === 'gist' ? 'Secret Gist' : ghCfg.repo})`,
+                    ghCfg.lastSyncAt ? `Last synced: ${new Date(ghCfg.lastSyncAt).toLocaleString()}` : 'Not synced yet',
+                ];
+                if (pendingSyncConflict) tipParts.push('Conflict detected — click to resolve');
+                else if (unsynced) tipParts.push('Unsynced local changes');
+                else if (lastSyncErrorText) tipParts.push(`Last error: ${lastSyncErrorText}`);
+                syncMenuBtn.title = tipParts.join('\n');
                 syncMenuBtn.classList.toggle('is-active', syncMenuOpen);
             }
 
@@ -11290,6 +12296,55 @@ ${'<'}/script>
                 activePanel = null;
             };
 
+            const runInitialCloudSync = () => {
+                if (didAutoPull) return;
+                didAutoPull = true;
+                const ghCfg = normalizeGitHubSyncConfig(githubSyncConfig);
+                if (ghCfg.autoSync && isCloudSyncConfigured(ghCfg)) {
+                    smartSyncConfig({ silent: true });
+                } else if (ghCfg.autoPull && isCloudSyncConfigured(ghCfg)) {
+                    pullConfigFromGitHub({ silent: true });
+                }
+                // Passive 24-hour script update check
+                const lastCheckMs = ghCfg.lastScriptCheckAt ? Date.parse(ghCfg.lastScriptCheckAt) : 0;
+                if (!lastCheckMs || Date.now() - lastCheckMs > 24 * 60 * 60 * 1000) {
+                    setTimeout(() => {
+                        if (!githubSyncBusy && isLeaderboardModelsRoute()) {
+                            checkScriptUpdateFromGitHub({ silent: true });
+                        }
+                    }, 4500);
+                }
+            };
+
+            // Real-time Multi-Tab & Tampermonkey Cloud Sync listener
+            if (!IS_EXPORTED_SNAPSHOT && typeof GM_addValueChangeListener === 'function') {
+                let remoteTabSyncTimer = null;
+                for (const watchedKey of SYNCED_CONFIG_STORAGE_KEYS) {
+                    try {
+                        GM_addValueChangeListener(watchedKey, (_name, _oldVal, _newVal, remote) => {
+                            if (!remote || isApplyingRemoteConfig) return;
+                            if (remoteTabSyncTimer) clearTimeout(remoteTabSyncTimer);
+                            remoteTabSyncTimer = setTimeout(() => {
+                                remoteTabSyncTimer = null;
+                                isApplyingRemoteConfig = true;
+                                try {
+                                    reloadStateFromStorage();
+                                } finally {
+                                    isApplyingRemoteConfig = false;
+                                }
+                                if (isLeaderboardModelsRoute()) {
+                                    fullSync();
+                                    renderActivePanel();
+                                    updateFloatingUI();
+                                }
+                            }, 200);
+                        });
+                    } catch {
+                        // ignore if unsupported by userscript manager
+                    }
+                }
+            }
+
             const activateOnLeaderboard = () => {
                 if (!isLeaderboardModelsRoute()) {
                     hideHelperUI();
@@ -11310,10 +12365,7 @@ ${'<'}/script>
                     if (!table.dataset.aaHelperAttached) attachListeners();
                     setTimeout(async () => {
                         await fullSync();
-                        if (!didAutoPull && githubSyncConfig.autoPull) {
-                            didAutoPull = true;
-                            pullConfigFromGitHub({ silent: true });
-                        }
+                        runInitialCloudSync();
                     }, 150);
                     return true;
                 }
@@ -11422,9 +12474,8 @@ ${'<'}/script>
                     if (chipsBar) chipsBar.style.display = '';
                     if (!table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
                         attachListeners();
-                        if (!didAutoPull && githubSyncConfig.autoPull) {
-                            didAutoPull = true;
-                            fullSync().then(() => pullConfigFromGitHub({ silent: true }));
+                        if (!didAutoPull && (githubSyncConfig.autoSync || githubSyncConfig.autoPull)) {
+                            fullSync().then(() => runInitialCloudSync());
                         } else {
                             scheduleSync();
                         }

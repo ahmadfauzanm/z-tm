@@ -1,6 +1,23 @@
-# Artificial Analysis Leaderboard Helper — 2.8.0
+# Artificial Analysis Leaderboard Helper — 2.12.0
 
-This release adds **Direct In-Page GitHub Sync** right in the website's bottom-right dock (`Sync ▾`) and `Config` tab — supporting one-click **Pull Config**, **Push Config**, **Auto-pull on load**, and **Check / Install Script Update** for both **Public** and **Private** GitHub repositories.
+This release upgrades Config Sync to **Smart Secret Gist Auto-Sync** with a **Guided 2-Step In-App Setup**, **conflict resolution**, **real-time multi-tab sync**, and **zero repo commit noise** — while keeping full backward compatibility with GitHub Repository Sync.
+
+## 2.12.0 — Smart Secret Gist Auto-Sync, Guided Setup & Multi-Tab Live Sync
+
+- **Secret Gist Sync (Recommended) + Guided In-App Setup:**
+  - Added **Secret Gist** as the default sync provider so config sync never pollutes your main repository's git history.
+  - Built a **2-step guided setup** directly inside `Config → Cloud Config Sync` with a one-click GitHub Token link (`https://github.com/settings/tokens/new?scopes=gist&description=AA%20Leaderboard%20Helper%20Sync` — scope `gist` pre-checked!) and a **Connect & Auto-Setup** button that automatically creates or discovers your Secret Gist.
+  - Supports pasting a full Gist URL or Gist ID, plus a direct **Open Gist ↗** link once connected.
+- **Smart 2-Way Auto-Sync & Conflict Safety:**
+  - Uses deterministic canonical config hashing (ignoring volatile `exportedAt` timestamps) and `ETag` (`If-None-Match` / `304 Not Modified`) to eliminate blind overwrites, table flicker, and redundant commits.
+  - Optional **Auto-Sync (2-way)** automatically pulls remote updates on page load and debounces auto-push (6s) after local edits.
+  - Detects genuine simultaneous conflicts and presents a one-click resolution card: **Merge presets + Pull & Push**, **Use Remote (Pull)**, or **Keep Local (Push)**.
+- **Sync UX & Reliability:**
+  - Live status indicator dot on the dock `Sync ▾` button (green = synced, amber = unsynced local changes, red = conflict/error, indigo = syncing) plus **Smart Sync now** at the top of the `Sync ▾` menu.
+  - Preserves unsaved form input drafts in `Config` across background table syncs, adds a **Test connection** button, fixes `importUserConfigObject()` to reset stale `analysisDraft`, and adds a `download_url` fallback for `checkScriptUpdateFromGitHub()` so update checks keep working even above GitHub's 1 MB Base64 limit.
+  - Passive 24-hour script update check automatically surfaces the `vX.Y.Z` badge on `Sync ▾`.
+- **Real-Time Multi-Tab Sync (`GM_addValueChangeListener`):**
+  - Changes saved in another browser tab (or pulled in the background by Tampermonkey Cloud Sync) immediately propagate to open leaderboard tabs without reloading.
 
 ## 2.8.0 — Direct In-Page GitHub Sync (Config & Script Update)
 
