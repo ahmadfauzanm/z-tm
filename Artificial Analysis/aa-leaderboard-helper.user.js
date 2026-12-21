@@ -5,8 +5,8 @@
 // @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, Smart Secret Gist & GitHub Auto-Sync (Guided 1-Click Setup, Conflict Resolution, Multi-Tab Live Sync & Script Update), Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
-// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
-// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -1052,7 +1052,7 @@
                 mode: 'gist',
                 gistId: '',
                 gistFilename: DEFAULT_GIST_FILENAME,
-                repo: 'ahmadfauzanm/tampermonkey',
+                repo: 'ahmadfauzanm/z-tampermonkey',
                 branch: 'main',
                 configPath: 'Artificial Analysis/aa-helper-config.json',
                 scriptPath: 'Artificial Analysis/aa-leaderboard-helper.user.js',
