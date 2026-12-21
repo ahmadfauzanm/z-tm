@@ -1,6 +1,20 @@
-# Artificial Analysis Leaderboard Helper — 2.12.1
+# Artificial Analysis Leaderboard Helper — 2.13.0
 
-This release fixes `Time per Task` unit conversion (seconds → minutes from AA's raw `intelligenceIndexTimePerTask` field), adds a configurable **Auto-Sync delay timer**, and includes **Smart Secret Gist Auto-Sync** with guided 2-step setup and multi-tab live sync.
+This release upgrades existing Filters, Analysis, and Export features without adding extra dock clutter or row overlays: **Release Date recency filter**, **Interactive Pareto scatterplot** (Log scale, Creator/License colors, click-to-jump), **Compare Radar Chart & Copy Markdown**, **Multi-Snapshot Historical Timeline with Secret Gist backup**, and **Copy as Markdown / CSV / JSON** in `Export ▾`.
+
+## 2.13.0 — Focused Improvements to Filters, Analysis & Export
+
+- **Release Date Filter (`Filters → Release date`):**
+  - Filter the existing `Release Date` column with quick presets (`Last 30d`, `Last 90d`, `Last 6m`, `Last 1y`, `2026+`, `Custom From–To`) plus `Include models with unknown release date`, synced with the active filter chips bar.
+- **Interactive Pareto Scatterplot (`Analysis → Pareto frontier`):**
+  - Added **Log X** / **Log Y** scale toggles, **Color by** (`Pareto`, `Creator`, `License`) with legend, live hover readout, **click-to-jump-and-highlight** row in the table, and **Shift+Click-to-compare**.
+  - Also improved relative-value heatmap shading to respect lower-is-better fields (better values darker).
+- **Compare Radar Chart & Copy Markdown (`Analysis → Compare models`):**
+  - Added a multi-polygon SVG **Radar Chart** (up to 6 auto-normalized axes) above the side-by-side comparison table and a one-click **Copy MD** button.
+- **Multi-Snapshot Historical Timeline & Secret Gist Backup (`Analysis → Historical Timeline & Diff`):**
+  - Upgraded the single local baseline to a 20-snapshot timeline with custom labels, automatic legacy baseline migration, **NEW** / **Removed** model detection, quality/cost delta table, and **Gist ↑ / Gist ↓** backup & merge via `aa-leaderboard-history.json` in your existing Secret Gist.
+- **Clipboard Exports (`Export ▾`):**
+  - Added **Copy as Markdown table**, **Copy as CSV**, and **Copy as JSON** directly inside the existing dock `Export ▾` menu.
 
 ## 2.12.1 — Time per Task Seconds-to-Minutes Fix & Configurable Auto-Sync Timer
 

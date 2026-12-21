@@ -842,3 +842,69 @@ test('v2.12.1 Time per Task converts raw React seconds (intelligenceIndexTimePer
     const domResolved = api.resolveDomNumeric('50.5', 'timePerTask', { num: rawSec, text: '3,032.8' }, true);
     assert.ok(Math.abs(domResolved - 50.5458357) < 1e-4);
 });
+
+test('v2.13.0 focused improvements: Release Date filter, Pareto prefs, History timeline/Gist, Radar & Markdown/CSV/JSON export', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const marker = '        init();';
+    const hooks = [
+        'normalizeReleaseDateFilter', 'isReleaseDateFilterActive', 'matchesReleaseDateFilter',
+        'releaseDateByName',
+        'normalizeAnalysisPrefs',
+        'loadHistorySnapshots', 'saveHistorySnapshots', 'mergeHistorySnapshots', 'computeSnapshotDiff',
+        'renderComparisonRadarSvg', 'scrollToRowByKey',
+        'formatDatasetAsMarkdown', 'formatDatasetAsCsv', 'formatDatasetAsJson',
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    const store = new Map();
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', instrumented)((v) => { api = v; }, localStorage, { warn() {}, error() {}, log() {} });
+
+    // A: Release Date Filter
+    assert.equal(api.isReleaseDateFilterActive(api.normalizeReleaseDateFilter({})), false);
+    assert.equal(api.isReleaseDateFilterActive(api.normalizeReleaseDateFilter({ preset: '2026' })), true);
+    api.releaseDateByName.set('recent-model', '2026-11-15');
+    api.releaseDateByName.set('old-model', '2024-05-01');
+    assert.equal(api.matchesReleaseDateFilter('recent-model', '', { preset: '2026', from: '', to: '', includeMissing: false }), true);
+    assert.equal(api.matchesReleaseDateFilter('old-model', '', { preset: '2026', from: '', to: '', includeMissing: false }), false);
+    assert.equal(api.matchesReleaseDateFilter('unknown-model', '', { preset: '2026', from: '', to: '', includeMissing: true }), true);
+    assert.equal(api.matchesReleaseDateFilter('unknown-model', '', { preset: '2026', from: '', to: '', includeMissing: false }), false);
+
+    // B: Interactive Pareto preferences
+    const normAn = api.normalizeAnalysisPrefs({ paretoLogX: true, paretoLogY: true, paretoColorBy: 'creator' });
+    assert.equal(normAn.paretoLogX, true);
+    assert.equal(normAn.paretoLogY, true);
+    assert.equal(normAn.paretoColorBy, 'creator');
+    assert.equal(api.normalizeAnalysisPrefs({ paretoColorBy: 'invalid' }).paretoColorBy, 'frontier');
+    assert.equal(typeof api.scrollToRowByKey, 'function');
+
+    // C: Comparison Radar helper
+    assert.equal(typeof api.renderComparisonRadarSvg, 'function');
+    assert.equal(api.renderComparisonRadarSvg([], []), '');
+
+    // D: Multi-Snapshot History Timeline, Diff & Gist Merge
+    const snap1 = { id: 's1', label: 'Week 1', timestamp: '2026-12-01T00:00:00.000Z', rows: [{ key: '["A",""]', label: 'A', quality: 60, cost: 2.0 }, { key: '["Old",""]', label: 'Old', quality: 50, cost: 3.0 }] };
+    const snap2 = { id: 's2', label: 'Week 2', timestamp: '2026-12-10T00:00:00.000Z', rows: [{ key: '["A",""]', label: 'A', quality: 65, cost: 1.5 }] };
+    api.saveHistorySnapshots([snap1]);
+    assert.equal(api.loadHistorySnapshots().length, 1);
+    const merged = api.mergeHistorySnapshots([snap1], [snap1, snap2]);
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].id, 's2');
+    const diff = api.computeSnapshotDiff(snap1, [{ key: '["A",""]', label: 'A', quality: 66, cost: 1.5 }, { key: '["BrandNew",""]', label: 'BrandNew', quality: 72, cost: 1.0 }]);
+    assert.equal(diff.added.length, 1);
+    assert.equal(diff.added[0].label, 'BrandNew');
+    assert.equal(diff.removed.length, 1);
+    assert.equal(diff.changed.length, 1);
+    assert.equal(diff.changed[0].dq, 6);
+    assert.equal(diff.changed[0].dc, -0.5);
+
+    // E: Markdown / CSV / JSON Clipboard Export formatters
+    const ds = { headers: ['Model', 'Creator', 'Score'], rows: [{ cells: ['Alpha | Pro', 'Acme, Inc.', '92.5'], rawObj: { Model: 'Alpha | Pro', Creator: 'Acme, Inc.', Score: 92.5 } }] };
+    assert.match(api.formatDatasetAsMarkdown(ds), /Alpha \\\| Pro/);
+    assert.match(api.formatDatasetAsCsv(ds), /"Acme, Inc\."/);
+    assert.equal(JSON.parse(api.formatDatasetAsJson(ds))[0].Score, 92.5);
+});

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.12.1
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Priority Models, Smart Secret Gist & GitHub Auto-Sync (Guided 1-Click Setup, Conflict Resolution, Multi-Tab Live Sync & Script Update), Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML Export.
+// @version      2.13.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Release Date recency filter, Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Interactive Pareto (Log scale, Creator/License colors, click-to-jump), Compare Radar Chart & Copy MD, Multi-Snapshot History Timeline & Gist Backup, Priority Models, Smart Secret Gist & GitHub Auto-Sync, Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
@@ -24,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.12.1';
+        const SCRIPT_VERSION = '2.13.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -42,6 +42,7 @@
             priorityEnabled: `${SNAP_PREFIX}priority_enabled`,
             analysisPrefs: `${SNAP_PREFIX}analysis_prefs`,
             analysisBaseline: `${SNAP_PREFIX}analysis_baseline`,
+            historySnapshots: `${SNAP_PREFIX}history_snapshots`,
             dockCollapsed: `${SNAP_PREFIX}dock_collapsed`,
             githubSync: `${SNAP_PREFIX}github_sync`,
         };
@@ -678,7 +679,23 @@
                 parameterLink: 'and', // 'and' | 'or' linking parameter filter with other filters
                 numericCombinator: 'and', // 'and' | 'or' between non-parameter numeric rules
                 numericLink: 'and', // 'and' | 'or' linking numeric ranges with other filters
+                releaseDate: { preset: 'all', from: '', to: '', includeMissing: false },
             };
+        }
+
+        function normalizeReleaseDateFilter(raw) {
+            const validPresets = ['all', '30d', '90d', '180d', '365d', '2026', 'custom'];
+            const preset = validPresets.includes(raw?.preset) ? raw.preset : 'all';
+            const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+            const from = typeof raw?.from === 'string' && isoRe.test(raw.from.trim()) ? raw.from.trim() : '';
+            const to = typeof raw?.to === 'string' && isoRe.test(raw.to.trim()) ? raw.to.trim() : '';
+            return { preset, from, to, includeMissing: raw?.includeMissing === true };
+        }
+
+        function isReleaseDateFilterActive(rd = filterState.releaseDate) {
+            if (!rd || rd.preset === 'all') return false;
+            if (rd.preset === 'custom') return Boolean(rd.from || rd.to);
+            return true;
         }
 
         function normalizeNumericRules(raw) {
@@ -736,6 +753,7 @@
                 parameterLink: raw.parameterLink === 'or' ? 'or' : 'and',
                 numericCombinator: raw.numericCombinator === 'or' ? 'or' : 'and',
                 numericLink: raw.numericLink === 'or' ? 'or' : 'and',
+                releaseDate: normalizeReleaseDateFilter(raw.releaseDate),
                 specialCases: Array.isArray(raw.specialCases)
                     ? raw.specialCases
                           .filter((it) => it && typeof it.model === 'string' && it.model.trim())
@@ -976,6 +994,9 @@
                 agentName: typeof raw?.agentName === 'string' ? raw.agentName.trim() : '',
                 frontierWeight: Number.isFinite(raw?.frontierWeight) ? Math.max(0, Math.min(100, raw.frontierWeight)) : 50,
                 heatmap: raw?.heatmap === true,
+                paretoLogX: raw?.paretoLogX === true,
+                paretoLogY: raw?.paretoLogY === true,
+                paretoColorBy: ['frontier', 'creator', 'license'].includes(raw?.paretoColorBy) ? raw.paretoColorBy : 'frontier',
                 qualityField: validField(raw?.qualityField, 'custom:cai'),
                 costField: validField(raw?.costField, 'native:intelligenceIndexCostPerTask'),
                 formula: { left: formulaField(raw?.formula?.left, 'custom:cai'), right: formulaField(raw?.formula?.right, 'native:intelligenceIndexCostPerTask'), op: ['+', '-', '*', '/'].includes(raw?.formula?.op) ? raw.formula.op : '/' },
@@ -2112,6 +2133,7 @@
             creators: true,
             variants: true,
             license: null,
+            releaseDate: null,
             manual: true,
             params: null,
             numeric: null,
@@ -3402,6 +3424,13 @@
                         transition: none !important;
                     }
                 }
+                @keyframes aaFlashRow {
+                    0%, 100% { background-color: transparent; }
+                    25%, 70% { background-color: rgba(79, 70, 229, 0.22); }
+                }
+                table[data-aa-helper-target] tbody tr.aa-flash-row td {
+                    animation: aaFlashRow 1.6s ease;
+                }
             `;
             document.head.appendChild(style);
         }
@@ -4138,6 +4167,11 @@
             if (specialRules.length > 0) {
                 lines.push(`Special cases (ALWAYS SHOW): ${specialRules.length} rule(s)`);
             }
+            if (isReleaseDateFilterActive(filterState.releaseDate)) {
+                const rd = filterState.releaseDate;
+                const rdLabel = rd.preset === 'custom' ? `${rd.from || '…'} to ${rd.to || '…'}` : rd.preset === '2026' ? '2026+' : `Last ${rd.preset}`;
+                lines.push(`Release date: ${rdLabel}${rd.includeMissing ? ' (incl. N/A)' : ''}`);
+            }
             return lines;
         }
 
@@ -4738,7 +4772,10 @@
         }
 
         function releaseDateDataNeeded() {
-            return Boolean(showZakki && getActiveZakkiFields().some((f) => f.id === 'custom:release-date'));
+            return Boolean(
+                (showZakki && getActiveZakkiFields().some((f) => f.id === 'custom:release-date')) ||
+                (filterEnabled && isReleaseDateFilterActive(filterState.releaseDate))
+            );
         }
 
         function ensureReleaseDateData(forceRefresh = false) {
@@ -6564,12 +6601,35 @@
             return { paramRules, otherNumericRules };
         }
 
+        function matchesReleaseDateFilter(modelName, variantName, rd = filterState.releaseDate) {
+            if (!isReleaseDateFilterActive(rd)) return true;
+            const rec = lookupReleaseDate(modelName, variantName);
+            if (!rec || !Number.isFinite(rec.ms)) return Boolean(rd.includeMissing);
+            const nowMs = Date.now();
+            if (rd.preset === '30d') return rec.ms >= nowMs - 30 * 86400000;
+            if (rd.preset === '90d') return rec.ms >= nowMs - 90 * 86400000;
+            if (rd.preset === '180d') return rec.ms >= nowMs - 180 * 86400000;
+            if (rd.preset === '365d') return rec.ms >= nowMs - 365 * 86400000;
+            if (rd.preset === '2026') return rec.ms >= Date.UTC(2026, 0, 1);
+            if (rd.preset === 'custom') {
+                const fromMs = rd.from ? parseReleaseDateToMs(rd.from) : null;
+                const toMs = rd.to ? parseReleaseDateToMs(rd.to) : null;
+                if (fromMs !== null && rec.ms < fromMs) return false;
+                if (toMs !== null && rec.ms > toMs + 86399999) return false;
+                return true;
+            }
+            return true;
+        }
+
         function matchesHardNumericConstraints(modelName, variantName) {
             const { paramRules, otherNumericRules } = getSplitNumericRules();
             if (paramRules.length > 0 && filterState.parameterLink === 'and' && !matchesNumericRules(modelName, variantName, paramRules, filterState.parameterCombinator)) {
                 return false;
             }
             if (otherNumericRules.length > 0 && filterState.numericLink === 'and' && !matchesNumericRules(modelName, variantName, otherNumericRules, filterState.numericCombinator)) {
+                return false;
+            }
+            if (!matchesReleaseDateFilter(modelName, variantName, filterState.releaseDate)) {
                 return false;
             }
             return true;
@@ -6636,6 +6696,7 @@
             const { paramRules, otherNumericRules } = getSplitNumericRules();
             if (paramRules.length > 0) count++;
             if (otherNumericRules.length > 0) count++;
+            if (isReleaseDateFilterActive(filterState.releaseDate)) count++;
             return count;
         }
 
@@ -8896,6 +8957,37 @@ ${'<'}/script>
             }
         }
 
+        function renderReleaseDateFilterSection() {
+            const rd = normalizeReleaseDateFilter(filterState.releaseDate);
+            const active = isReleaseDateFilterActive(rd);
+            const isOpen = filterSectionOpen.releaseDate !== null ? filterSectionOpen.releaseDate : active;
+            const presets = [
+                ['all', 'All'],
+                ['30d', 'Last 30d'],
+                ['90d', 'Last 90d'],
+                ['180d', 'Last 6m'],
+                ['365d', 'Last 1y'],
+                ['2026', '2026+'],
+                ['custom', 'Custom'],
+            ];
+            return `<details class="zk-card" data-aa-section="releaseDate"${isOpen ? ' open' : ''}>
+                <summary>
+                    <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Release date</span></span>
+                    <span class="zk-badge ${active ? 'zk-badge--accent' : 'zk-badge--neutral'}">${active ? escapeHtml(rd.preset === 'custom' ? 'Custom' : rd.preset === '2026' ? '2026+' : `Last ${rd.preset}`) : 'All'}</span>
+                </summary>
+                <div class="zk-card__body">
+                    <div class="zk-row" style="gap:4px;flex-wrap:wrap;">
+                        ${presets.map(([id, lbl]) => `<button type="button" class="zk-btn zk-btn--sm ${rd.preset === id ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-rd-preset" data-preset="${id}">${lbl}</button>`).join('')}
+                    </div>
+                    ${rd.preset === 'custom' ? `<div class="zk-row" style="gap:6px;flex-wrap:wrap;">
+                        <label class="zk-row" style="gap:4px;"><span class="zk-hint">From</span><input id="aa-rd-from" class="zk-input" type="date" value="${escapeHtml(rd.from)}"></label>
+                        <label class="zk-row" style="gap:4px;"><span class="zk-hint">To</span><input id="aa-rd-to" class="zk-input" type="date" value="${escapeHtml(rd.to)}"></label>
+                    </div>` : ''}
+                    <label class="zk-check"><input id="aa-rd-missing" type="checkbox" ${rd.includeMissing ? 'checked' : ''}><span class="zk-check__text">Include models with unknown release date</span></label>
+                </div>
+            </details>`;
+        }
+
         function renderNumericFilterSection() {
             const nonParamEntries = filterState.numericRules
                 .map((rule, i) => ({ rule, i }))
@@ -9401,6 +9493,7 @@ ${'<'}/script>
 
                     ${renderParameterFilterSection()}
                     ${renderNumericFilterSection()}
+                    ${renderReleaseDateFilterSection()}
 
                     <!-- Special Cases -->
                     <details class="zk-card zk-card--warning" data-aa-section="special"${specialOpen ? ' open' : ''}>
@@ -9472,6 +9565,28 @@ ${'<'}/script>
             };
             bindParameterFilterControls(panel, refreshFilters);
             bindNumericFilterControls(panel, refreshFilters);
+            panel.querySelectorAll('.aa-rd-preset').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const preset = btn.getAttribute('data-preset') || 'all';
+                    filterState.releaseDate = normalizeReleaseDateFilter({ ...filterState.releaseDate, preset });
+                    if (isReleaseDateFilterActive(filterState.releaseDate)) requestReleaseDateData();
+                    refreshFilters();
+                });
+            });
+            panel.querySelector('#aa-rd-from')?.addEventListener('change', (e) => {
+                filterState.releaseDate = normalizeReleaseDateFilter({ ...filterState.releaseDate, preset: 'custom', from: e.target.value });
+                requestReleaseDateData();
+                refreshFilters();
+            });
+            panel.querySelector('#aa-rd-to')?.addEventListener('change', (e) => {
+                filterState.releaseDate = normalizeReleaseDateFilter({ ...filterState.releaseDate, preset: 'custom', to: e.target.value });
+                requestReleaseDateData();
+                refreshFilters();
+            });
+            panel.querySelector('#aa-rd-missing')?.addEventListener('change', (e) => {
+                filterState.releaseDate = normalizeReleaseDateFilter({ ...filterState.releaseDate, includeMissing: e.target.checked });
+                refreshFilters();
+            });
             panel.querySelectorAll('input[name="aa-fp-license"]').forEach((el) => el.addEventListener('change', () => {
                 if (!el.checked) return;
                 filterState.license = normalizeLicenseFilter({...filterState.license, mode:el.value});
@@ -10796,6 +10911,8 @@ ${'<'}/script>
                     const costField = getFieldMeta(analysisPrefs.costField);
                     result.push({
                         key, modelName, variantName,
+                        creator: getRowCreator(group.parentTr, modelName) || 'Unknown',
+                        license: getModelLicenseStatus(modelName, variantName) || 'unknown',
                         label: modelName + (variantName && !variantName.startsWith('__') ? ' (' + variantName + ')' : ''),
                         quality: qualityField ? resolveFieldCell(qualityField, modelName, variantName).num : null,
                         cost: costField ? resolveFieldCell(costField, modelName, variantName).num : null,
@@ -10803,6 +10920,32 @@ ${'<'}/script>
                 }
             }
             return result;
+        }
+
+        function scrollToRowByKey(rowKey) {
+            const table = getTable();
+            if (!table || !rowKey) return false;
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return false;
+            for (const group of buildRowGroups(tbody)) {
+                const parent = getRowModelAndVariant(group.parentTr);
+                const candidates = group.childTrs.length ? group.childTrs : [group.subTr || group.parentTr];
+                for (const row of candidates) {
+                    if (row.style.display === 'none') continue;
+                    const info = getRowModelAndVariant(row, parent.modelName);
+                    const m = info.modelName || parent.modelName;
+                    const v = row.getAttribute(ATTRS.subVariant) || info.variantName;
+                    if (JSON.stringify([m, v]) === rowKey || m === rowKey) {
+                        if (typeof row.scrollIntoView === 'function') row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        row.classList.remove('aa-flash-row');
+                        void row.offsetWidth;
+                        row.classList.add('aa-flash-row');
+                        setTimeout(() => row.classList.remove('aa-flash-row'), 1800);
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         function applyConditionalFormatting(table) {
@@ -10815,19 +10958,28 @@ ${'<'}/script>
             }
             for (const [id, cells] of byField.entries()) {
                 for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
-                if (!analysisPrefs.heatmap || id === 'custom:release-date') continue;
+                if (!analysisPrefs.heatmap || id === 'custom:release-date' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
                 const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
                 if (!valid.length) continue;
                 const min = valid.reduce((a,c) => Math.min(a,c.value), Infinity);
                 const max = valid.reduce((a,c) => Math.max(a,c.value), -Infinity);
                 if (max === min) continue;
-                for (const cell of valid) cell.td.style.backgroundColor = 'rgba(79,70,229,' + (0.05 + 0.21 * (cell.value-min)/(max-min)).toFixed(3) + ')';
+                const lowerBetter = isLowerBetterField(id);
+                for (const cell of valid) {
+                    const ratio = (cell.value - min) / (max - min);
+                    const intensity = lowerBetter ? 1 - ratio : ratio;
+                    cell.td.style.backgroundColor = 'rgba(79,70,229,' + (0.05 + 0.21 * intensity).toFixed(3) + ')';
+                }
             }
         }
 
         function getAnalysisMethodSignature() {
             return JSON.stringify({ quality: analysisPrefs.qualityField, cost: analysisPrefs.costField, agentMode: analysisPrefs.agentMode, agentName: analysisPrefs.agentName, weight: analysisPrefs.frontierWeight, formula: analysisPrefs.formula });
         }
+
+        const HISTORY_GIST_FILENAME = 'aa-leaderboard-history.json';
+        const MAX_HISTORY_SNAPSHOTS = 20;
+        let selectedHistorySnapshotId = '';
 
         function readAnalysisBaseline() {
             try {
@@ -10836,6 +10988,173 @@ ${'<'}/script>
                 const value = JSON.parse(raw);
                 return value?.version === 1 && Array.isArray(value.rows) && typeof value.method === 'string' ? value : null;
             } catch { return null; }
+        }
+
+        function loadHistorySnapshots() {
+            let list = [];
+            try {
+                const raw = safeGetStorage(KEYS.historySnapshots);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) list = parsed.filter((s) => s && typeof s.id === 'string' && Array.isArray(s.rows));
+                }
+            } catch { /* ignore */ }
+            if (list.length === 0) {
+                const legacy = readAnalysisBaseline();
+                if (legacy) {
+                    list = [{
+                        id: 'legacy-' + (Date.parse(legacy.timestamp || '') || Date.now()),
+                        label: 'Migrated Baseline',
+                        timestamp: legacy.timestamp || new Date().toISOString(),
+                        indexVersion: detectIntelligenceIndexVersion(),
+                        method: legacy.method,
+                        rows: legacy.rows,
+                    }];
+                }
+            }
+            return list.sort((a, b) => (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0)).slice(0, MAX_HISTORY_SNAPSHOTS);
+        }
+
+        function saveHistorySnapshots(list) {
+            const trimmed = (Array.isArray(list) ? list : [])
+                .filter((s) => s && typeof s.id === 'string' && Array.isArray(s.rows))
+                .sort((a, b) => (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0))
+                .slice(0, MAX_HISTORY_SNAPSHOTS);
+            safeSetStorage(KEYS.historySnapshots, JSON.stringify(trimmed));
+            return trimmed;
+        }
+
+        function mergeHistorySnapshots(localList, remoteList) {
+            const byId = new Map();
+            for (const s of [...(Array.isArray(remoteList) ? remoteList : []), ...(Array.isArray(localList) ? localList : [])]) {
+                if (s && typeof s.id === 'string' && Array.isArray(s.rows)) byId.set(s.id, s);
+            }
+            return Array.from(byId.values())
+                .sort((a, b) => (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0))
+                .slice(0, MAX_HISTORY_SNAPSHOTS);
+        }
+
+        function computeSnapshotDiff(baseSnap, liveRows) {
+            if (!baseSnap || !Array.isArray(baseSnap.rows)) return { added: [], removed: [], changed: [] };
+            const beforeMap = new Map(baseSnap.rows.filter((r) => typeof r?.key === 'string').map((r) => [r.key, r]));
+            const liveMap = new Map(liveRows.map((r) => [r.key, r]));
+            const added = liveRows.filter((r) => !beforeMap.has(r.key));
+            const removed = baseSnap.rows.filter((r) => typeof r?.key === 'string' && !liveMap.has(r.key));
+            const changed = [];
+            for (const row of liveRows) {
+                const prev = beforeMap.get(row.key);
+                if (!prev) continue;
+                const dq = Number.isFinite(row.quality) && Number.isFinite(prev.quality) ? row.quality - prev.quality : null;
+                const dc = Number.isFinite(row.cost) && Number.isFinite(prev.cost) ? row.cost - prev.cost : null;
+                if (dq !== null || dc !== null) changed.push({ ...row, dq, dc });
+            }
+            changed.sort((a, b) => Math.abs(b.dq || 0) - Math.abs(a.dq || 0) || Math.abs(b.dc || 0) - Math.abs(a.dc || 0));
+            return { added, removed, changed };
+        }
+
+        async function pushHistoryToGist() {
+            const gh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!gh.token || !gh.gistId) {
+                showToast('Connect Secret Gist in Config → Cloud Config Sync first.', 'warning');
+                return false;
+            }
+            const snaps = loadHistorySnapshots();
+            const payload = JSON.stringify({ schema: 'aa-leaderboard-history', version: 1, updatedAt: new Date().toISOString(), snapshots: snaps }, null, 2);
+            const res = await githubApiRequest({
+                url: `https://api.github.com/gists/${encodeURIComponent(gh.gistId)}`,
+                method: 'PATCH',
+                token: gh.token,
+                body: { files: { [HISTORY_GIST_FILENAME]: { content: payload } } },
+            });
+            if (!res.ok) {
+                showToast(`History push failed: ${formatGitHubError(res.status, res.error, 'gist')}`, 'error');
+                return false;
+            }
+            showToast(`Pushed ${snaps.length} history snapshot(s) to Secret Gist.`, 'success');
+            return true;
+        }
+
+        async function pullHistoryFromGist() {
+            const gh = normalizeGitHubSyncConfig(githubSyncConfig);
+            if (!gh.token || !gh.gistId) {
+                showToast('Connect Secret Gist in Config → Cloud Config Sync first.', 'warning');
+                return false;
+            }
+            const res = await githubApiRequest({
+                url: `https://api.github.com/gists/${encodeURIComponent(gh.gistId)}`,
+                method: 'GET',
+                token: gh.token,
+            });
+            if (!res.ok) {
+                showToast(`History pull failed: ${formatGitHubError(res.status, res.error, 'gist')}`, 'error');
+                return false;
+            }
+            const fileObj = res.data?.files?.[HISTORY_GIST_FILENAME];
+            if (!fileObj || !fileObj.content) {
+                showToast('No history backup found in Secret Gist yet.', 'info');
+                return false;
+            }
+            const parsed = JSON.parse(fileObj.content);
+            const remoteSnaps = Array.isArray(parsed?.snapshots) ? parsed.snapshots : [];
+            const merged = saveHistorySnapshots(mergeHistorySnapshots(loadHistorySnapshots(), remoteSnaps));
+            showToast(`Pulled & merged history (${merged.length} total snapshot(s)).`, 'success');
+            return true;
+        }
+
+        const RADAR_SERIES_COLORS = ['#4f46e5', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0284c7', '#db2777', '#475569'];
+
+        function renderComparisonRadarSvg(comparison, candidateFieldIds) {
+            if (!Array.isArray(comparison) || comparison.length < 2) return '';
+            const axes = [];
+            for (const id of candidateFieldIds) {
+                if (axes.length >= 6) break;
+                const field = getFieldMeta(id);
+                if (!field || id === 'custom:release-date' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
+                const vals = comparison.map((row) => resolveFieldCell(field, row.modelName, row.variantName).num);
+                const validNums = vals.filter((v) => Number.isFinite(v));
+                if (validNums.length < 2) continue;
+                const min = Math.min(...validNums);
+                const max = Math.max(...validNums);
+                if (max === min) continue;
+                axes.push({ id, label: field.label, vals, min, max, lowerBetter: isLowerBetterField(id) });
+            }
+            if (axes.length < 3) return '';
+
+            const cx = 180, cy = 126, r = 82, n = axes.length;
+            const angle = (i) => -Math.PI / 2 + (i * 2 * Math.PI) / n;
+            const pt = (i, frac) => `${(cx + Math.cos(angle(i)) * r * frac).toFixed(1)},${(cy + Math.sin(angle(i)) * r * frac).toFixed(1)}`;
+            const rings = [0.25, 0.5, 0.75, 1].map((f) => `<polygon points="${axes.map((_, i) => pt(i, f)).join(' ')}" fill="none" stroke="#e2e8f0" stroke-width="1"/>`).join('');
+            const spokes = axes.map((ax, i) => {
+                const lx = (cx + Math.cos(angle(i)) * (r + 18)).toFixed(1);
+                const ly = (cy + Math.sin(angle(i)) * (r + 14)).toFixed(1);
+                const shortLbl = ax.label.length > 16 ? ax.label.slice(0, 15) + '…' : ax.label;
+                return `<line x1="${cx}" y1="${cy}" x2="${(cx + Math.cos(angle(i)) * r).toFixed(1)}" y2="${(cy + Math.sin(angle(i)) * r).toFixed(1)}" stroke="#cbd5e1" stroke-width="1"/>` +
+                    `<text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="middle" font-size="8.5" font-weight="600" fill="#475569">${escapeHtml(shortLbl)}</text>`;
+            }).join('');
+
+            const polygons = comparison.map((row, mIdx) => {
+                const color = RADAR_SERIES_COLORS[mIdx % RADAR_SERIES_COLORS.length];
+                const pts = axes.map((ax, aIdx) => {
+                    const v = ax.vals[mIdx];
+                    if (!Number.isFinite(v)) return pt(aIdx, 0.08);
+                    let norm = (v - ax.min) / (ax.max - ax.min);
+                    if (ax.lowerBetter) norm = 1 - norm;
+                    return pt(aIdx, 0.15 + 0.85 * norm);
+                }).join(' ');
+                return `<polygon points="${pts}" fill="${color}" fill-opacity="0.14" stroke="${color}" stroke-width="1.8"><title>${escapeHtml(row.label)}</title></polygon>`;
+            }).join('');
+
+            const legend = comparison.map((row, idx) => {
+                const color = RADAR_SERIES_COLORS[idx % RADAR_SERIES_COLORS.length];
+                return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--zk-text-1);"><span style="width:8px;height:8px;border-radius:999px;background:${color};display:inline-block;"></span>${escapeHtml(row.label)}</span>`;
+            }).join('');
+
+            return `<div style="margin:6px 0 8px;">
+                <svg viewBox="0 0 360 252" width="100%" role="img" aria-label="Multi-metric radar chart comparison" style="background:#ffffff;border:1px solid var(--zk-border);border-radius:8px;display:block;">
+                    ${rings}${spokes}${polygons}
+                </svg>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:5px;">${legend}</div>
+            </div>`;
         }
 
         function isLowerBetterField(fieldId) {
@@ -10896,12 +11215,37 @@ ${'<'}/script>
             const rowHtml = (row) => '<tr><td>' + escapeHtml(row.label) + '</td><td class="zk-num">' + format(row.quality) + '</td><td class="zk-num">' + format(row.cost) + '</td></tr>';
             const tableHeader = '<thead><tr><th>Model / variant</th><th class="zk-num">' + escapeHtml(qualityLabel) + '</th><th class="zk-num">' + escapeHtml(costLabel) + '</th></tr></thead>';
             let chart = '<div class="zk-empty">Not enough numeric data to plot Pareto frontier.</div>';
+            let paretoLegendHtml = '';
             if (valid.length) {
-                const minX = valid.reduce((a,r) => Math.min(a,r.cost), Infinity), maxX = valid.reduce((a,r) => Math.max(a,r.cost), -Infinity);
-                const minY = valid.reduce((a,r) => Math.min(a,r.quality), Infinity), maxY = valid.reduce((a,r) => Math.max(a,r.quality), -Infinity);
-                const x = (v) => 48 + (maxX === minX ? 148 : (v-minX)/(maxX-minX)*296);
-                const y = (v) => 202 - (maxY === minY ? 92 : (v-minY)/(maxY-minY)*184);
+                const useLogX = Boolean(analysisPrefs.paretoLogX);
+                const useLogY = Boolean(analysisPrefs.paretoLogY);
+                const tx = (v) => (useLogX ? Math.log10(Math.max(v, 1e-6)) : v);
+                const ty = (v) => (useLogY ? Math.log10(Math.max(v, 1e-6)) : v);
+                const minX = valid.reduce((a, r) => Math.min(a, tx(r.cost)), Infinity);
+                const maxX = valid.reduce((a, r) => Math.max(a, tx(r.cost)), -Infinity);
+                const minY = valid.reduce((a, r) => Math.min(a, ty(r.quality)), Infinity);
+                const maxY = valid.reduce((a, r) => Math.max(a, ty(r.quality)), -Infinity);
+                const rawMinX = valid.reduce((a, r) => Math.min(a, r.cost), Infinity);
+                const rawMaxX = valid.reduce((a, r) => Math.max(a, r.cost), -Infinity);
+                const rawMinY = valid.reduce((a, r) => Math.min(a, r.quality), Infinity);
+                const rawMaxY = valid.reduce((a, r) => Math.max(a, r.quality), -Infinity);
+                const x = (v) => 48 + (maxX === minX ? 148 : ((tx(v) - minX) / (maxX - minX)) * 296);
+                const y = (v) => 202 - (maxY === minY ? 92 : ((ty(v) - minY) / (maxY - minY)) * 184);
                 const frontKeys = new Set(frontier.map((r) => r.key));
+                const colorBy = analysisPrefs.paretoColorBy || 'frontier';
+                const creatorColorMap = new Map();
+                if (colorBy === 'creator') {
+                    const topCreators = Array.from(new Set(valid.map((r) => r.creator || 'Unknown'))).sort();
+                    topCreators.forEach((c, idx) => creatorColorMap.set(c, RADAR_SERIES_COLORS[idx % RADAR_SERIES_COLORS.length]));
+                    paretoLegendHtml = `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">${Array.from(creatorColorMap.entries()).slice(0, 8).map(([c, col]) => `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;"><span style="width:8px;height:8px;border-radius:999px;background:${col};display:inline-block;"></span>${escapeHtml(c)}</span>`).join('')}</div>`;
+                } else if (colorBy === 'license') {
+                    paretoLegendHtml = '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;font-size:10.5px;"><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:8px;height:8px;border-radius:999px;background:#059669;display:inline-block;"></span>Open Weights</span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:8px;height:8px;border-radius:999px;background:#4f46e5;display:inline-block;"></span>Proprietary</span><span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:8px;height:8px;border-radius:999px;background:#94a3b8;display:inline-block;"></span>Unknown</span></div>';
+                }
+                const dotColor = (row, isFront) => {
+                    if (colorBy === 'creator') return creatorColorMap.get(row.creator || 'Unknown') || '#64748b';
+                    if (colorBy === 'license') return row.license === 'open' ? '#059669' : row.license === 'proprietary' ? '#4f46e5' : '#94a3b8';
+                    return isFront ? '#4f46e5' : '#94a3b8';
+                };
                 const gridLines = [0, 0.25, 0.5, 0.75, 1].map((t) => {
                     const gx = (48 + t * 296).toFixed(1);
                     const gy = (18 + t * 184).toFixed(1);
@@ -10913,7 +11257,7 @@ ${'<'}/script>
                     .map((r) => `${x(r.cost).toFixed(2)},${y(r.quality).toFixed(2)}`)
                     .join(' ');
                 const frontierPolyline = frontier.length >= 2
-                    ? `<polyline points="${frontierLinePoints}" fill="none" stroke="#4f46e5" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>`
+                    ? `<polyline points="${frontierLinePoints}" fill="none" stroke="#4f46e5" stroke-width="1.6" stroke-dasharray="3,2" stroke-linejoin="round" stroke-linecap="round"/>`
                     : '';
                 const orderedPoints = [
                     ...valid.filter((row) => !frontKeys.has(row.key)),
@@ -10921,20 +11265,23 @@ ${'<'}/script>
                 ];
                 const points = orderedPoints.map((row) => {
                     const isFront = frontKeys.has(row.key);
-                    return `<circle cx="${x(row.cost).toFixed(2)}" cy="${y(row.quality).toFixed(2)}" r="${isFront ? 4.5 : 2.8}" fill="${isFront ? '#4f46e5' : '#94a3b8'}"${isFront ? ' stroke="#ffffff" stroke-width="1"' : ''}><title>${escapeHtml(row.label + ' | ' + format(row.quality) + ' / ' + format(row.cost))}</title></circle>`;
+                    const fill = dotColor(row, isFront);
+                    return `<circle class="aa-pareto-dot" data-key="${escapeHtml(row.key)}" data-label="${escapeHtml(row.label)}" data-info="${escapeHtml(`${qualityLabel}: ${format(row.quality)} · ${costLabel}: ${format(row.cost)} · ${row.creator || 'Unknown'}${isFront ? ' ★ Pareto' : ''}`)}" cx="${x(row.cost).toFixed(2)}" cy="${y(row.quality).toFixed(2)}" r="${isFront ? 5 : 3.2}" fill="${fill}" stroke="${isFront ? '#1e1b4b' : '#ffffff'}" stroke-width="${isFront ? 1.2 : 0.7}" style="cursor:pointer;"><title>${escapeHtml(row.label + ' | ' + format(row.quality) + ' / ' + format(row.cost) + ' (Click: jump · Shift+Click: compare)')}</title></circle>`;
                 }).join('');
-                chart = `<svg viewBox="0 0 360 250" width="100%" role="img" aria-label="Quality versus cost Pareto scatterplot" style="background:#ffffff;border:1px solid var(--zk-border);border-radius:8px;display:block;">
+                chart = `<svg id="aa-an-pareto-svg" viewBox="0 0 360 250" width="100%" role="img" aria-label="Quality versus cost Pareto scatterplot" style="background:#ffffff;border:1px solid var(--zk-border);border-radius:8px;display:block;">
                     ${gridLines}
                     <path d="M48 18 V202 H344" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
                     ${frontierPolyline}
                     ${points}
-                    <text x="48" y="216" font-size="9" fill="#475569">${escapeHtml(format(minX))}</text>
-                    <text x="344" y="216" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(maxX))}</text>
-                    <text x="43" y="23" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(maxY))}</text>
-                    <text x="43" y="202" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(minY))}</text>
-                    <text x="196" y="238" text-anchor="middle" font-size="10" font-weight="600" fill="#334155">${escapeHtml(costLabel)} (lower is better)</text>
-                    <text x="14" y="110" text-anchor="middle" font-size="10" font-weight="600" fill="#334155" transform="rotate(-90 14 110)">${escapeHtml(qualityLabel)} (higher is better)</text>
-                </svg>`;
+                    <text x="48" y="216" font-size="9" fill="#475569">${escapeHtml(format(rawMinX))}</text>
+                    <text x="344" y="216" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(rawMaxX))}</text>
+                    <text x="43" y="23" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(rawMaxY))}</text>
+                    <text x="43" y="202" text-anchor="end" font-size="9" fill="#475569">${escapeHtml(format(rawMinY))}</text>
+                    <text x="196" y="238" text-anchor="middle" font-size="10" font-weight="600" fill="#334155">${escapeHtml(costLabel)}${useLogX ? ' [log]' : ''} (lower is better)</text>
+                    <text x="14" y="110" text-anchor="middle" font-size="10" font-weight="600" fill="#334155" transform="rotate(-90 14 110)">${escapeHtml(qualityLabel)}${useLogY ? ' [log]' : ''} (higher is better)</text>
+                </svg>
+                <div id="aa-an-pareto-hover" class="zk-hint" style="min-height:16px;margin-top:4px;">Hover a point to inspect · Click to jump to row · Shift+Click to compare.</div>
+                ${paretoLegendHtml}`;
             }
             const visibleRowKeySet = new Set(rows.map((r) => r.key));
             const visibleSelectedCount = Array.from(comparisonKeys).filter((k) => visibleRowKeySet.has(k)).length;
@@ -10952,27 +11299,38 @@ ${'<'}/script>
                     return `<label class="zk-check" title="${escapeHtml(row.label)}"><input type="checkbox" class="aa-an-compare-cb" value="${escapeHtml(row.key)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span class="zk-check__text">${escapeHtml(row.label)}</span></label>`;
                 }).join('');
             const comparison = rows.filter((row) => comparisonKeys.has(row.key)).slice(0,8);
-            const compareFields = Array.from(new Set([analysisPrefs.qualityField, analysisPrefs.costField, 'native:intelligenceIndex', 'native:timePerTask', 'native:outputSpeed', ...getActiveZakkiFields().map((f) => f.id)])).filter((id) => id !== 'native:actions').slice(0,12);
-            const comparisonHtml = comparison.length ? '<div class="zk-table-wrap"><table class="zk-table zk-table--sticky-first"><thead><tr><th>Field</th>' + comparison.map((row) => '<th class="zk-num">' + escapeHtml(row.label) + '</th>').join('') + '</tr></thead><tbody>' + compareFields.map((id) => {
+            const compareFields = Array.from(new Set([analysisPrefs.qualityField, analysisPrefs.costField, 'native:intelligenceIndex', 'native:timePerTask', 'native:outputSpeed', 'native:contextWindowTokens', ...getActiveZakkiFields().map((f) => f.id)])).filter((id) => id !== 'native:actions').slice(0,12);
+            const radarHtml = renderComparisonRadarSvg(comparison, compareFields);
+            const comparisonHtml = comparison.length ? radarHtml + '<div class="zk-table-wrap"><table class="zk-table zk-table--sticky-first"><thead><tr><th>Field</th>' + comparison.map((row) => '<th class="zk-num">' + escapeHtml(row.label) + '</th>').join('') + '</tr></thead><tbody>' + compareFields.map((id) => {
                 const field = getFieldMeta(id);
                 if (!field) return '';
                 const resolved = comparison.map((row) => resolveFieldCell(field, row.modelName, row.variantName));
                 const bestIndices = findBestCompareIndices(resolved.map((c) => c.num), isLowerBetterField(id));
                 return '<tr><td>' + escapeHtml(field.label) + '</td>' + resolved.map((cell, idx) => '<td class="zk-num' + (bestIndices.has(idx) ? ' zk-compare-best' : '') + '">' + escapeHtml(cell.text) + '</td>').join('') + '</tr>';
             }).join('') + '</tbody></table></div>' : '<div class="zk-empty">Select up to 8 visible variants above to compare side by side.</div>';
-            const baseline = readAnalysisBaseline();
-            let baselineHtml = '<div class="zk-empty">No baseline saved.</div>';
-            if (baseline) {
-                if (baseline.method !== getAnalysisMethodSignature()) baselineHtml = '<div class="zk-alert zk-alert--warning">Baseline methodology differs from current preferences; save a new baseline to compare.</div>';
-                else {
-                    const before = new Map(baseline.rows.filter((row) => typeof row?.key === 'string').map((row) => [row.key,row]));
-                    const diff = valid.filter((row) => before.has(row.key) && Number.isFinite(before.get(row.key).quality) && Number.isFinite(before.get(row.key).cost)).map((row) => ({ ...row, dq: row.quality-before.get(row.key).quality, dc: row.cost-before.get(row.key).cost })).sort((a,b) => Math.abs(b.dq)-Math.abs(a.dq));
-                    baselineHtml = '<div class="zk-hint">Baseline: ' + escapeHtml(baseline.timestamp || '') + ' · ' + diff.length + ' comparable variants</div><div class="zk-table-wrap" style="max-height:190px;"><table class="zk-table"><thead><tr><th>Model</th><th class="zk-num">Δ quality</th><th class="zk-num">Δ cost</th></tr></thead><tbody>' + diff.slice(0,30).map((row) => {
-                        const dqCls = row.dq > 0 ? 'zk-delta-pos' : row.dq < 0 ? 'zk-delta-neg' : '';
-                        const dcCls = row.dc < 0 ? 'zk-delta-pos' : row.dc > 0 ? 'zk-delta-neg' : '';
-                        return '<tr><td>' + escapeHtml(row.label) + '</td><td class="zk-num ' + dqCls + '">' + (row.dq > 0 ? '+' : '') + format(row.dq) + '</td><td class="zk-num ' + dcCls + '">' + (row.dc > 0 ? '+' : '') + format(row.dc) + '</td></tr>';
-                    }).join('') + '</tbody></table></div>';
-                }
+            const historySnapshots = loadHistorySnapshots();
+            const activeSnap = historySnapshots.find((s) => s.id === selectedHistorySnapshotId) || historySnapshots[0] || null;
+            if (activeSnap) selectedHistorySnapshotId = activeSnap.id;
+            let baselineHtml = '<div class="zk-empty">No historical snapshots saved yet. Click "Save snapshot" to start tracking changes over time.</div>';
+            if (activeSnap) {
+                const diffObj = computeSnapshotDiff(activeSnap, rows);
+                const sameMethod = activeSnap.method === getAnalysisMethodSignature();
+                const newModelsHtml = diffObj.added.length
+                    ? `<div class="zk-hint" style="color:#065f46;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:5px 8px;margin-top:4px;"><strong>+${diffObj.added.length} NEW:</strong> ${escapeHtml(diffObj.added.slice(0, 8).map((r) => r.label).join(', '))}${diffObj.added.length > 8 ? ` (+${diffObj.added.length - 8} more)` : ''}</div>`
+                    : '';
+                const removedHtml = diffObj.removed.length
+                    ? `<div class="zk-hint" style="color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:5px 8px;margin-top:4px;"><strong>-${diffObj.removed.length} Removed/Hidden:</strong> ${escapeHtml(diffObj.removed.slice(0, 6).map((r) => r.label || r.key).join(', '))}${diffObj.removed.length > 6 ? ` (+${diffObj.removed.length - 6} more)` : ''}</div>`
+                    : '';
+                const diffTableHtml = !sameMethod
+                    ? '<div class="zk-alert zk-alert--warning" style="margin-top:4px;">Snapshot Quality/Cost metric differs from current preferences; New/Removed tracking still works.</div>'
+                    : diffObj.changed.length
+                        ? '<div class="zk-table-wrap" style="max-height:190px;margin-top:6px;"><table class="zk-table"><thead><tr><th>Model</th><th class="zk-num">Δ quality</th><th class="zk-num">Δ cost</th></tr></thead><tbody>' + diffObj.changed.slice(0, 30).map((row) => {
+                              const dqCls = row.dq > 0 ? 'zk-delta-pos' : row.dq < 0 ? 'zk-delta-neg' : '';
+                              const dcCls = row.dc < 0 ? 'zk-delta-pos' : row.dc > 0 ? 'zk-delta-neg' : '';
+                              return '<tr><td>' + escapeHtml(row.label) + '</td><td class="zk-num ' + dqCls + '">' + (row.dq === null ? 'N/A' : (row.dq > 0 ? '+' : '') + format(row.dq)) + '</td><td class="zk-num ' + dcCls + '">' + (row.dc === null ? 'N/A' : (row.dc > 0 ? '+' : '') + format(row.dc)) + '</td></tr>';
+                          }).join('') + '</tbody></table></div>'
+                        : '<div class="zk-hint" style="margin-top:4px;">No numeric quality/cost changes vs this snapshot.</div>';
+                baselineHtml = `<div class="zk-hint">Snapshot: <strong>${escapeHtml(activeSnap.label || 'Unnamed')}</strong> (${escapeHtml(new Date(activeSnap.timestamp).toLocaleString())}) · II ${escapeHtml(activeSnap.indexVersion || 'v?')} · ${activeSnap.rows.length} rows</div>${newModelsHtml}${removedHtml}${diffTableHtml}`;
             }
             const widthFieldSelected = fields.some((f) => f.id === selectedWidthFieldId) ? selectedWidthFieldId : fields[0]?.id;
             panel.innerHTML = `
@@ -10995,7 +11353,7 @@ ${'<'}/script>
                             <label class="zk-row" style="gap:6px;"><span class="zk-field__label">FrontierCode weight (%)</span><input type="number" min="0" max="100" step="1" id="aa-an-weight" class="zk-input" style="width:74px;" value="${draftWeight}"></label>
                             <span id="aa-an-weight-hint" class="zk-hint">Terminal-Bench: ${100 - draftWeight}%</span>
                         </div>
-                        <label class="zk-check"><input id="aa-an-heat" type="checkbox" ${activeDraft.heatmap?'checked':''}><span class="zk-check__text">Relative-value heatmap (higher values darker)</span></label>
+                        <label class="zk-check"><input id="aa-an-heat" type="checkbox" ${activeDraft.heatmap?'checked':''}><span class="zk-check__text">Relative-value heatmap (better values darker)</span></label>
                         <span class="zk-field__label">Custom formula (canonical units; no JavaScript execution)</span>
                         <div class="zk-row">
                             <select id="aa-an-left" class="zk-select" style="flex:1;min-width:110px;">${fieldOptions(draftFormula.left,true)}</select>
@@ -11034,7 +11392,12 @@ ${'<'}/script>
                                 <button type="button" id="aa-an-compare-pareto" class="zk-btn zk-btn--sm" ${frontier.length === 0 ? 'disabled' : ''} title="Select up to 8 Pareto-optimal variants for side-by-side comparison">Compare Pareto</button>
                             </div>
                         </div>
-                        <div class="zk-hint">${valid.length} / ${rows.length} visible variants with both values. Indigo = Pareto frontier.</div>
+                        <div class="zk-row" style="gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                            <label class="zk-check"><input id="aa-an-logx" type="checkbox" ${analysisPrefs.paretoLogX ? 'checked' : ''}><span class="zk-check__text">Log X</span></label>
+                            <label class="zk-check"><input id="aa-an-logy" type="checkbox" ${analysisPrefs.paretoLogY ? 'checked' : ''}><span class="zk-check__text">Log Y</span></label>
+                            <label class="zk-row" style="gap:4px;"><span class="zk-hint">Color:</span><select id="aa-an-colorby" class="zk-select" style="width:auto;padding:2px 6px;"><option value="frontier"${analysisPrefs.paretoColorBy === 'frontier' ? ' selected' : ''}>Pareto</option><option value="creator"${analysisPrefs.paretoColorBy === 'creator' ? ' selected' : ''}>Creator</option><option value="license"${analysisPrefs.paretoColorBy === 'license' ? ' selected' : ''}>License</option></select></label>
+                        </div>
+                        <div class="zk-hint">${valid.length} / ${rows.length} visible variants with both values.</div>
                         ${chart}
                         <div class="zk-table-wrap"><table class="zk-table">${tableHeader}<tbody>${frontier.slice(0,40).map(rowHtml).join('')}</tbody></table></div>
                     </section>
@@ -11044,6 +11407,7 @@ ${'<'}/script>
                             <span class="zk-card__title">Compare models</span>
                             <div class="zk-card__actions">
                                 <span class="zk-badge zk-badge--accent">${visibleSelectedCount} / 8 selected${hiddenSelectedCount > 0 ? ` (+${hiddenSelectedCount} hidden)` : ''}</span>
+                                <button type="button" id="aa-an-compare-md" class="zk-btn zk-btn--sm" ${comparison.length === 0 ? 'disabled' : ''} title="Copy side-by-side comparison as Markdown table">Copy MD</button>
                                 <button type="button" id="aa-an-compare-clear" class="zk-btn zk-btn--sm zk-btn--ghost" ${comparisonKeys.size === 0 ? 'disabled' : ''}>Clear</button>
                             </div>
                         </div>
@@ -11054,12 +11418,22 @@ ${'<'}/script>
 
                     <section class="zk-card">
                         <div class="zk-card__head">
-                            <span class="zk-card__title">Historical baseline</span>
+                            <span class="zk-card__title">Historical Timeline &amp; Diff (${historySnapshots.length}/${MAX_HISTORY_SNAPSHOTS})</span>
                             <div class="zk-card__actions">
-                                <button type="button" id="aa-an-save-baseline" class="zk-btn zk-btn--sm zk-btn--primary">Save baseline</button>
-                                <button type="button" id="aa-an-clear-baseline" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${baseline ? '' : 'disabled'}>Clear</button>
+                                ${!IS_EXPORTED_SNAPSHOT ? '<button type="button" id="aa-an-hist-push" class="zk-btn zk-btn--sm zk-btn--ghost" title="Backup history snapshots to Secret Gist">Gist ↑</button><button type="button" id="aa-an-hist-pull" class="zk-btn zk-btn--sm zk-btn--ghost" title="Pull &amp; merge history snapshots from Secret Gist">Gist ↓</button>' : ''}
                             </div>
                         </div>
+                        <div class="zk-row" style="gap:6px;">
+                            <input id="aa-an-snap-label" class="zk-input" style="flex:1;min-width:120px;" type="text" placeholder="Snapshot label (optional, e.g. Weekly Dec 21)..." />
+                            <button type="button" id="aa-an-save-baseline" class="zk-btn zk-btn--sm zk-btn--primary">Save snapshot</button>
+                        </div>
+                        ${historySnapshots.length ? `<div class="zk-row" style="gap:6px;">
+                            <select id="aa-an-snap-select" class="zk-select" style="flex:1;min-width:140px;">
+                                ${historySnapshots.map((s) => `<option value="${escapeHtml(s.id)}"${s.id === activeSnap?.id ? ' selected' : ''}>${escapeHtml((s.label || 'Snapshot') + ' — ' + new Date(s.timestamp).toLocaleDateString() + ' (' + s.rows.length + ')')}</option>`).join('')}
+                            </select>
+                            <button type="button" id="aa-an-del-snap" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Delete</button>
+                            <button type="button" id="aa-an-clear-baseline" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Clear all</button>
+                        </div>` : ''}
                         ${baselineHtml}
                     </section>
                 </div>`;
@@ -11121,6 +11495,38 @@ ${'<'}/script>
                 saveAnalysisPrefs();
                 fullSync();
                 showToast('Analysis preferences applied.', 'success');
+            });
+            panel.querySelector('#aa-an-logx')?.addEventListener('change', (e) => {
+                analysisPrefs.paretoLogX = e.target.checked;
+                saveAnalysisPrefs();
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+            });
+            panel.querySelector('#aa-an-logy')?.addEventListener('change', (e) => {
+                analysisPrefs.paretoLogY = e.target.checked;
+                saveAnalysisPrefs();
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+            });
+            panel.querySelector('#aa-an-colorby')?.addEventListener('change', (e) => {
+                analysisPrefs.paretoColorBy = e.target.value;
+                saveAnalysisPrefs();
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+            });
+            const paretoHoverEl = panel.querySelector('#aa-an-pareto-hover');
+            panel.querySelectorAll('.aa-pareto-dot').forEach((dot) => {
+                dot.addEventListener('mouseenter', () => {
+                    if (paretoHoverEl) paretoHoverEl.textContent = `${dot.getAttribute('data-label')} — ${dot.getAttribute('data-info')}`;
+                });
+                dot.addEventListener('click', (e) => {
+                    const key = dot.getAttribute('data-key');
+                    if (!key) return;
+                    if (e.shiftKey) {
+                        if (comparisonKeys.has(key)) comparisonKeys.delete(key);
+                        else if (comparisonKeys.size < 8) comparisonKeys.add(key);
+                        withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+                        return;
+                    }
+                    scrollToRowByKey(key);
+                });
             });
             const widthField = panel.querySelector('#aa-an-width-field'), widthInput = panel.querySelector('#aa-an-width');
             const syncWidth = () => {
@@ -11193,28 +11599,80 @@ ${'<'}/script>
                 listEl.scrollTop = 0;
                 bindCompareCheckboxes();
             });
+            panel.querySelector('#aa-an-compare-md')?.addEventListener('click', async () => {
+                if (!comparison.length) return;
+                const header = `| Field | ${comparison.map((r) => r.label.replace(/\|/g, '\\|')).join(' | ')} |`;
+                const sep = `| --- | ${comparison.map(() => '---:').join(' | ')} |`;
+                const body = compareFields.map((id) => {
+                    const f = getFieldMeta(id);
+                    if (!f) return '';
+                    const vals = comparison.map((r) => resolveFieldCell(f, r.modelName, r.variantName).text.replace(/\|/g, '\\|'));
+                    return `| ${f.label.replace(/\|/g, '\\|')} | ${vals.join(' | ')} |`;
+                }).filter(Boolean).join('\n');
+                const md = `${header}\n${sep}\n${body}`;
+                try {
+                    await navigator.clipboard.writeText(md);
+                    showToast('Comparison copied as Markdown table.', 'success');
+                } catch {
+                    showToast('Clipboard blocked by browser.', 'warning');
+                }
+            });
             panel.querySelector('#aa-an-compare-clear').addEventListener('click', () => {
                 comparisonKeys.clear();
                 withPreservedFocus(panel, () => renderAnalysisPanel(panel));
             });
 
             panel.querySelector('#aa-an-save-baseline').addEventListener('click', () => {
-                if (!valid.length) { showToast('No comparable numeric rows to save.', 'warning'); return; }
-                const serialized = JSON.stringify({version:1,timestamp:new Date().toISOString(),method:getAnalysisMethodSignature(),rows:valid.map(({key,quality,cost})=>({key,quality,cost}))});
-                safeSetStorage(KEYS.analysisBaseline,serialized);
-                if (safeGetStorage(KEYS.analysisBaseline) !== serialized) showToast('Could not save baseline (storage unavailable or quota exceeded).', 'error');
-                else showToast('Baseline saved.', 'success');
+                if (!rows.length) { showToast('No visible rows to save.', 'warning'); return; }
+                const customLbl = cleanText(panel.querySelector('#aa-an-snap-label')?.value || '');
+                const nowIso = new Date().toISOString();
+                const snap = {
+                    id: 'snap-' + Date.now(),
+                    label: customLbl || `Snapshot ${new Date().toLocaleDateString()}`,
+                    timestamp: nowIso,
+                    indexVersion: detectIntelligenceIndexVersion(),
+                    method: getAnalysisMethodSignature(),
+                    rows: rows.map(({ key, label, quality, cost }) => ({ key, label, quality, cost })),
+                };
+                const next = saveHistorySnapshots([snap, ...loadHistorySnapshots()]);
+                selectedHistorySnapshotId = snap.id;
+                safeSetStorage(KEYS.analysisBaseline, JSON.stringify({ version: 1, timestamp: nowIso, method: snap.method, rows: snap.rows }));
+                showToast(`Saved "${snap.label}" (${next.length} snapshot(s) in history).`, 'success');
                 withPreservedFocus(panel, () => renderAnalysisPanel(panel));
             });
-            panel.querySelector('#aa-an-clear-baseline').addEventListener('click', () => {
-                const prev = safeGetStorage(KEYS.analysisBaseline);
-                safeRemoveStorage(KEYS.analysisBaseline);
+            panel.querySelector('#aa-an-snap-select')?.addEventListener('change', (e) => {
+                selectedHistorySnapshotId = e.target.value;
                 withPreservedFocus(panel, () => renderAnalysisPanel(panel));
-                if (prev) {
-                    showToast('Baseline cleared.', 'info', 6500, {
+            });
+            panel.querySelector('#aa-an-del-snap')?.addEventListener('click', () => {
+                const snaps = loadHistorySnapshots();
+                const prev = JSON.stringify(snaps);
+                const next = snaps.filter((s) => s.id !== selectedHistorySnapshotId);
+                saveHistorySnapshots(next);
+                selectedHistorySnapshotId = next[0]?.id || '';
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+                showToast('Snapshot deleted.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => { safeSetStorage(KEYS.historySnapshots, prev); if (activePanel === 'analysis') renderActivePanel(); },
+                });
+            });
+            panel.querySelector('#aa-an-hist-push')?.addEventListener('click', () => { pushHistoryToGist(); });
+            panel.querySelector('#aa-an-hist-pull')?.addEventListener('click', async () => {
+                if (await pullHistoryFromGist()) { withPreservedFocus(panel, () => renderAnalysisPanel(panel)); }
+            });
+            panel.querySelector('#aa-an-clear-baseline')?.addEventListener('click', () => {
+                const prevHist = safeGetStorage(KEYS.historySnapshots);
+                const prevBase = safeGetStorage(KEYS.analysisBaseline);
+                safeRemoveStorage(KEYS.historySnapshots);
+                safeRemoveStorage(KEYS.analysisBaseline);
+                selectedHistorySnapshotId = '';
+                withPreservedFocus(panel, () => renderAnalysisPanel(panel));
+                if (prevHist || prevBase) {
+                    showToast('All historical snapshots cleared.', 'info', 6500, {
                         label: 'Undo',
                         onClick: () => {
-                            safeSetStorage(KEYS.analysisBaseline, prev);
+                            if (prevHist) safeSetStorage(KEYS.historySnapshots, prevHist);
+                            if (prevBase) safeSetStorage(KEYS.analysisBaseline, prevBase);
                             if (activePanel === 'analysis') renderActivePanel();
                         },
                     });
@@ -11411,6 +11869,11 @@ ${'<'}/script>
                     if (enabledSpecial.length > 0) {
                         addChip(`Special: ${enabledSpecial.length}`, 'special', 'special');
                     }
+                    if (isReleaseDateFilterActive(filterState.releaseDate)) {
+                        const rd = filterState.releaseDate;
+                        const rdLbl = rd.preset === 'custom' ? `${rd.from || '…'}–${rd.to || '…'}` : rd.preset === '2026' ? '2026+' : `Last ${rd.preset}`;
+                        addChip(`Release: ${rdLbl}`, 'releaseDate', 'releaseDate');
+                    }
                 }
 
                 const activeSorts = showZakki ? getCustomSortFields() : [];
@@ -11502,6 +11965,7 @@ ${'<'}/script>
                             else if (k === 'special') filterState.specialCases = [];
                             else if (k === 'params') filterState.numericRules = filterState.numericRules.filter((r) => !PARAMETER_FIELDS.has(r.fieldId));
                             else if (k === 'numeric') filterState.numericRules = filterState.numericRules.filter((r) => PARAMETER_FIELDS.has(r.fieldId));
+                            else if (k === 'releaseDate') filterState.releaseDate = { preset: 'all', from: '', to: '', includeMissing: false };
                             saveActivePresetName('');
                             saveFilterState();
                             fullSync();
@@ -11775,7 +12239,18 @@ ${'<'}/script>
                 const exportBtn = mkMenuItem('aa-helper-export-btn', 'Excel — all matching variants', 'Export all matching model variants to Excel', () => {
                     if (!isBusy) exportToXlsx({ allVariants: true });
                 });
-                menu.append(exportViewBtn, exportBtn);
+                const sepClip = document.createElement('div');
+                sepClip.className = 'zk-menu__sep';
+                const copyMdBtn = mkMenuItem('aa-helper-copy-md-btn', 'Copy as Markdown table', 'Copy visible table rows & active columns as a Markdown table', () => {
+                    if (!isBusy) copyVisibleTableAs('markdown');
+                });
+                const copyCsvBtn = mkMenuItem('aa-helper-copy-csv-btn', 'Copy as CSV', 'Copy visible table rows & active columns as RFC 4180 CSV', () => {
+                    if (!isBusy) copyVisibleTableAs('csv');
+                });
+                const copyJsonBtn = mkMenuItem('aa-helper-copy-json-btn', 'Copy as JSON', 'Copy visible table rows & active columns as structured JSON', () => {
+                    if (!isBusy) copyVisibleTableAs('json');
+                });
+                menu.append(exportViewBtn, exportBtn, sepClip, copyMdBtn, copyCsvBtn, copyJsonBtn);
 
                 if (!IS_EXPORTED_SNAPSHOT) {
                     const sepHtml = document.createElement('div');
@@ -12173,6 +12648,103 @@ ${'<'}/script>
             if (!modelName) return;
             manualExpandingModels.add(modelName);
             setTimeout(() => manualExpandingModels.delete(modelName), 600);
+        }
+
+        function extractVisibleTableDataset(table = getTable()) {
+            if (!table) return { headers: [], rows: [] };
+            const activeFields = showZakki ? getActiveZakkiFields() : [];
+            const headers = ['Model', 'Variant', 'Creator'];
+            const colDefs = [];
+            if (showZakki && activeFields.length > 0) {
+                for (const f of activeFields) {
+                    if (f.id === 'native:actions') continue;
+                    headers.push(f.label);
+                    colDefs.push({ type: 'field', field: f });
+                }
+            }
+            if (!hideNative) {
+                const nativeNames = getNativeColNames(table);
+                for (let i = 1; i < nativeNames.length; i++) {
+                    const colId = nativeNames[i];
+                    if (colId === 'actions') continue;
+                    if (colDefs.some((c) => c.field?.colId === colId)) continue;
+                    const meta = getFieldMeta(`native:${colId}`);
+                    headers.push(meta ? meta.label : colId);
+                    colDefs.push({ type: 'native', idx: i, colId });
+                }
+            }
+            const tbody = table.querySelector('tbody');
+            const rows = [];
+            if (!tbody) return { headers, rows };
+            for (const group of buildRowGroups(tbody)) {
+                const parent = getRowModelAndVariant(group.parentTr);
+                const creator = getRowCreator(group.parentTr, parent.modelName) || '';
+                const candidates = group.childTrs.length ? group.childTrs : [group.subTr || group.parentTr];
+                for (const tr of candidates) {
+                    if (tr.style.display === 'none') continue;
+                    const info = getRowModelAndVariant(tr, parent.modelName);
+                    const modelName = info.modelName || parent.modelName;
+                    const variantName = tr.getAttribute(ATTRS.subVariant) || info.variantName;
+                    const cleanVariant = variantName && !variantName.startsWith('__') ? variantName : '';
+                    const cells = [modelName, cleanVariant, creator];
+                    const rawObj = { Model: modelName, Variant: cleanVariant, Creator: creator };
+                    const nativeTds = Array.from(tr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+                    for (let cIdx = 0; cIdx < colDefs.length; cIdx++) {
+                        const def = colDefs[cIdx];
+                        const hName = headers[cIdx + 3];
+                        if (def.type === 'field') {
+                            const resolved = resolveFieldCell(def.field, modelName, variantName);
+                            cells.push(resolved.text || '--');
+                            rawObj[hName] = Number.isFinite(resolved.num) && def.field.id !== 'custom:release-date' ? resolved.num : (resolved.text || '--');
+                        } else {
+                            const td = nativeTds[def.idx];
+                            const txt = td ? cleanText(td.textContent) : '--';
+                            cells.push(txt || '--');
+                            rawObj[hName] = txt || '--';
+                        }
+                    }
+                    rows.push({ cells, rawObj });
+                }
+            }
+            return { headers, rows };
+        }
+
+        function formatDatasetAsMarkdown(dataset) {
+            if (!dataset || !dataset.headers.length) return '';
+            const esc = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+            const head = `| ${dataset.headers.map(esc).join(' | ')} |`;
+            const sep = `| ${dataset.headers.map((_, i) => (i < 3 ? '---' : '---:')).join(' | ')} |`;
+            const body = dataset.rows.map((r) => `| ${r.cells.map(esc).join(' | ')} |`).join('\n');
+            return `${head}\n${sep}\n${body}`;
+        }
+
+        function formatDatasetAsCsv(dataset) {
+            if (!dataset || !dataset.headers.length) return '';
+            const esc = (v) => {
+                const s = String(v ?? '');
+                return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+            };
+            const lines = [dataset.headers.map(esc).join(',')];
+            for (const r of dataset.rows) lines.push(r.cells.map(esc).join(','));
+            return lines.join('\r\n');
+        }
+
+        function formatDatasetAsJson(dataset) {
+            return JSON.stringify((dataset?.rows || []).map((r) => r.rawObj), null, 2);
+        }
+
+        async function copyVisibleTableAs(fmt = 'markdown') {
+            const ds = extractVisibleTableDataset(getTable());
+            if (!ds.rows.length) { showToast('No visible rows to copy.', 'warning'); return false; }
+            const text = fmt === 'csv' ? formatDatasetAsCsv(ds) : fmt === 'json' ? formatDatasetAsJson(ds) : formatDatasetAsMarkdown(ds);
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast(`Copied ${ds.rows.length} row(s) as ${fmt.toUpperCase()}.`, 'success');
+                return true;
+            } catch {
+                showToast('Clipboard write blocked by browser.', 'warning');
+                return false;
+            }
         }
 
         function attachListeners() {
