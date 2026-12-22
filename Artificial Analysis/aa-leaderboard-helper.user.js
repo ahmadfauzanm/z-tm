@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.13.0
-// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Release Date recency filter, Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Interactive Pareto (Log scale, Creator/License colors, click-to-jump), Compare Radar Chart & Copy MD, Multi-Snapshot History Timeline & Gist Backup, Priority Models, Smart Secret Gist & GitHub Auto-Sync, Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML/Markdown/CSV/JSON Export.
+// @version      2.14.0
+// @description  Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals from /agents/coding-agents, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters with T/B formatting, Release Date (DD MMM YYYY), Creator Country from /models catalog, II v5.1 preset, custom + native fields grouped by super-header with drag-and-drop order), Compact 1-word-per-line headers, Hide Native toggle, Expand/Collapse All, AND/OR Filters & Presets (incl. Release Date recency filter, Persistent & normalized variants, per-model Include/Exclude, Status: Current awareness, param size buckets), Interactive Pareto (Log scale, Creator/License colors, click-to-jump), Compare Radar Chart & Copy MD, Multi-Snapshot History Timeline & Gist Backup, Priority Models, Smart Secret Gist & GitHub Auto-Sync, Tampermonkey Cloud Sync, Config Export/Import with Undo, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
@@ -24,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.13.0';
+        const SCRIPT_VERSION = '2.14.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -267,6 +267,7 @@
             { id: 'custom:reward-hacking', kind: 'custom', label: 'Reward Hacking', subLabel: '%', tooltip: 'Reward hacking rate on FrontierCode-AA 2.0 from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
             { id: 'custom:safety-refusal', kind: 'custom', label: 'Safety Refusal', subLabel: '%', tooltip: 'Safety refusal / fallback rate from /agents/coding-agents (lower is better)', minWidth: '130px', bold: false },
             { id: 'custom:release-date', kind: 'custom', label: 'Release Date', subLabel: '', tooltip: 'Model release date from Artificial Analysis /models catalog (DD MMM YYYY; sortable chronologically)', minWidth: '115px', bold: false },
+            { id: 'custom:creator-country', kind: 'custom', label: 'Creator Country', subLabel: '', tooltip: 'Country of the model creator/organization from Artificial Analysis /models catalog (ISO country name; sortable alphabetically)', minWidth: '125px', bold: false },
             { id: 'custom:formula', kind: 'custom', label: 'Custom Formula', subLabel: '', tooltip: 'User-configured binary numeric formula (Analysis panel)', minWidth: '135px', bold: false }
         );
 
@@ -284,6 +285,7 @@
             'custom:reward-hacking': '64px',
             'custom:safety-refusal': '66px',
             'custom:release-date': '88px',
+            'custom:creator-country': '96px',
             'custom:formula': '68px',
             'native:intelligenceIndex': '60px',
             'native:frontiercode-2-0': '60px',
@@ -834,6 +836,13 @@
         let releaseDateFetchedAt = 0;
         let releaseDatePromise = null;
         let releaseDateRetryAt = 0;
+        const creatorCountryCacheKey = 'aa_helper_v2_creator_countries_v1';
+        const creatorCountryByName = new Map();
+        const creatorCountryBySlug = new Map();
+        let creatorCountryLoaded = false;
+        let creatorCountryFetchedAt = 0;
+        let creatorCountryPromise = null;
+        let creatorCountryRetryAt = 0;
         const parameterStore = new Map();
         const parameterRetryAt = new Map();
         const modelSlugMap = new Map(); // modelName or modelName|||variant -> slug
@@ -878,6 +887,33 @@
                 }
             }
         } catch { /* corrupt storage: start with an empty release date cache */ }
+        try {
+            const savedCountries = IS_EXPORTED_SNAPSHOT ? cfg.initialCreatorCountries : JSON.parse(safeGetStorage(creatorCountryCacheKey) || '{}');
+            if (savedCountries && typeof savedCountries === 'object') {
+                if (Number.isFinite(savedCountries.fetchedAt)) {
+                    creatorCountryFetchedAt = savedCountries.fetchedAt;
+                    creatorCountryLoaded = true;
+                }
+                if (savedCountries.byName && typeof savedCountries.byName === 'object') {
+                    for (const [nameKey, code] of Object.entries(savedCountries.byName)) {
+                        if (!nameKey || typeof code !== 'string') continue;
+                        const cleanCode = code.trim().toUpperCase();
+                        if (cleanCode === '' || /^[A-Z]{2}$/.test(cleanCode)) {
+                            creatorCountryByName.set(nameKey.toLowerCase(), cleanCode);
+                        }
+                    }
+                }
+                if (savedCountries.bySlug && typeof savedCountries.bySlug === 'object') {
+                    for (const [slugKey, code] of Object.entries(savedCountries.bySlug)) {
+                        if (!slugKey || typeof code !== 'string') continue;
+                        const cleanCode = code.trim().toUpperCase();
+                        if (cleanCode === '' || /^[A-Z]{2}$/.test(cleanCode)) {
+                            creatorCountryBySlug.set(slugKey.toLowerCase(), cleanCode);
+                        }
+                    }
+                }
+            }
+        } catch { /* corrupt storage: start with an empty creator country cache */ }
 
         function createAgentScoreStore() {
             return { exact: new Map(), lower: new Map() };
@@ -982,7 +1018,7 @@
         })();
 
         function normalizeAnalysisPrefs(raw) {
-            const validField = (id, fallback) => typeof id === 'string' && getFieldMeta(id) && !['native:actions', 'native:isOpenWeights', 'custom:release-date'].includes(id) ? id : fallback;
+            const validField = (id, fallback) => typeof id === 'string' && getFieldMeta(id) && !['native:actions', 'native:isOpenWeights', 'custom:release-date', 'custom:creator-country'].includes(id) ? id : fallback;
             const formulaField = (id, fallback) => id === 'custom:formula' ? fallback : validField(id, fallback);
             const widths = Object.create(null);
             for (const [id, val] of Object.entries(raw?.widths || {})) if (typeof id === 'string' && getFieldMeta(id) && Number.isFinite(val) && val >= 70 && val <= 500) widths[id] = Math.round(val);
@@ -4735,6 +4771,7 @@
                 const nameMatch = chunk.match(/"name":"([^"]+)"/);
                 record(m[1], nameMatch ? nameMatch[1] : '', m[2]);
             }
+            parseCreatorCountriesFromHtml(htmlText);
             return added;
         }
 
@@ -4825,6 +4862,222 @@
             if (releaseDatePromise) return;
             const pending = ensureReleaseDateData(false);
             if (pending) pending.then((count) => { if (count > 0 && !isBusy) fullSync(); }).catch(() => {});
+        }
+
+        const COUNTRY_FALLBACK_NAMES = {
+            AE: 'United Arab Emirates', AU: 'Australia', BR: 'Brazil', CA: 'Canada',
+            CH: 'Switzerland', CN: 'China', DE: 'Germany', ES: 'Spain', FI: 'Finland',
+            FR: 'France', GB: 'United Kingdom', HK: 'Hong Kong', IL: 'Israel', IN: 'India',
+            IT: 'Italy', JP: 'Japan', KR: 'South Korea', NL: 'Netherlands', NO: 'Norway',
+            PL: 'Poland', SE: 'Sweden', SG: 'Singapore', TW: 'Taiwan', US: 'United States',
+        };
+        let countryDisplayNames = null;
+        try {
+            if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+                countryDisplayNames = new Intl.DisplayNames(['en'], { type: 'region' });
+            }
+        } catch {
+            countryDisplayNames = null;
+        }
+
+        function formatCountryName(isoCode) {
+            if (typeof isoCode !== 'string') return '--';
+            const code = isoCode.trim().toUpperCase();
+            if (!/^[A-Z]{2}$/.test(code)) return '--';
+            if (countryDisplayNames) {
+                try {
+                    const resolved = countryDisplayNames.of(code);
+                    if (resolved && resolved !== code) return resolved;
+                } catch {
+                    // fall back to static map
+                }
+            }
+            return COUNTRY_FALLBACK_NAMES[code] || code;
+        }
+
+        function parseCreatorCountriesFromHtml(htmlText) {
+            if (typeof htmlText !== 'string' || !htmlText) return 0;
+            const unesc = htmlText.replace(/\\"/g, '"');
+            const objRe = /\{[^{}]*"country":(?:"[^"]*"|null)[^{}]*\}/g;
+            let added = 0;
+            let m;
+            while ((m = objRe.exec(unesc)) !== null) {
+                const chunk = m[0];
+                const countryMatch = chunk.match(/"country":(?:"([^"]*)"|null)/);
+                if (!countryMatch) continue;
+                const rawCode = typeof countryMatch[1] === 'string' ? countryMatch[1].trim().toUpperCase() : '';
+                if (rawCode !== '' && !/^[A-Z]{2}$/.test(rawCode)) continue;
+                const nameMatch = chunk.match(/"name":"([^"]+)"/);
+                const slugMatch = chunk.match(/"slug":"([^"]+)"/);
+                const cleanName = nameMatch ? cleanText(nameMatch[1]) : '';
+                const cleanSlug = slugMatch ? cleanText(slugMatch[1]).toLowerCase() : '';
+                if (!cleanName && !cleanSlug) continue;
+                if (cleanName) {
+                    const lowerName = cleanName.toLowerCase();
+                    const prev = creatorCountryByName.get(lowerName);
+                    if (prev === undefined || (prev === '' && rawCode !== '')) {
+                        if (prev === undefined) added++;
+                        creatorCountryByName.set(lowerName, rawCode);
+                    }
+                }
+                if (cleanSlug) {
+                    const prevSlug = creatorCountryBySlug.get(cleanSlug);
+                    if (prevSlug === undefined || (prevSlug === '' && rawCode !== '')) {
+                        if (!cleanName && prevSlug === undefined) added++;
+                        creatorCountryBySlug.set(cleanSlug, rawCode);
+                    }
+                }
+            }
+            return added;
+        }
+
+        function lookupCreatorCountry(modelName, variantName = '') {
+            let creator = modelName ? reactCreatorByModel.get(modelName) : '';
+            if (!creator && modelName) {
+                const lowerTarget = cleanText(modelName).toLowerCase();
+                for (const [mName, cName] of reactCreatorByModel.entries()) {
+                    if (cleanText(mName).toLowerCase() === lowerTarget) {
+                        creator = cName;
+                        break;
+                    }
+                }
+            }
+            const cleanCreator = cleanText(creator || '');
+            if (!cleanCreator || cleanCreator === 'Unknown') return null;
+            const lowerCreator = cleanCreator.toLowerCase();
+            let code = creatorCountryByName.get(lowerCreator);
+            if (!code) {
+                const slugGuess = lowerCreator.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+                code = creatorCountryBySlug.get(lowerCreator) || creatorCountryBySlug.get(slugGuess) || '';
+            }
+            if (!code || !/^[A-Z]{2}$/.test(code)) return null;
+            return { code, name: formatCountryName(code), creator: cleanCreator };
+        }
+
+        function serializeCreatorCountries(allowedModels = null) {
+            const byName = {};
+            const bySlug = {};
+            let allowedCreators = null;
+            if (allowedModels) {
+                allowedCreators = new Set();
+                for (const model of allowedModels) {
+                    const c = reactCreatorByModel.get(model);
+                    if (c) allowedCreators.add(cleanText(c).toLowerCase());
+                }
+            }
+            for (const [nameKey, code] of creatorCountryByName.entries()) {
+                if (!allowedCreators || allowedCreators.has(nameKey)) byName[nameKey] = code;
+            }
+            if (!allowedCreators) {
+                for (const [slugKey, code] of creatorCountryBySlug.entries()) bySlug[slugKey] = code;
+            } else {
+                for (const [slugKey, code] of creatorCountryBySlug.entries()) {
+                    if (allowedCreators.has(slugKey)) bySlug[slugKey] = code;
+                }
+            }
+            return { fetchedAt: creatorCountryFetchedAt || Date.now(), byName, bySlug };
+        }
+
+        function creatorCountryDataNeeded() {
+            return Boolean(showZakki && getActiveZakkiFields().some((f) => f.id === 'custom:creator-country'));
+        }
+
+        function collectMissingCreatorRepresentativeSlugs() {
+            const creatorToSlug = new Map();
+            for (const [modelName, creatorName] of reactCreatorByModel.entries()) {
+                const cleanCreator = cleanText(creatorName || '');
+                if (!cleanCreator || cleanCreator === 'Unknown') continue;
+                const lowerCreator = cleanCreator.toLowerCase();
+                if (creatorCountryByName.has(lowerCreator)) continue;
+                if (creatorToSlug.has(lowerCreator)) continue;
+                const slug = getParameterSlug(modelName, '');
+                if (slug && /^[a-z0-9][a-z0-9._-]*$/i.test(slug)) {
+                    creatorToSlug.set(lowerCreator, slug);
+                }
+            }
+            return Array.from(creatorToSlug.values());
+        }
+
+        function ensureCreatorCountryData(forceRefresh = false) {
+            if (IS_EXPORTED_SNAPSHOT) return null;
+            if (creatorCountryPromise) return creatorCountryPromise;
+            const missingSlugs = collectMissingCreatorRepresentativeSlugs();
+            const isFresh = creatorCountryLoaded && creatorCountryByName.size > 0 && missingSlugs.length === 0 && Date.now() - creatorCountryFetchedAt < 24 * 3600000;
+            if (!forceRefresh && (isFresh || Date.now() < creatorCountryRetryAt)) return null;
+
+            const fetchHtmlWithTimeout = async (url) => {
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 15000);
+                try {
+                    const res = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return await res.text();
+                } finally {
+                    clearTimeout(timeout);
+                }
+            };
+
+            creatorCountryPromise = (async () => {
+                let totalAdded = 0;
+                // Step 1: Fetch /models catalog first (covers top 18 major creators in one request)
+                if (forceRefresh || !creatorCountryLoaded || creatorCountryByName.size === 0) {
+                    try {
+                        const html = await fetchHtmlWithTimeout('/models');
+                        const added = parseCreatorCountriesFromHtml(html);
+                        totalAdded += added;
+                        if (creatorCountryByName.size > 0) {
+                            creatorCountryLoaded = true;
+                            creatorCountryFetchedAt = Date.now();
+                            safeSetStorage(creatorCountryCacheKey, JSON.stringify(serializeCreatorCountries()));
+                            if (added > 0 && !isBusy) {
+                                scheduleSync();
+                            }
+                        }
+                    } catch (err) {
+                        console.warn('[AA Helper] Creator country /models fetch failed:', err);
+                    }
+                }
+
+                // Step 2: Fetch 1 representative /models/<slug> per remaining uncached creator (gentle concurrency)
+                const remainingSlugs = collectMissingCreatorRepresentativeSlugs();
+                const concurrency = 3;
+                for (let i = 0; i < remainingSlugs.length; i += concurrency) {
+                    const batch = remainingSlugs.slice(i, i + concurrency);
+                    const results = await Promise.allSettled(
+                        batch.map(async (slug) => {
+                            const html = await fetchHtmlWithTimeout(`/models/${encodeURIComponent(slug)}`);
+                            return parseCreatorCountriesFromHtml(html);
+                        })
+                    );
+                    for (const r of results) {
+                        if (r.status === 'fulfilled' && r.value > 0) totalAdded += r.value;
+                    }
+                }
+
+                if (creatorCountryByName.size > 0) {
+                    creatorCountryLoaded = true;
+                    creatorCountryFetchedAt = Date.now();
+                    safeSetStorage(creatorCountryCacheKey, JSON.stringify(serializeCreatorCountries()));
+                } else {
+                    creatorCountryRetryAt = Date.now() + 5 * 60000;
+                }
+                return totalAdded;
+            })()
+                .catch((err) => {
+                    creatorCountryRetryAt = Date.now() + 5 * 60000;
+                    console.warn('[AA Helper] Creator country fetch failed:', err);
+                    return 0;
+                })
+                .finally(() => {
+                    creatorCountryPromise = null;
+                });
+            return creatorCountryPromise;
+        }
+
+        function requestCreatorCountryData() {
+            if (creatorCountryPromise) return;
+            const pending = ensureCreatorCountryData(false);
+            if (pending) pending.then((added) => { if (added > 0 && !isBusy) fullSync(); }).catch(() => {});
         }
 
         function addAgentScoreEntry(store, key, agent, score) {
@@ -5726,6 +5979,21 @@
                             title,
                         };
                     }
+                    case 'custom:creator-country': {
+                        const rec = lookupCreatorCountry(modelName, variantName);
+                        const text = rec ? rec.name : '--';
+                        const title = rec
+                            ? `Creator: ${rec.creator}\nCountry: ${rec.name} (${rec.code})`
+                            : creatorCountryPromise
+                              ? 'Loading creator countries from AA /models...'
+                              : 'No creator country available';
+                        return {
+                            text,
+                            html: `<div class="text-center whitespace-nowrap">${escapeHtml(text)}</div>`,
+                            num: null,
+                            title,
+                        };
+                    }
                     case 'custom:formula': {
                         const formula = analysisPrefs.formula;
                         const left = getFieldMeta(formula.left);
@@ -5907,7 +6175,7 @@
                     } else {
                         td.removeAttribute(ATTRS.sortVal);
                     }
-                    const source = f.id === 'custom:release-date' ? 'AA /models catalog' : PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
+                    const source = f.id === 'custom:release-date' || f.id === 'custom:creator-country' ? 'AA /models catalog' : PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
                     td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) && f.id !== 'custom:release-date' ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
                 }
                 anchorAfter = td;
@@ -6491,6 +6759,9 @@
                     const info = getRowModelAndVariant(tr);
                     const creator = getRowCreator(tr, info.modelName);
                     if (creator) discoveredCreators.add(creator);
+                    if (creator && creator !== 'Unknown' && info.modelName && !reactCreatorByModel.has(info.modelName)) {
+                        reactCreatorByModel.set(info.modelName, creator);
+                    }
                     currentParentName = info.modelName;
                     if (info.modelName) discoveredModels.add(info.modelName);
 
@@ -7089,7 +7360,7 @@
             const rawScore = td.getAttribute(ATTRS.sortVal);
             const num = rawScore !== null && rawScore !== '' ? Number(rawScore) : rawCell?.num;
             const display = buildExcelCell(td.textContent);
-            if (zakkiCol === 'custom:release-date') return display;
+            if (zakkiCol === 'custom:release-date' || zakkiCol === 'custom:creator-country') return display;
             if (!Number.isFinite(num)) return display;
             let fmt = display.z || '0.########';
             if (PARAMETER_FIELDS.has(zakkiCol)) fmt = '#,##0.######" B"';
@@ -7124,6 +7395,7 @@
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 if (parameterDataNeeded()) await ensureParameterData();
                 if (releaseDateDataNeeded()) await ensureReleaseDateData();
+                if (creatorCountryDataNeeded()) await ensureCreatorCountryData();
                 syncZakkiGroup(table);
                 applyCustomFilters(table);
                 renderFilterChipsBar(table);
@@ -7790,6 +8062,7 @@
                 await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
                 if (parameterDataNeeded()) await ensureParameterData();
                 if (releaseDateDataNeeded()) await ensureReleaseDateData();
+                if (creatorCountryDataNeeded()) await ensureCreatorCountryData();
 
                 removeAllSubstituteRows(table);
                 restoreOriginalDomOrder(table, true);
@@ -8048,6 +8321,7 @@
                     initialSafetyRefusalScores: serializeAgentScoreStore(safetyRefusalStore, allowedModels),
                     initialModelParameters: serializeModelParameters(allowedModels),
                     initialReleaseDates: serializeReleaseDates(allowedModels),
+                    initialCreatorCountries: serializeCreatorCountries(allowedModels),
                     initialModelSlugs: serializeModelSlugs(allowedModels),
                     initialFilterState: includeConfig ? normalizeFilterState(filterState) : createDefaultFilterState(),
                     initialPresets: includeConfig ? loadPresets() : {},
@@ -8313,6 +8587,7 @@ ${'<'}/script>
                 requestCodingAgentsData();
                 if (parameterDataNeeded()) requestParameterData();
                 if (releaseDateDataNeeded()) requestReleaseDateData();
+                if (creatorCountryDataNeeded()) requestCreatorCountryData();
             } else if (name === 'config') {
                 configPanelStatus = null;
             }
@@ -10958,7 +11233,7 @@ ${'<'}/script>
             }
             for (const [id, cells] of byField.entries()) {
                 for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
-                if (!analysisPrefs.heatmap || id === 'custom:release-date' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
+                if (!analysisPrefs.heatmap || id === 'custom:release-date' || id === 'custom:creator-country' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
                 const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
                 if (!valid.length) continue;
                 const min = valid.reduce((a,c) => Math.min(a,c.value), Infinity);
@@ -11109,7 +11384,7 @@ ${'<'}/script>
             for (const id of candidateFieldIds) {
                 if (axes.length >= 6) break;
                 const field = getFieldMeta(id);
-                if (!field || id === 'custom:release-date' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
+                if (!field || id === 'custom:release-date' || id === 'custom:creator-country' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
                 const vals = comparison.map((row) => resolveFieldCell(field, row.modelName, row.variantName).num);
                 const validNums = vals.filter((v) => Number.isFinite(v));
                 if (validNums.length < 2) continue;
@@ -12590,6 +12865,7 @@ ${'<'}/script>
                 if ((showZakki && getActiveZakkiFields().some((f) => requiresAgentData(f.id))) || (filterEnabled && filterState.numericRules.some((r) => r.enabled && requiresAgentData(r.fieldId)))) requestCodingAgentsData();
                 if (parameterDataNeeded()) requestParameterData();
                 if (releaseDateDataNeeded()) requestReleaseDateData();
+                if (creatorCountryDataNeeded()) requestCreatorCountryData();
 
                 if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
                     await ensureVariantSnapshots(table);
@@ -12695,7 +12971,7 @@ ${'<'}/script>
                         if (def.type === 'field') {
                             const resolved = resolveFieldCell(def.field, modelName, variantName);
                             cells.push(resolved.text || '--');
-                            rawObj[hName] = Number.isFinite(resolved.num) && def.field.id !== 'custom:release-date' ? resolved.num : (resolved.text || '--');
+                            rawObj[hName] = Number.isFinite(resolved.num) && def.field.id !== 'custom:release-date' && def.field.id !== 'custom:creator-country' ? resolved.num : (resolved.text || '--');
                         } else {
                             const td = nativeTds[def.idx];
                             const txt = td ? cleanText(td.textContent) : '--';

@@ -908,3 +908,96 @@ test('v2.13.0 focused improvements: Release Date filter, Pareto prefs, History t
     assert.match(api.formatDatasetAsCsv(ds), /"Acme, Inc\."/);
     assert.equal(JSON.parse(api.formatDatasetAsJson(ds))[0].Score, 92.5);
 });
+
+test('v2.14.0 Creator Country custom field parsing, formatting, sorting, export, and snapshot serialization', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const marker = '        init();';
+    const hooks = [
+        'formatCountryName', 'parseCreatorCountriesFromHtml', 'parseReleaseDatesFromHtml',
+        'lookupCreatorCountry', 'serializeCreatorCountries', 'resolveFieldCell', 'getFieldMeta',
+        'buildCellForExport', 'normalizeAnalysisPrefs', 'compareSortVals',
+        'reactCreatorByModel', 'creatorCountryByName', 'creatorCountryBySlug',
+    ];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    const store = new Map();
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', instrumented)((v) => { api = v; }, localStorage, { warn() {}, error() {}, log() {} });
+
+    // ISO country formatting
+    assert.equal(api.formatCountryName('us'), 'United States');
+    assert.equal(api.formatCountryName('CN'), 'China');
+    assert.equal(api.formatCountryName('fr'), 'France');
+    assert.equal(api.formatCountryName('ca'), 'Canada');
+    assert.equal(api.formatCountryName('kr'), 'South Korea');
+    assert.equal(api.formatCountryName('ae'), 'United Arab Emirates');
+    assert.equal(api.formatCountryName(''), '--');
+    assert.equal(api.formatCountryName('invalid'), '--');
+
+    // RSC / HTML parsing (escaped + unescaped + null country)
+    const sampleHtml = [
+        '{\\"id\\":\\"1\\",\\"slug\\":\\"anthropic\\",\\"name\\":\\"Anthropic\\",\\"logo\\":\\"/img/logos/anthropic.svg\\",\\"color\\":\\"#cc785c\\",\\"country\\":\\"us\\"}',
+        '{"id":"2","slug":"deepseek","name":"DeepSeek","logo":"/img/logos/deepseek.svg","color":"#4d6bfe","country":"cn"}',
+        '{"id":"3","slug":"cohere","name":"Cohere","logo":"/img/logos/cohere.svg","color":"#D18EE2","country":"ca"}',
+        '{"id":"4","slug":"mystery","name":"Mystery Lab","logo":"/img/logos/mystery.svg","color":"#000","country":null}',
+    ].join('\n');
+    const added = api.parseCreatorCountriesFromHtml(sampleHtml);
+    assert.equal(added, 4);
+    assert.equal(api.creatorCountryByName.get('anthropic'), 'US');
+    assert.equal(api.creatorCountryByName.get('deepseek'), 'CN');
+    assert.equal(api.creatorCountryByName.get('cohere'), 'CA');
+    assert.equal(api.creatorCountryByName.get('mystery lab'), '');
+
+    // Passive harvesting via parseReleaseDatesFromHtml
+    api.parseReleaseDatesFromHtml('{\\"slug\\":\\"mistral\\",\\"name\\":\\"Mistral\\",\\"country\\":\\"fr\\"}');
+    assert.equal(api.creatorCountryByName.get('mistral'), 'FR');
+
+    // Field metadata & cell resolution
+    const field = api.getFieldMeta('custom:creator-country');
+    assert.equal(field.label, 'Creator Country');
+    api.reactCreatorByModel.set('Claude Opus 5.6', 'Anthropic');
+    api.reactCreatorByModel.set('DeepSeek V4', 'DeepSeek');
+    api.reactCreatorByModel.set('Mystery 1', 'Mystery Lab');
+
+    const cellUS = api.resolveFieldCell(field, 'Claude Opus 5.6', 'Max');
+    assert.equal(cellUS.text, 'United States');
+    assert.equal(cellUS.num, null);
+    assert.match(cellUS.title, /Anthropic/);
+    assert.match(cellUS.title, /United States \(US\)/);
+
+    const cellCN = api.resolveFieldCell(field, 'DeepSeek V4', '__standalone__');
+    assert.equal(cellCN.text, 'China');
+
+    const cellNull = api.resolveFieldCell(field, 'Mystery 1', '__standalone__');
+    assert.equal(cellNull.text, '--');
+
+    // Alphabetical sorting (missing sorts last)
+    assert.ok(api.compareSortVals('china', 'united states', 'asc') < 0);
+    assert.ok(api.compareSortVals('china', 'united states', 'desc') > 0);
+    assert.ok(api.compareSortVals(null, 'china', 'asc') > 0);
+
+    // XLSX export keeps string display value
+    const fakeTd = {
+        textContent: 'United States',
+        getAttribute: (a) => (a === 'data-aa-zakki-col' ? 'custom:creator-country' : null),
+    };
+    const xlCell = api.buildCellForExport(fakeTd);
+    assert.equal(xlCell.t, 's');
+    assert.equal(xlCell.v, 'United States');
+
+    // Excluded from numeric analysis prefs
+    const prefs = api.normalizeAnalysisPrefs({ qualityField: 'custom:creator-country' });
+    assert.notEqual(prefs.qualityField, 'custom:creator-country');
+
+    // Snapshot serialization (full + filtered)
+    const serAll = api.serializeCreatorCountries();
+    assert.equal(serAll.byName['anthropic'], 'US');
+    assert.equal(serAll.bySlug['cohere'], 'CA');
+    const serFiltered = api.serializeCreatorCountries(new Set(['DeepSeek V4']));
+    assert.equal(serFiltered.byName['deepseek'], 'CN');
+    assert.equal(serFiltered.byName['anthropic'], undefined);
+});

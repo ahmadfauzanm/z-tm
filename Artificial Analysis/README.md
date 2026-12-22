@@ -1,6 +1,12 @@
-# Artificial Analysis Leaderboard Helper — 2.13.0
+# Artificial Analysis Leaderboard Helper — 2.14.0
 
-This release upgrades existing Filters, Analysis, and Export features without adding extra dock clutter or row overlays: **Release Date recency filter**, **Interactive Pareto scatterplot** (Log scale, Creator/License colors, click-to-jump), **Compare Radar Chart & Copy Markdown**, **Multi-Snapshot Historical Timeline with Secret Gist backup**, and **Copy as Markdown / CSV / JSON** in `Export ▾`.
+This release adds a **Creator Country** custom field (`custom:creator-country`) sourced from Artificial Analysis's `/models` catalog, alongside all existing Zakki custom fields, filters, analysis, cloud sync, and export capabilities.
+
+## 2.14.0 — Creator Country Custom Field
+
+- **Creator Country (`Fields → Custom Metrics → Creator Country`):**
+  - Displays the country of each model's creator/organization (e.g., `United States`, `China`, `France`, `Canada`, `South Korea`, `United Arab Emirates`) resolved from Artificial Analysis's official creator metadata (`country` ISO 3166-1 alpha-2 code) on `/models` and representative `/models/<slug>` pages.
+  - Supports alphabetical sorting (missing values always sort last), tooltip with creator name + ISO code, 24-hour local/GM caching, progressive loading, and full compatibility with XLSX, HTML Snapshot, Markdown, CSV, and JSON exports.
 
 ## 2.13.0 — Focused Improvements to Filters, Analysis & Export
 
