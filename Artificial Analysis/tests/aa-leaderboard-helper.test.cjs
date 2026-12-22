@@ -512,7 +512,7 @@ test('Compact 1-word-per-line header helpers & persistence', () => {
     assert.match(source, /var\(--zk-model-width,\s*165px\)/);
     assert.match(source, /initialCompactHeaders:\s*includeConfig\s*\?\s*prevCompactHeaders\s*:\s*false/);
     assert.match(source, /id="aa-zf-model-width"/);
-    assert.match(source, /id="aa-an-model-width"/);
+    assert.match(source, /id="aa-an-width-field"/);
     assert.match(source, /aa-zf-oneword/);
 
     const marker = '        init();';
@@ -1000,4 +1000,98 @@ test('v2.14.0 Creator Country custom field parsing, formatting, sorting, export,
     const serFiltered = api.serializeCreatorCountries(new Set(['DeepSeek V4']));
     assert.equal(serFiltered.byName['deepseek'], 'CN');
     assert.equal(serFiltered.byName['anthropic'], undefined);
+});
+
+function loadHelperV3({ gmFetch = null, stored = {} } = {}) {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const hooks = [
+        'exportUserConfigObject', 'importUserConfigObject', 'getCanonicalConfigString', 'normalizeViewExtra', 'normalizeViewExtras',
+        'captureViewExtra', 'loadPresets', 'getReactOrderMap', 'normalizeGitHubSyncConfig', 'isScriptCheckDue', 'formatScriptUpdateError',
+        'SCRIPT_VERSION', 'KEYS',
+        'setSync: (v) => { githubSyncConfig = normalizeGitHubSyncConfig(v); }',
+        'getStyle: () => ({ tableStyle, density, viewExtras })',
+    ];
+    const instrumented = source.replace('        init();', '        expose({' + hooks.join(',') + '});');
+    const store = new Map(Object.entries(stored));
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', 'fetch', instrumented)((v) => { api = v; }, localStorage, { warn() {}, error() {}, log() {} }, gmFetch);
+    return { api, store, source };
+}
+
+test('v3.0.0 table style, row height and views survive export/import without changing old backups', () => {
+    const { api, store } = loadHelperV3();
+    assert.deepEqual({ ...api.getStyle(), viewExtras: {} }, { tableStyle: 'enhanced', density: 'normal', viewExtras: {} });
+
+    // A backup from an older version has none of the new keys: it must still hash the same
+    const current = api.exportUserConfigObject();
+    const legacy = JSON.parse(JSON.stringify(current));
+    delete legacy.tableStyle;
+    delete legacy.density;
+    delete legacy.viewExtras;
+    assert.equal(api.getCanonicalConfigString(legacy), api.getCanonicalConfigString(current));
+
+    // Importing an old backup leaves the new settings alone
+    api.importUserConfigObject({ schema: 'aa-leaderboard-helper-config', version: 2, tableStyle: 'original', density: 'compact' });
+    api.importUserConfigObject(legacy);
+    assert.equal(api.getStyle().tableStyle, 'original');
+    assert.equal(api.getStyle().density, 'compact');
+    assert.equal(store.get(api.KEYS.tableStyle), 'original');
+    assert.notEqual(api.getCanonicalConfigString(), api.getCanonicalConfigString(legacy));
+
+    // Unknown values are ignored
+    api.importUserConfigObject({ schema: 'aa-leaderboard-helper-config', tableStyle: 'neon', density: 7 });
+    assert.equal(api.getStyle().tableStyle, 'original');
+
+    // Views keep columns and sort, and drop malformed entries
+    const extra = api.normalizeViewExtra({ hideNative: true, sort: [{ id: 'custom:cai', dir: 'desc' }, { id: 'x', dir: 'sideways' }, null] });
+    assert.equal(extra.hideNative, true);
+    assert.deepEqual(extra.sort, [{ id: 'custom:cai', dir: 'desc' }]);
+    assert.deepEqual(Object.keys(api.normalizeViewExtras({ B: extra, A: extra, bad: 'x' })), ['A', 'B']);
+    api.importUserConfigObject({ schema: 'aa-leaderboard-helper-config', viewExtras: { Mine: extra } });
+    assert.deepEqual(api.exportUserConfigObject().viewExtras.Mine, extra);
+});
+
+test('v3.0.0 script updates: private-repo error, separate token, and check interval', () => {
+    const { api } = loadHelperV3();
+    const cfg = api.normalizeGitHubSyncConfig({ token: 'sync-token', updateToken: '  update-token ' });
+    assert.equal(cfg.updateToken, 'update-token');
+    assert.equal(cfg.token, 'sync-token');
+    assert.equal(api.normalizeGitHubSyncConfig({}).updateToken, '');
+    api.setSync(cfg);
+    const exported = JSON.stringify(api.exportUserConfigObject());
+    assert.ok(!exported.includes('update-token') && !exported.includes('sync-token'), 'tokens never leave through config export');
+
+    assert.match(api.formatScriptUpdateError(404, '', api.normalizeGitHubSyncConfig({})), /private|token/i);
+
+    const now = Date.parse('2026-01-10T12:00:00Z');
+    const due = (lastScriptCheckAt) => { api.setSync({ lastScriptCheckAt }); return api.isScriptCheckDue(now); };
+    assert.equal(due(''), true);
+    assert.equal(due('2026-01-10T11:00:00Z'), false);
+    assert.equal(due('2026-01-09T12:00:00Z'), true);
+    assert.equal(due('2026-02-01T00:00:00Z'), true, 'a clock set back does not block checks forever');
+});
+
+test('v3.0.0 same-named leaderboard entries keep their own position', () => {
+    const { source } = loadHelperV3();
+    const start = source.indexOf('        function getReactOrderMap(table) {');
+    const body = source.slice(start, source.indexOf('\n        }', start) + 10);
+    const row = (name, canExpand, depth = 0) => ({ depth, original: { release: { name } }, getCanExpand: () => canExpand });
+    const rows = [row('Astra', true), row('Astra', false, 1), row('Other', false), row('Astra', false)];
+    const map = new Function('getReactTableInstance', 'cleanText', `${body}\nreturn getReactOrderMap({});`)(
+        () => ({ getRowModel: () => ({ rows }) }),
+        (s) => String(s).trim()
+    );
+    assert.equal(map.get('astra|group'), 0);
+    assert.equal(map.get('other'), 1);
+    assert.equal(map.get('astra|single'), 2);
+});
+
+test('v3.0.0 userscript header matches the running version', () => {
+    const { api, source } = loadHelperV3();
+    assert.match(source, new RegExp(`@version\\s+${api.SCRIPT_VERSION.replace(/\./g, '\\.')}\\r?\\n`));
 });

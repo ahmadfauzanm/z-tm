@@ -1,6 +1,38 @@
-# Artificial Analysis Leaderboard Helper — 2.14.0
+# Artificial Analysis Leaderboard Helper — 3.0.0
 
-This release adds a **Creator Country** custom field (`custom:creator-country`) sourced from Artificial Analysis's `/models` catalog, alongside all existing Zakki custom fields, filters, analysis, cloud sync, and export capabilities.
+Version 3.0.0 replaces the floating dock and drawer with one workspace built into the leaderboard page. Saved settings, presets, sync and shortcuts from 2.x carry over.
+
+## 3.0.0 — New interface and script updates
+
+**Layout**
+
+- **Toolbar** above the table, which stays visible while you scroll. It holds Views, the mode switch, Columns, Export and Settings.
+- **Modes:** Table, Chart (Pareto), Compare (side-by-side table and radar) and History each use the full page width.
+- **Views** save filters, columns and sort together. Existing filter presets appear as views and still change only the filters until you save them again.
+- **Filter chips** show every active filter. Click a chip to edit it, or use Add filter. AND/OR, include/exclude and numeric rules are still available.
+- **Row tools:** pin a model to the top, or tick rows and choose Compare.
+- **Ctrl+K** finds models, columns, views and actions. It replaces the site's own Ctrl+K on this page.
+- Small screens and exported HTML snapshots use the same interface.
+
+**Two table styles**
+
+Choose Enhanced (score bars, highlighted best values, pinned rows) or Original (the site's own look) under Columns → Table style. Row height can be Compact, Normal or Roomy. The choice is saved and synced.
+
+**Script updates**
+
+This repository is private, so Tampermonkey gets a 404 from `@updateURL` and cannot update the script on its own. The script now checks for updates itself:
+
+1. Install 3.0.0 by hand once.
+2. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only, with Contents: Read-only.
+3. Paste it in Settings → Script updates → Update token, then choose Save and check.
+
+The script then checks about every 6 hours. When a newer version is on `main`, an Update button appears in the toolbar and Tampermonkey asks you to confirm. The token stays in this browser and is never exported or synced. Updates without any confirmation need a public script URL.
+
+**Fixes**
+
+- HTML export no longer fails when two leaderboard entries share a name, such as the two GPT-6.3 Astra entries. Their variants also stay under the right row.
+- Restoring History from a Gist works again.
+- Exported HTML opens without waiting for the Excel library to download.
 
 ## 2.14.0 — Creator Country Custom Field
 
@@ -175,7 +207,7 @@ Node.js 20+ (no npm dependencies):
 node --test "Artificial Analysis/tests/aa-leaderboard-helper.test.cjs"
 ```
 
-The test harness loads the actual userscript source and instruments its private functions in memory; it does not modify the production file. At preparation time 66 checks passed in the isolated JavaScript runtime, and 3 WHATWG URL checks were run separately against the extracted production function with Node 22.16.0. The complete Node test command has not yet been run locally because this environment cannot fetch GitHub Raw. RSC payloads in the suite are synthetic, not captures of live upstream responses.
+The test harness loads the actual userscript source and instruments its private functions in memory; it does not modify the production file. RSC payloads in the suite are synthetic, not captures of live upstream responses.
 
 ## Browser acceptance checklist (required before merging)
 
