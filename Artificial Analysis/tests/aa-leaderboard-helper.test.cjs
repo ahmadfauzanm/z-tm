@@ -1001,3 +1001,179 @@ test('v2.14.0 Creator Country custom field parsing, formatting, sorting, export,
     assert.equal(serFiltered.byName['deepseek'], 'CN');
     assert.equal(serFiltered.byName['anthropic'], undefined);
 });
+
+function loadHelperV215({ fetchFn = null, stored = {} } = {}) {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const hooks = [
+        'SCRIPT_VERSION',
+        'KEYS',
+        'normalizeViewExtra',
+        'normalizeViewExtras',
+        'normalizeGitHubSyncConfig',
+        'exportUserConfigObject',
+        'importUserConfigObject',
+        'reloadStateFromStorage',
+        'getCanonicalConfigString',
+        'isScriptCheckDue',
+        'formatScriptUpdateError',
+        'getAvailableUpdateVersion',
+        'saveView',
+        'applyView',
+        'deleteView',
+        'pullHistoryFromGist',
+        'loadHistorySnapshots',
+        'searchPaletteItems',
+        'niceTicks',
+        'logTicks',
+        'makeChartScale',
+        'setSync: (v) => { githubSyncConfig = normalizeGitHubSyncConfig(v); }',
+        'getViewState: () => ({ showZakki, hideNative, compactHeaders, customSortCol, customSortDir, viewExtras })',
+        'setViewState: (p) => { if ("showZakki" in p) showZakki = p.showZakki; if ("hideNative" in p) hideNative = p.hideNative; if ("compactHeaders" in p) compactHeaders = p.compactHeaders; if ("customSortCol" in p) customSortCol = p.customSortCol; if ("customSortDir" in p) customSortDir = p.customSortDir; }',
+    ];
+    const instrumented = source.replace('        init();', '        expose({' + hooks.join(',') + '});');
+    const store = new Map(Object.entries(stored));
+    const localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    let api;
+    new Function('expose', 'localStorage', 'console', 'fetch', instrumented)(
+        (v) => { api = v; },
+        localStorage,
+        { warn() {}, error() {}, log() {} },
+        fetchFn
+    );
+    return { api, store, source };
+}
+
+test('v2.15.0 Views (viewExtras) preserve legacy config hashes and roundtrip layout + sort', () => {
+    const { api, store } = loadHelperV215();
+    const current = api.exportUserConfigObject();
+    const legacy = JSON.parse(JSON.stringify(current));
+    delete legacy.viewExtras;
+    assert.equal(api.getCanonicalConfigString(legacy), api.getCanonicalConfigString(current));
+
+    const extra = api.normalizeViewExtra({
+        hideNative: true,
+        compactHeaders: true,
+        sort: [{ id: 'custom:cai', dir: 'desc' }, { id: 'x', dir: 'sideways' }, null],
+    });
+    assert.equal(extra.hideNative, true);
+    assert.equal(extra.compactHeaders, true);
+    assert.deepEqual(extra.sort, [{ id: 'custom:cai', dir: 'desc' }]);
+    assert.deepEqual(Object.keys(api.normalizeViewExtras({ B: extra, A: extra, bad: 'x' })), ['A', 'B']);
+
+    // Save full view vs filter-only preset
+    api.setViewState({ hideNative: true, compactHeaders: true, customSortCol: 'custom:cai', customSortDir: 'desc' });
+    api.saveView('Coding Focus', { includeLayout: true });
+    api.saveView('Filters Only', { includeLayout: false });
+    assert.ok(api.getViewState().viewExtras['Coding Focus']);
+    assert.equal(api.getViewState().viewExtras['Filters Only'], undefined);
+
+    // Apply full view restores layout + sort
+    api.setViewState({ hideNative: false, compactHeaders: false, customSortCol: null, customSortDir: null });
+    assert.equal(api.applyView('Coding Focus'), true);
+    assert.equal(api.getViewState().hideNative, true);
+    assert.equal(api.getViewState().compactHeaders, true);
+    assert.equal(api.getViewState().customSortCol, 'custom:cai');
+    assert.equal(api.getViewState().customSortDir, 'desc');
+
+    // Export / import / reload roundtrip
+    const exported = api.exportUserConfigObject();
+    assert.equal(exported.viewExtras['Coding Focus'].hideNative, true);
+    api.deleteView('Coding Focus');
+    assert.equal(api.getViewState().viewExtras['Coding Focus'], undefined);
+    api.importUserConfigObject(exported);
+    assert.equal(api.getViewState().viewExtras['Coding Focus'].hideNative, true);
+    assert.ok(store.get(api.KEYS.viewExtras).includes('Coding Focus'));
+});
+
+test('v2.15.0 private-repo script updates: separate token, 404 guidance, 6h check interval, and @version match', () => {
+    const { api, source } = loadHelperV215();
+    assert.match(source, new RegExp(`@version\\s+${api.SCRIPT_VERSION.replace(/\./g, '\\.')}\\r?\\n`));
+
+    const cfg = api.normalizeGitHubSyncConfig({ token: 'sync-token', updateToken: '  update-token  ' });
+    assert.equal(cfg.updateToken, 'update-token');
+    assert.equal(cfg.token, 'sync-token');
+    assert.equal(api.normalizeGitHubSyncConfig({}).updateToken, '');
+    api.setSync(cfg);
+    const exported = JSON.stringify(api.exportUserConfigObject());
+    assert.ok(!exported.includes('update-token') && !exported.includes('sync-token'), 'tokens must never leak through config export');
+
+    assert.match(api.formatScriptUpdateError(404, '', api.normalizeGitHubSyncConfig({})), /private|token/i);
+    assert.match(api.formatScriptUpdateError(401, '', cfg), /expired|rejected/i);
+
+    const now = Date.parse('2026-06-10T12:00:00Z');
+    const due = (lastScriptCheckAt) => { api.setSync({ lastScriptCheckAt }); return api.isScriptCheckDue(now); };
+    assert.equal(due(''), true);
+    assert.equal(due('2026-06-10T11:00:00Z'), false);
+    assert.equal(due('2026-06-10T05:00:00Z'), true);
+    assert.equal(due('2026-07-01T00:00:00Z'), true, 'clock set back must not block update checks forever');
+
+    api.setSync({ lastRemoteVersion: '2.99.0' });
+    assert.equal(api.getAvailableUpdateVersion(), '2.99.0');
+    api.setSync({ lastRemoteVersion: api.SCRIPT_VERSION });
+    assert.equal(api.getAvailableUpdateVersion(), '');
+});
+
+test('v2.15.0 bug fixes: same-named React order, History Gist restore, async SheetJS, compact dock & Alt+Shift+K palette', async () => {
+    const remoteHistory = {
+        schema: 'aa-leaderboard-history',
+        version: 1,
+        snapshots: [{ id: 'snap-remote-1', label: 'Remote Snap', timestamp: '2026-06-01T00:00:00Z', method: 'm', rows: [{ key: 'k', label: 'Model A', quality: 80, cost: 2 }] }],
+    };
+    const mockFetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({
+            files: {
+                'aa-leaderboard-history.json': { content: JSON.stringify(remoteHistory) },
+            },
+        }),
+    });
+    const { api, source } = loadHelperV215({ fetchFn: mockFetch });
+
+    // 1) History restore from Gist reads res.json (not res.data)
+    api.setSync({ mode: 'gist', token: 'ghp_test', gistId: 'abcdef1234567890' });
+    const pulled = await api.pullHistoryFromGist();
+    assert.equal(pulled, true);
+    const snaps = api.loadHistorySnapshots();
+    assert.equal(snaps.length, 1);
+    assert.equal(snaps[0].label, 'Remote Snap');
+
+    // 2) Same-named leaderboard entries keep distinct group/single order positions
+    const start = source.indexOf('        function getReactOrderMap(table) {');
+    const body = source.slice(start, source.indexOf('\n        }', start) + 10);
+    const row = (name, canExpand, depth = 0) => ({ depth, original: { release: { name } }, getCanExpand: () => canExpand });
+    const rows = [row('Astra', true), row('Astra', false, 1), row('Other', false), row('Astra', false)];
+    const map = new Function('getReactTableInstance', 'cleanText', `${body}\nreturn getReactOrderMap({});`)(
+        () => ({ getRowModel: () => ({ rows }) }),
+        (s) => String(s).trim()
+    );
+    assert.equal(map.get('astra|group'), 0);
+    assert.equal(map.get('other'), 1);
+    assert.equal(map.get('astra|single'), 2);
+
+    // 3) Async SheetJS in exported HTML & compact dock / View popover / Alt+Shift+K palette (no Ctrl+K hijack)
+    assert.match(source, /<script async src="https:\/\/cdn\.sheetjs\.com\/xlsx-0\.20\.3\/package\/dist\/xlsx\.full\.min\.js">/);
+    assert.match(source, /#aa-helper-view-menu\.zk-menu,/);
+    assert.match(source, /id = 'aa-helper-view-menu'/);
+    assert.match(source, /id = 'aa-helper-cmdk'/);
+    assert.ok(!source.includes("e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key).toLowerCase() === 'k'"), 'must not hijack site Ctrl+K');
+
+    // 4) Command palette search ranking + Pareto axis ticks
+    const items = [
+        { group: 'Models', label: 'Claude Opus 4.6', hint: 'Anthropic' },
+        { group: 'Models', label: 'Opus Mini', hint: 'Test' },
+        { group: 'Actions', label: 'Open Filters & Views', hint: 'Alt+Shift+F' },
+    ];
+    const hits = api.searchPaletteItems(items, 'opus');
+    assert.equal(hits[0].label, 'Opus Mini');
+    assert.equal(hits[1].label, 'Claude Opus 4.6');
+    assert.ok(api.niceTicks(0, 100, 5).length >= 3);
+    assert.ok(api.logTicks(0.1, 100).length >= 3);
+    const scale = api.makeChartScale([1, 10, 100], true, 0, 100);
+    assert.ok(scale.pos(10) > scale.pos(1) && scale.pos(100) > scale.pos(10));
+});

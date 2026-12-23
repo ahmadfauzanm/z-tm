@@ -1,6 +1,29 @@
-# Artificial Analysis Leaderboard Helper — 2.14.0
+# Artificial Analysis Leaderboard Helper — 2.15.0
 
-This release adds a **Creator Country** custom field (`custom:creator-country`) sourced from Artificial Analysis's `/models` catalog, alongside all existing Zakki custom fields, filters, analysis, cloud sync, and export capabilities.
+This release delivers a **compact single-row floating dock**, **tabbed Analysis drawer**, **Views (Presets saving filters + columns + sort)**, **Quick Command Palette (`Alt+Shift+K`)**, **Private-Repo In-Script Updates**, and key reliability fixes while keeping the helper cleanly separated from Artificial Analysis's native table styling.
+
+## 2.15.0 — Compact Floating Dock, Views, Command Palette, Private-Repo Updates & Fixes
+
+- **Compact Single-Row Floating Dock & Cleaner 5-Tab Drawer:**
+  - Consolidated the bottom-right dock into one compact row: `Zakki · visible/total`, Filter split-button (`[switch | Filters]`), `View ▾` popover (Zakki columns, Hide native, Compact 1-word headers, Priority toggle, Expand/Collapse all, Manage columns/priority, Coding Agents refresh), `Analysis`, `🔍` Quick Search, `Export ▾`, and `Sync ▾`.
+  - Trimmed the drawer tab bar to 5 roomy tabs (`Filters`, `Fields`, `Priority`, `Analysis`, `Config`); `Interactive HTML…` continues to open cleanly from `Export ▾`.
+- **Views (`Filters → Views & Presets`):**
+  - Save filters together with active Zakki columns, Hide Native, Compact headers, and custom sort under one name (optional *"Also save columns & sort (full View)"* checkbox).
+  - Fully backward compatible with legacy filter-only presets and existing config backup hashes.
+- **Quick Command Palette (`Alt+Shift+K` or `🔍` button):**
+  - Search and jump to models (`Enter`), add/remove from Compare (`Shift+Enter`), pin/unpin Priority (`Alt+Enter`), switch Views/Presets, toggle any column, or trigger exports and actions — without overriding the site's native `Ctrl+K`.
+- **Tabbed Analysis Drawer & Better Charts (`Analysis`):**
+  - Split Analysis into 4 clean sub-tabs: **Pareto**, **Compare**, **History**, and **Formulas**.
+  - **Pareto SVG:** nice linear/log ticks with scale padding, anti-overlap point labels, floating nearest-point tooltip, click-to-inspect card, consistent table-wide Creator colors, log-axis `> 0` guard, and one-click *Compare best-value*.
+  - **Compare:** keyboard-navigable quick-add model autocomplete, wider Radar Chart SVG with dynamic label anchors (up to 30 characters), and *Best value* fill button.
+- **Private-Repo In-Script Updates (`Config → Script updates` & `Sync ▾`):**
+  - Supports a dedicated read-only fine-grained GitHub **Update token** (*Contents: Read-only*, stored locally and never exported/synced) for private repositories where `@updateURL` returns 404.
+  - Checks every 6 hours and on tab visibility return, uses GitHub Contents API short-lived authenticated `download_url` to open Tampermonkey's install/update confirmation tab (with `.user.js` download fallback and popup-blocker recovery), and avoids re-rendering Config while typing.
+- **Bug Fixes:**
+  - Fixed **Restore History from Secret Gist** (`res.json?.files` and `res.json?.message` instead of `res.data` / `res.error`).
+  - Fixed sort order, variant grouping, and HTML export when two leaderboard entries share the same name (distinct `group` vs `single` keys in `getReactOrderMap`).
+  - Exported HTML snapshots now load SheetJS with `async` so they open immediately without waiting on CDN downloads.
+  - Filtered zero-delta rows out of the History score-change table and guarded `getTable()` against internal helper tables.
 
 ## 2.14.0 — Creator Country Custom Field
 
