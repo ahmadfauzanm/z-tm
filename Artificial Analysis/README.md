@@ -1,4 +1,11 @@
-# Artificial Analysis Leaderboard Helper — 2.22.0
+# Artificial Analysis Leaderboard Helper — 2.23.0
+
+## 2.23.0 — Clearer Icons, Heatmap Toggle & Color Legend
+
+- Priority models now use `📌`. `★` only means an Important column.
+- `View ▾` has a **Heatmap** switch and a small legend for the table colors.
+- The heatmap skips values that are neither better nor worse: total and active parameters, coding agent count and total output tokens.
+- `⚡` / `📌` row buttons are gray until they are on.
 
 ## 2.22.0 — Sync Crash Fix, Readable Table Colors & No More Stale Drawer
 
