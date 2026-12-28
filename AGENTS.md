@@ -7,7 +7,8 @@ Project: Tampermonkey userscripts. This file applies to the entire repository an
 - `Artificial Analysis/tests/aa-leaderboard-helper.test.cjs`: Node.js regression suite.
 - `Artificial Analysis/README.md`: user-facing feature and release documentation.
 - `Artificial Analysis/archive/`: historical versions; leave unchanged unless explicitly requested.
-- `.github/workflows/aa-leaderboard-tests.yml`: CI checks (Node.js 22).
+- `Artificial Analysis/tests/check-release.cjs`: local release consistency checks.
+- `Artificial Analysis/tests/browser-smoke.py`: local browser smoke tests.
 
 ## Before editing
 1. Read the relevant source, tests, and documentation. Inspect `git status --short --branch` and `git diff` to identify existing user changes.
@@ -25,11 +26,14 @@ Project: Tampermonkey userscripts. This file applies to the entire repository an
 - Follow the surrounding code style; prefer minimal, reviewable changes over unrelated refactors.
 
 ## Validation
+**GitHub Actions is strictly prohibited.** Do not create, restore, modify, enable, trigger, or rely on GitHub Actions workflows, including third-party actions and remote CI jobs on GitHub. Run all tests, linting, builds, and release validation locally. If local validation is unavailable, report the limitation instead of using GitHub Actions. Normal Git operations, GitHub repository APIs, Gist sync, and userscript updates remain permitted.
+
 For any change to the production userscript, run these exact commands from the repository root when Node.js is available:
 
 ```bash
 node --check "Artificial Analysis/aa-leaderboard-helper.user.js"
 node --test "Artificial Analysis/tests/aa-leaderboard-helper.test.cjs"
+node "Artificial Analysis/tests/check-release.cjs"
 ```
 
 - Update/add regression tests for changed behavior where practical. The test suite instruments the production source in memory; preserve its instrumentation anchor unless intentionally updating the harness.
