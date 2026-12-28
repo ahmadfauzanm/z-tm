@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.21.0
+// @version      2.21.1
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.21.0';
+        const SCRIPT_VERSION = '2.21.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -3141,7 +3141,9 @@
                     align-items: center;
                     gap: 6px;
                     min-width: 0;
-                    padding-right: 48px;
+                    max-width: 100%;
+                    overflow: hidden;
+                    padding-right: 2px;
                 }
                 .aa-active-jump {
                     display: inline-flex;
@@ -3159,6 +3161,14 @@
                     font-size: 12.5px;
                     line-height: 1.25;
                     min-width: 0;
+                    max-width: 100%;
+                    overflow: hidden;
+                }
+                .aa-active-jump > span:first-child {
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    max-width: 100%;
                 }
                 .aa-active-jump:hover {
                     text-decoration: underline;
@@ -3248,8 +3258,12 @@
                     cursor: grab;
                     user-select: none;
                 }
-                .aa-row-drag-handle:hover {
-                    color: #334155;
+                .aa-row-act-hover-only {
+                    display: none;
+                }
+                table[data-aa-helper-target] tbody tr:hover .aa-row-act-hover-only,
+                table[data-aa-helper-target] tbody tr:focus-within .aa-row-act-hover-only {
+                    display: inline-flex;
                 }
                 .aa-chip-count--active {
                     background: var(--zk-success-soft);
@@ -6344,9 +6358,10 @@
 
         function extractRewardHackingRate(row) {
             if (!row || typeof row !== 'object') return null;
+            const unwrap = (cand) => normalizeRatePercent(typeof cand === 'object' && cand ? cand.rate ?? cand.value ?? cand.pct : cand);
             const direct = [row.rewardHackingRate, row.rewardHacking, row.frontierCodeRewardHacking, row.reward_hacking_rate];
             for (const cand of direct) {
-                const pct = normalizeRatePercent(typeof cand === 'object' && cand ? cand.rate ?? cand.value ?? cand.pct : cand);
+                const pct = unwrap(cand);
                 if (pct !== null) return pct;
             }
             if (Array.isArray(row.evals)) {
@@ -6354,7 +6369,7 @@
                 if (fcEval) {
                     const evalCands = [fcEval.rewardHackingRate, fcEval.rewardHacking, fcEval.mean?.rewardHacking, fcEval.mean?.rewardHackingRate];
                     for (const cand of evalCands) {
-                        const pct = normalizeRatePercent(cand);
+                        const pct = unwrap(cand);
                         if (pct !== null) return pct;
                     }
                 }
@@ -6364,10 +6379,29 @@
 
         function extractSafetyRefusalRate(row) {
             if (!row || typeof row !== 'object') return null;
-            const direct = [row.safetyRefusalRate, row.refusalRate, row.safetyRefusals, row.refusals, row.safety_refusal_rate];
+            const unwrapSafetyObj = (cand) => {
+                if (cand && typeof cand === 'object') {
+                    const directPct = normalizeRatePercent(cand.rate ?? cand.refusalRate ?? cand.blockedRate ?? cand.value);
+                    if (directPct !== null) return directPct;
+                    if (typeof cand.refusedAttemptCount === 'number' && typeof cand.attemptCount === 'number' && cand.attemptCount > 0) {
+                        return normalizeRatePercent(cand.refusedAttemptCount / cand.attemptCount);
+                    }
+                    return null;
+                }
+                return normalizeRatePercent(cand);
+            };
+            const direct = [row.safety, row.safetyRefusalRate, row.refusalRate, row.safetyRefusals, row.refusals, row.safety_refusal_rate];
             for (const cand of direct) {
-                const pct = normalizeRatePercent(typeof cand === 'object' && cand ? cand.rate ?? cand.refusalRate ?? cand.blockedRate ?? cand.value : cand);
+                const pct = unwrapSafetyObj(cand);
                 if (pct !== null) return pct;
+            }
+            if (Array.isArray(row.evals) && row.evals.length > 0) {
+                const rates = row.evals
+                    .map((e) => (e && e.safety ? unwrapSafetyObj(e.safety) : null))
+                    .filter((v) => v !== null);
+                if (rates.length > 0) {
+                    return rates.reduce((sum, v) => sum + v, 0) / rates.length;
+                }
             }
             return null;
         }
@@ -8423,9 +8457,107 @@
                     }
                 }
             }
-            if (!snap || !Array.isArray(snap.variants)) return null;
+            if (!snap || !Array.isArray(snap.variants) || snap.variants.length === 0) return null;
             const targetLower = (cleanText(variantName) || '__default__').toLowerCase();
-            return snap.variants.find((v) => (cleanText(v.variantName) || '__default__').toLowerCase() === targetLower) || null;
+            // 1. Exact case-insensitive match
+            const exact = snap.variants.find((v) => (cleanText(v.variantName) || '__default__').toLowerCase() === targetLower);
+            if (exact) return exact;
+            // 2. Default/standalone picks the best (first) variant in snapshot
+            if (targetLower === '__default__' || targetLower === '__standalone__') {
+                return snap.variants[0];
+            }
+            // 3. Effort/category match (e.g. "High" matches "Adaptive Reasoning, High", never "Xhigh")
+            const reqCats = getVariantCategories(variantName, false);
+            if (reqCats.length > 0 && reqCats[0] !== 'Other') {
+                const catMatch = snap.variants.find((v) => {
+                    const vCats = Array.isArray(v.cats) && v.cats.length > 0 ? v.cats : getVariantCategories(v.variantName, false);
+                    return reqCats.every((rc) => vCats.includes(rc));
+                });
+                if (catMatch) return catMatch;
+            }
+            return null;
+        }
+
+        function findCachedRowForActiveEntry(modelName, variantName) {
+            if (!modelName) return null;
+            const isSubstantive = (e) => Boolean(e && (e.hasIntel || (e.nativeCells && e.nativeCells.size > 4)));
+            const exact = rowDataCache.get(`${modelName}|||${variantName}`);
+            if (exact && variantName !== '__default__' && isSubstantive(exact)) return { keyVariant: variantName, entry: exact };
+            const mLower = modelName.toLowerCase();
+            const vLower = (cleanText(variantName) || '__default__').toLowerCase();
+            const candidates = [];
+            for (const [k, entry] of rowDataCache.entries()) {
+                const sep = k.indexOf('|||');
+                if (sep <= 0) continue;
+                if (k.slice(0, sep).toLowerCase() !== mLower) continue;
+                const candVar = k.slice(sep + 3);
+                if (candVar === '__default__' && !isSubstantive(entry)) continue;
+                if (candVar.toLowerCase() === vLower) return { keyVariant: candVar, entry };
+                candidates.push({ keyVariant: candVar, entry });
+            }
+            if (candidates.length === 0) return exact ? { keyVariant: variantName, entry: exact } : null;
+            if (vLower === '__default__' || vLower === '__standalone__') return candidates[0];
+            const reqCats = getVariantCategories(variantName, false);
+            if (reqCats.length > 0 && reqCats[0] !== 'Other') {
+                const catHit = candidates.find((c) => {
+                    const cCats = getVariantCategories(c.keyVariant, c.keyVariant === '__standalone__');
+                    return reqCats.every((rc) => cCats.includes(rc));
+                });
+                if (catHit) return catHit;
+            }
+            if (candidates.length === 1 && (candidates[0].keyVariant === '__standalone__' || candidates[0].keyVariant === '__default__')) {
+                return candidates[0];
+            }
+            return null;
+        }
+
+        function resolveBestVariantForActiveEntry(modelName, requestedVariant, hit) {
+            const req = cleanText(requestedVariant) || '__default__';
+            const reqLower = req.toLowerCase();
+            const reqCats = getVariantCategories(req, false);
+
+            // 1. Check expanded child rows in DOM
+            if (hit && hit.group.childTrs && hit.group.childTrs.length > 0) {
+                const exactChild = hit.group.childTrs.find((c) => {
+                    const cInfo = getRowModelAndVariant(c, modelName);
+                    return (cInfo.variantName || '__default__').toLowerCase() === reqLower;
+                });
+                if (exactChild) return getRowModelAndVariant(exactChild, modelName).variantName || req;
+                if (reqLower === '__default__' || reqLower === '__standalone__') {
+                    const firstChild = hit.group.childTrs.find((c) => c.style.display !== 'none') || hit.group.childTrs[0];
+                    if (firstChild) return getRowModelAndVariant(firstChild, modelName).variantName || req;
+                }
+                if (reqCats.length > 0 && reqCats[0] !== 'Other') {
+                    const catChild = hit.group.childTrs.find((c) => {
+                        const cInfo = getRowModelAndVariant(c, modelName);
+                        const cCats = getVariantCategories(cInfo.variantName, false);
+                        return reqCats.every((rc) => cCats.includes(rc));
+                    });
+                    if (catChild) return getRowModelAndVariant(catChild, modelName).variantName || req;
+                }
+            }
+
+            // 2. Check variantSnapshotCache
+            const snapMatch = findVariantSnapshotForModel(modelName, req);
+            if (snapMatch && snapMatch.variantName) return snapMatch.variantName;
+
+            // 3. Check collapsed parent row
+            if (hit && !isExpandedParentRow(hit.group.parentTr) && hit.info.variantName) {
+                const pVar = hit.info.variantName;
+                if (pVar.toLowerCase() === reqLower || reqLower === '__default__' || reqLower === '__standalone__') {
+                    return pVar;
+                }
+                const pCats = getVariantCategories(pVar, pVar === '__standalone__');
+                if (reqCats.length > 0 && reqCats[0] !== 'Other' && reqCats.every((rc) => pCats.includes(rc))) {
+                    return pVar;
+                }
+            }
+
+            // 4. Check rowDataCache
+            const cacheMatch = findCachedRowForActiveEntry(modelName, req);
+            if (cacheMatch && cacheMatch.keyVariant) return cacheMatch.keyVariant;
+
+            return req;
         }
 
         function resolveActiveRowVariantForParent(group) {
@@ -8454,6 +8586,11 @@
             const groups = buildRowGroups(tbody);
             if (groups.length === 0) return;
 
+            // Ensure React data & variant snapshots are harvested if any active model lacks snapshot data
+            if (!IS_EXPORTED_SNAPSHOT && activeModels.some((it) => !variantSnapshotCache.has(it.model))) {
+                harvestFromReactTable(table, { populateSnapshots: true });
+            }
+
             const groupByModelLower = new Map();
             for (const g of groups) {
                 const info = getRowModelAndVariant(g.parentTr);
@@ -8468,15 +8605,27 @@
                 idx === 0 ? 'release' : findColIdFromThFiber(th) || inferColIdFromHeaderName(cleanText(th.textContent))
             );
             const activeFields = showZakki ? getActiveZakkiFields() : [];
-            const fallbackTemplate = groups[0].parentTr;
+
+            // Always pick a non-expanded row with the full native cell count as template so column alignment is exact
+            const expectedNativeCols = nativeHeaders.length;
+            const isCleanTemplateRow = (tr) => {
+                if (!tr || isExpandedParentRow(tr)) return false;
+                const nativeTds = tr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`);
+                return nativeTds.length === expectedNativeCols && !Array.from(nativeTds).some((td) => (td.colSpan || 1) > 1);
+            };
+            const fallbackTemplate =
+                groups.map((g) => g.parentTr).find(isCleanTemplateRow) ||
+                groups.flatMap((g) => g.childTrs).find((tr) => tr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`).length === expectedNativeCols) ||
+                groups[0].parentTr;
 
             runWithoutObserving(() => {
                 const frag = document.createDocumentFragment();
                 for (const entry of activeModels) {
                     const hit = groupByModelLower.get(entry.model.toLowerCase()) || null;
                     const modelName = hit ? hit.info.modelName : entry.model;
-                    const variantName = entry.variant || '__default__';
-                    const templateTr = hit ? hit.group.parentTr : fallbackTemplate;
+                    const requestedVariant = entry.variant || '__default__';
+                    const effectiveVariant = resolveBestVariantForActiveEntry(modelName, requestedVariant, hit);
+                    const templateTr = hit && isCleanTemplateRow(hit.group.parentTr) ? hit.group.parentTr : fallbackTemplate;
                     if (!templateTr) continue;
 
                     const activeTr = templateTr.cloneNode(true);
@@ -8490,13 +8639,13 @@
                     activeTr.style.display = '';
                     activeTr.setAttribute(ATTRS.activeRow, '1');
                     activeTr.setAttribute(ATTRS.activeModel, modelName);
-                    activeTr.setAttribute(ATTRS.activeVariant, variantName);
+                    activeTr.setAttribute(ATTRS.activeVariant, requestedVariant);
 
                     // Populate first cell (creator logo + model name + specific reasoning tag)
                     const firstTd = activeTr.querySelector('td:first-child');
                     if (firstTd) {
                         const srcImg = hit ? hit.group.parentTr.querySelector('td:first-child img') : null;
-                        const vLbl = formatActiveVariantLabel(variantName);
+                        const vLbl = formatActiveVariantLabel(effectiveVariant) || formatActiveVariantLabel(requestedVariant);
                         firstTd.innerHTML = '';
                         const wrap = document.createElement('div');
                         wrap.className = 'aa-active-cell';
@@ -8530,36 +8679,49 @@
 
                     // Populate native cells from matching child row, variant snapshot, or cache
                     const nativeTds = Array.from(activeTr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
-                    const targetVarLower = variantName.toLowerCase();
+                    const effVarLower = effectiveVariant.toLowerCase();
                     let matchedChildTr = null;
                     if (hit && hit.group.childTrs && hit.group.childTrs.length > 0) {
                         matchedChildTr = hit.group.childTrs.find((c) => {
                             const cInfo = getRowModelAndVariant(c, modelName);
-                            return (cInfo.variantName || '__default__').toLowerCase() === targetVarLower;
+                            return (cInfo.variantName || '__default__').toLowerCase() === effVarLower;
                         }) || null;
                     }
-                    const variantSnap = findVariantSnapshotForModel(modelName, variantName);
-                    const cachedRow = rowDataCache.get(`${modelName}|||${variantName}`) || rowDataCache.get(`${entry.model}|||${variantName}`) || null;
+                    const variantSnap = findVariantSnapshotForModel(modelName, effectiveVariant);
+                    const cachedHit = findCachedRowForActiveEntry(modelName, effectiveVariant);
+                    const cachedRow = cachedHit ? cachedHit.entry : null;
                     const parentMatchesVariant =
                         hit &&
-                        !isExpandedParentRow(hit.group.parentTr) &&
-                        ((hit.info.variantName || '__default__').toLowerCase() === targetVarLower ||
-                            variantName === '__default__' ||
-                            variantName === '__standalone__');
+                        isCleanTemplateRow(hit.group.parentTr) &&
+                        templateTr === hit.group.parentTr &&
+                        ((hit.info.variantName || '__default__').toLowerCase() === effVarLower ||
+                            effVarLower === '__default__' ||
+                            effVarLower === '__standalone__');
 
                     if (matchedChildTr) {
                         const childNativeTds = Array.from(matchedChildTr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
                         for (let i = 1; i < nativeTds.length; i++) {
-                            if (childNativeTds[i]) nativeTds[i].innerHTML = childNativeTds[i].innerHTML;
-                            else nativeTds[i].textContent = '--';
+                            if (childNativeTds[i]) {
+                                nativeTds[i].innerHTML = childNativeTds[i].innerHTML;
+                            } else {
+                                const colId = nativeColIds[i];
+                                const cell = cachedRow && cachedRow.nativeCells && colId ? cachedRow.nativeCells.get(colId) : null;
+                                if (cell && cell.html) nativeTds[i].innerHTML = cell.html;
+                                else if (cell && cell.text) nativeTds[i].textContent = cell.text;
+                                else nativeTds[i].textContent = '--';
+                            }
                         }
                     } else if (variantSnap && variantSnap.byColName) {
                         for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
                             const colName = nativeColNames[i];
                             if (variantSnap.byColName.has(colName)) {
                                 nativeTds[i].innerHTML = variantSnap.byColName.get(colName);
-                            } else if (!parentMatchesVariant) {
-                                nativeTds[i].textContent = '--';
+                            } else {
+                                const colId = nativeColIds[i];
+                                const cell = cachedRow && cachedRow.nativeCells && colId ? cachedRow.nativeCells.get(colId) : null;
+                                if (cell && cell.html) nativeTds[i].innerHTML = cell.html;
+                                else if (cell && cell.text) nativeTds[i].textContent = cell.text;
+                                else if (!parentMatchesVariant) nativeTds[i].textContent = '--';
                             }
                         }
                     } else if (!parentMatchesVariant) {
@@ -8572,9 +8734,9 @@
                         }
                     }
 
-                    // Populate Zakki cells
+                    // Populate Zakki cells using resolved effectiveVariant
                     if (showZakki && activeFields.length > 0) {
-                        updateZakkiCellsInRow(activeTr, modelName, variantName, false, false, activeFields);
+                        updateZakkiCellsInRow(activeTr, modelName, effectiveVariant, false, false, activeFields);
                     } else {
                         activeTr.querySelectorAll(`td[${ATTRS.zakkiCol}]`).forEach((td) => td.remove());
                     }
@@ -8695,19 +8857,19 @@
                     bar.setAttribute(ATTRS.rowActions, '1');
 
                     const handle = document.createElement('span');
-                    handle.className = 'aa-row-drag-handle';
+                    handle.className = 'aa-row-drag-handle aa-row-act-hover-only';
                     handle.textContent = '⋮⋮';
                     handle.title = 'Drag row to reorder Active';
                     bar.appendChild(handle);
 
                     bar.appendChild(
-                        createRowActionBtn('↑', 'Move Active row up', '', () => moveActiveModelByIndex(idx, idx - 1), idx === 0)
+                        createRowActionBtn('↑', 'Move Active row up', 'aa-row-act-hover-only', () => moveActiveModelByIndex(idx, idx - 1), idx === 0)
                     );
                     bar.appendChild(
                         createRowActionBtn(
                             '↓',
                             'Move Active row down',
-                            '',
+                            'aa-row-act-hover-only',
                             () => moveActiveModelByIndex(idx, idx + 1),
                             idx >= activeModels.length - 1
                         )
@@ -8750,7 +8912,7 @@
                             if (isPrioActive) {
                                 attachTableRowDragHandlers(displayTr, 'priority', prioInfo.name, table);
                                 const handle = document.createElement('span');
-                                handle.className = 'aa-row-drag-handle';
+                                handle.className = 'aa-row-drag-handle aa-row-act-hover-only';
                                 handle.textContent = '⋮⋮';
                                 handle.title = 'Drag row to reorder Priority';
                                 bar.appendChild(handle);
@@ -8759,7 +8921,7 @@
                                     createRowActionBtn(
                                         '↑',
                                         `Move ${modelName} up in Priority`,
-                                        '',
+                                        'aa-row-act-hover-only',
                                         () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx - 1),
                                         prioInfo.idx === 0
                                     )
@@ -8768,7 +8930,7 @@
                                     createRowActionBtn(
                                         '↓',
                                         `Move ${modelName} down in Priority`,
-                                        '',
+                                        'aa-row-act-hover-only',
                                         () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx + 1),
                                         prioInfo.idx >= priorityModels.length - 1
                                     )
@@ -10393,6 +10555,9 @@ ${'<'}/script>
             if (name === 'fields') {
                 const table = getTable();
                 if (table) harvestFromReactTable(table, { populateSnapshots: false });
+            } else if (name === 'priority') {
+                const table = getTable();
+                if (table) harvestFromReactTable(table, { populateSnapshots: true });
             } else if (name === 'filters') {
                 const table = getTable();
                 if (table) scanTableFilterMetadata(table);

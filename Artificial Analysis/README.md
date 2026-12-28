@@ -1,4 +1,13 @@
-# Artificial Analysis Leaderboard Helper — 2.21.0
+# Artificial Analysis Leaderboard Helper — 2.21.1
+
+## 2.21.1 — Bug Fixes: Active Row Data & Alignment, Safety Refusal & Reward Hacking Parsing
+
+- **Fixed Active Rows showing `--` and misaligned columns:**
+  - `syncActiveRows` now harvests React variant snapshots on demand, resolves generic/default Active entries (e.g. `High` or `Default`) to each model's real canonical variant name (e.g. `Adaptive Reasoning, High`), skips empty `__default__` cache shells, and always clones a non-expanded row with the full native column structure so every cell aligns cleanly with the table below.
+  - Opening the `Priority` drawer now harvests React variant snapshots immediately so real reasoning pills appear right away; reorder buttons (`⋮⋮`, `↑`, `↓`) on Active/Priority table rows reveal on hover so they never overlap model names at rest.
+- **Fixed Safety Refusal & Reward Hacking empty data (`--`):**
+  - Updated `extractSafetyRefusalRate` to read `row.safety.rate` (and equal-weight `row.evals[*].safety.rate` fallback) matching the live `/agents/coding-agents` RSC schema.
+  - Updated `extractRewardHackingRate` to unwrap nested `evals[*].rewardHacking.rate` objects on FrontierCode-AA 2.0.
 
 ## 2.21.0 — Upgraded Batch Active Models Picker UX
 

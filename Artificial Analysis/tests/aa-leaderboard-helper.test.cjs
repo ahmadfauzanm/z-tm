@@ -1667,3 +1667,69 @@ test('2.21.0: Active Models multi-query search (comma OR / space AND) & batch ad
     assert.equal(res2.addedCount, 1);
     assert.equal(res2.totalCount, 5);
 });
+
+test('2.21.1: Safety Refusal & Reward Hacking live RSC parsing + Active variant resolution', () => {
+    const anchor = '        init();';
+    const exportSnippet = `
+        globalThis.__v2211Api = {
+            extractSafetyRefusalRate,
+            extractRewardHackingRate,
+            findCachedRowForActiveEntry,
+            findVariantSnapshotForModel,
+            rowDataCache,
+            variantSnapshotCache,
+        };
+    `;
+    const vmMod = require('node:vm');
+    const scriptPath = path.join(__dirname, '..', 'aa-leaderboard-helper.user.js');
+    const instrumented = fs.readFileSync(scriptPath, 'utf8').replace(anchor, exportSnippet);
+    const store = new Map();
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout, clearTimeout,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    vmMod.runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v2211Api;
+
+    // Live /agents/coding-agents RSC shape: row.safety.rate and fcEval.rewardHacking.rate
+    const liveRow = {
+        safety: { attemptCount: 966, refusedAttemptCount: 9, rate: 0.008064516129032258, refusals: [] },
+        evals: [
+            { datasetIndexName: 'frontiercode-v2.0', safety: { rate: 0 }, rewardHacking: { attemptCount: 396, flaggedAttemptCount: 2, rate: 0.00505 } },
+            { datasetIndexName: 'swe-atlas-qna', safety: { rate: 0.024193548387096774 }, rewardHacking: null },
+        ],
+    };
+    const safetyPct = api.extractSafetyRefusalRate(liveRow);
+    assert.ok(Math.abs(safetyPct - 0.8064516129032258) < 1e-6);
+    const hackPct = api.extractRewardHackingRate(liveRow);
+    assert.ok(Math.abs(hackPct - 0.505) < 1e-6);
+
+    // Fallback to equal-weight evals[*].safety.rate when top-level row.safety is absent
+    const evalsOnlyRow = {
+        evals: [
+            { datasetIndexName: 'frontiercode-v2.0', safety: { rate: 0 } },
+            { datasetIndexName: 'swe-atlas-qna', safety: { rate: 0.06 } },
+        ],
+    };
+    assert.ok(Math.abs(api.extractSafetyRefusalRate(evalsOnlyRow) - 3) < 1e-6);
+
+    // Active variant resolution skips empty __default__ shell and fuzzy-matches effort category cleanly
+    api.rowDataCache.set('Claude Opus 4.6|||__default__', { fc: null, tb: null, hasIntel: false, nativeCells: new Map() });
+    api.rowDataCache.set('Claude Opus 4.6|||Adaptive Reasoning, High', { fc: 75, tb: 80, hasIntel: true, nativeCells: new Map([['intelligenceIndex', { text: '78', html: '78', num: 78 }]]) });
+    api.rowDataCache.set('Claude Opus 4.6|||Adaptive Reasoning, Xhigh', { fc: 79, tb: 82, hasIntel: true, nativeCells: new Map([['intelligenceIndex', { text: '81', html: '81', num: 81 }]]) });
+
+    const highHit = api.findCachedRowForActiveEntry('Claude Opus 4.6', 'High');
+    assert.equal(highHit?.keyVariant, 'Adaptive Reasoning, High');
+    const xhighHit = api.findCachedRowForActiveEntry('Claude Opus 4.6', 'Xhigh');
+    assert.equal(xhighHit?.keyVariant, 'Adaptive Reasoning, Xhigh');
+    const defHit = api.findCachedRowForActiveEntry('Claude Opus 4.6', '__default__');
+    assert.equal(defHit?.keyVariant, 'Adaptive Reasoning, High');
+});
