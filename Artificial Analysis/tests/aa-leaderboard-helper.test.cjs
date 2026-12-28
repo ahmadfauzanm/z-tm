@@ -33,6 +33,7 @@ async function runRegressionSuite(source, env = {}) {
         'detectIntelligenceIndexVersion','getActiveFilterSummaryLines','renderManualActiveRulesList','exportUserConfigObject',
         'summarizePresetState','isPresetModified','getSplitManualItems',
         'normalizeGitHubSyncConfig','encodeRepoPath','utf8ToBase64','base64ToUtf8','compareSemver','parseUserscriptVersion',
+        'encodeDevicePairingCode','decodeDevicePairingCode',
         'setGitHubSyncConfig: (v) => { githubSyncConfig = normalizeGitHubSyncConfig(v); }',
         'pullConfigFromGitHub','pushConfigToGitHub','checkScriptUpdateFromGitHub',
         'getCompactHeaderLabel','splitHeaderWords','getEffectiveFieldMinWidth','renderZakkiHeaderLabelHtml',
@@ -1176,4 +1177,44 @@ test('v2.15.0 bug fixes: same-named React order, History Gist restore, async She
     assert.ok(api.logTicks(0.1, 100).length >= 3);
     const scale = api.makeChartScale([1, 10, 100], true, 0, 100);
     assert.ok(scale.pos(10) > scale.pos(1) && scale.pos(100) > scale.pos(10));
+});
+
+test('2.16.0: 1-Click Device Pairing Code encode/decode & cleaned Config UI', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const marker = '        init();';
+    const hooks = ['encodeDevicePairingCode', 'decodeDevicePairingCode', 'normalizeGitHubSyncConfig'];
+    const instrumented = source.replace(marker, '        expose({' + hooks.join(',') + '});');
+    let api;
+    const storage = new Map();
+    const localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
+    const load = new Function('expose', 'fetch', 'AbortController', 'setTimeout', 'clearTimeout', 'URL', 'console', 'localStorage', 'crypto', 'DecompressionStream', 'Response', instrumented);
+    load((v) => { api = v; }, async () => ({ ok: true, status: 200, text: async () => '', json: async () => ({}) }), class { constructor() { this.signal = {}; } abort() {} }, () => 1, () => {}, URL, { warn() {}, error() {}, log() {} }, localStorage, globalThis.crypto, globalThis.DecompressionStream, globalThis.Response);
+
+    // Round-trip Secret Gist pairing code
+    const code = api.encodeDevicePairingCode({
+        mode: 'gist',
+        token: 'ghp_exampletoken1234567890',
+        gistId: 'https://gist.github.com/user/abcdef1234567890',
+        autoSync: false,
+        autoSyncDelaySec: 10,
+    });
+    assert.ok(code.startsWith('AA-PAIR-1:'));
+    const decoded = api.decodeDevicePairingCode(`  \`${code}\` \n `);
+    assert.equal(decoded.mode, 'gist');
+    assert.equal(decoded.token, 'ghp_exampletoken1234567890');
+    assert.equal(decoded.gistId, 'abcdef1234567890');
+    assert.equal(decoded.autoSync, true);
+    assert.equal(decoded.autoSyncDelaySec, 10);
+
+    // Rejects missing token, bad prefix, and corrupted base64
+    assert.throws(() => api.encodeDevicePairingCode({ mode: 'gist', token: '' }), /token/i);
+    assert.throws(() => api.decodeDevicePairingCode(''), /Pairing Code/i);
+    assert.throws(() => api.decodeDevicePairingCode('WRONG:abc'), /Invalid Pairing Code/i);
+    assert.throws(() => api.decodeDevicePairingCode('AA-PAIR-1:!!!not-base64!!!'), /corrupted/i);
+
+    // Config UI exposes pairing controls and collapses optional private-repo update token
+    assert.match(source, /id="aa-gh-copy-pair"/);
+    assert.match(source, /id="aa-gh-pair-input"/);
+    assert.match(source, /id="aa-gh-apply-pair"/);
+    assert.match(source, /Private repository token \(optional/);
 });

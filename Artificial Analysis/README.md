@@ -1,6 +1,14 @@
-# Artificial Analysis Leaderboard Helper — 2.15.0
+# Artificial Analysis Leaderboard Helper — 2.16.0
 
-This release delivers a **compact single-row floating dock**, **tabbed Analysis drawer**, **Views (Presets saving filters + columns + sort)**, **Quick Command Palette (`Alt+Shift+K`)**, **Private-Repo In-Script Updates**, and key reliability fixes while keeping the helper cleanly separated from Artificial Analysis's native table styling.
+This release adds **1-Click Device Pairing** for effortless multi-device config sync and streamlines the **Script updates** UI for public-repo native Tampermonkey updates, building on the compact single-row floating dock, tabbed Analysis drawer, Views, and Quick Command Palette (`Alt+Shift+K`).
+
+## 2.16.0 — 1-Click Device Pairing & Streamlined Public-Repo Updates
+
+- **1-Click Device Pairing (`Config → Cloud Config Sync`):**
+  - Click **Copy Pairing Code** on your primary configured device to generate a compact `AA-PAIR-1:...` pairing string containing your Secret Gist/Repo sync settings.
+  - On any additional device, paste the Pairing Code and click **Pair & Sync** (or press `Enter`) — automatically saves your sync connection, enables **2-way Auto-Sync**, and immediately pulls your latest remote configuration.
+- **Cleaner Public-Repo Script Updates (`Config → Script updates`):**
+  - With the repository public, native Tampermonkey updates (`@updateURL` / `@downloadURL`) work across all devices with zero tokens; the optional **Private repository token** field is now neatly tucked into a collapsible `<details>` section unless already configured.
 
 ## 2.15.0 — Compact Floating Dock, Views, Command Palette, Private-Repo Updates & Fixes
 

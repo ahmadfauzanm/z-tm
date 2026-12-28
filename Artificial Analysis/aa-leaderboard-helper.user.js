@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.15.0
-// @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Priority Models, Private-Repo In-Script Updates, Smart Secret Gist & GitHub Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
+// @version      2.16.0
+// @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Priority Models, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
@@ -24,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.15.0';
+        const SCRIPT_VERSION = '2.16.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1250,6 +1250,114 @@
         function saveGitHubSyncConfig() {
             if (IS_EXPORTED_SNAPSHOT) return;
             safeSetStorage(KEYS.githubSync, JSON.stringify(githubSyncConfig));
+        }
+
+        const PAIRING_CODE_PREFIX = 'AA-PAIR-1:';
+
+        function encodeDevicePairingCode(cfgGh = githubSyncConfig) {
+            const c = normalizeGitHubSyncConfig(cfgGh);
+            if (!c.token) {
+                throw new Error('Connect and save your GitHub token before generating a Pairing Code.');
+            }
+            const def = createDefaultGitHubSyncConfig();
+            const payload = {
+                v: 1,
+                mode: c.mode,
+                token: c.token,
+                autoSync: true,
+                autoSyncDelaySec: c.autoSyncDelaySec,
+            };
+            if (c.mode === 'gist') {
+                if (c.gistId) payload.gistId = c.gistId;
+                if (c.gistFilename && c.gistFilename !== def.gistFilename) payload.gistFilename = c.gistFilename;
+            } else {
+                if (c.repo && c.repo !== def.repo) payload.repo = c.repo;
+                if (c.branch && c.branch !== def.branch) payload.branch = c.branch;
+                if (c.configPath && c.configPath !== def.configPath) payload.configPath = c.configPath;
+            }
+            if (c.scriptPath && c.scriptPath !== def.scriptPath) payload.scriptPath = c.scriptPath;
+            if (c.updateToken) payload.updateToken = c.updateToken;
+            return PAIRING_CODE_PREFIX + utf8ToBase64(JSON.stringify(payload));
+        }
+
+        function decodeDevicePairingCode(rawCode) {
+            const cleaned = String(rawCode || '')
+                .trim()
+                .replace(/^[`"' \t\r\n]+|[`"' \t\r\n]+$/g, '');
+            if (!cleaned) {
+                throw new Error('Paste a Pairing Code from your other device first.');
+            }
+            if (!cleaned.startsWith(PAIRING_CODE_PREFIX)) {
+                throw new Error(`Invalid Pairing Code format (expected "${PAIRING_CODE_PREFIX}...").`);
+            }
+            const b64 = cleaned.slice(PAIRING_CODE_PREFIX.length).replace(/\s+/g, '');
+            let parsed;
+            try {
+                parsed = JSON.parse(base64ToUtf8(b64));
+            } catch {
+                throw new Error('Pairing Code is corrupted or incomplete. Copy the full code and try again.');
+            }
+            if (!parsed || typeof parsed !== 'object' || parsed.v !== 1) {
+                throw new Error('Unsupported Pairing Code version.');
+            }
+            const token = typeof parsed.token === 'string' ? parsed.token.trim() : '';
+            if (!token) {
+                throw new Error('Pairing Code is missing a GitHub token.');
+            }
+            const mode = parsed.mode === 'repo' ? 'repo' : 'gist';
+            return normalizeGitHubSyncConfig({
+                ...createDefaultGitHubSyncConfig(),
+                mode,
+                token,
+                gistId: typeof parsed.gistId === 'string' ? parsed.gistId : '',
+                gistFilename: typeof parsed.gistFilename === 'string' ? parsed.gistFilename : undefined,
+                repo: typeof parsed.repo === 'string' ? parsed.repo : undefined,
+                branch: typeof parsed.branch === 'string' ? parsed.branch : undefined,
+                configPath: typeof parsed.configPath === 'string' ? parsed.configPath : undefined,
+                scriptPath: typeof parsed.scriptPath === 'string' ? parsed.scriptPath : undefined,
+                updateToken: typeof parsed.updateToken === 'string' ? parsed.updateToken : '',
+                autoSync: parsed.autoSync !== false,
+                autoPull: false,
+                autoSyncDelaySec: parsed.autoSyncDelaySec,
+            });
+        }
+
+        async function applyDevicePairingCode(rawCode) {
+            if (IS_EXPORTED_SNAPSHOT || githubSyncBusy) return false;
+            let paired;
+            try {
+                paired = decodeDevicePairingCode(rawCode);
+            } catch (err) {
+                const msg = err?.message || 'Invalid Pairing Code.';
+                configPanelStatus = { ok: false, text: msg };
+                showToast(msg, 'error', 6000);
+                renderActivePanel();
+                return false;
+            }
+            githubSyncConfig = {
+                ...paired,
+                lastSyncAt: '',
+                lastSyncAction: '',
+                lastSyncedHash: '',
+                lastRemoteUpdatedAt: '',
+                lastRemoteEtag: '',
+            };
+            githubSyncFormDraft = null;
+            pendingSyncConflict = null;
+            lastSyncErrorText = '';
+            saveGitHubSyncConfig();
+            updateFloatingUI();
+            renderActivePanel();
+            const pulled = await pullConfigFromGitHub({ force: true });
+            if (pulled) {
+                configPanelStatus = {
+                    ok: true,
+                    text: 'Device paired & synced! 2-way Auto-Sync is now active on this device.',
+                };
+                showToast('Device paired! Config synced and 2-way Auto-Sync enabled.', 'success', 6000);
+                renderActivePanel();
+            }
+            return pulled;
         }
 
         function getCanonicalConfigString(cfgObj = null) {
@@ -10966,20 +11074,23 @@ ${'<'}/script>
                                       <span class="zk-badge ${hasUpdate ? 'zk-badge--warning' : 'zk-badge--neutral'}">${hasUpdate ? `v${escapeHtml(updateVersion)} available` : `v${escapeHtml(SCRIPT_VERSION)}`}</span>
                                   </div>
                                   <div class="zk-hint">
-                                      ${gh.lastScriptCheckAt ? `Last checked ${escapeHtml(new Date(gh.lastScriptCheckAt).toLocaleString())}. ` : ''}Checks automatically every 6 hours. When a newer version is on <code>${escapeHtml(gh.branch)}</code>, Tampermonkey opens an update tab to confirm.
+                                      ${gh.lastScriptCheckAt ? `Last checked ${escapeHtml(new Date(gh.lastScriptCheckAt).toLocaleString())}. ` : ''}Public repo updates work natively via Tampermonkey (<code>@updateURL</code>) with no token needed. Also checks automatically every 6 hours.
                                   </div>
                                   <div class="zk-row" style="flex-wrap:wrap;gap:6px;">
                                       ${hasUpdate ? `<button type="button" id="aa-gh-install-script" class="zk-btn zk-btn--sm zk-btn--primary">Install v${escapeHtml(updateVersion)}</button><button type="button" id="aa-gh-download-script" class="zk-btn zk-btn--sm">Download .user.js</button>` : ''}
                                       <button type="button" id="aa-gh-check-script" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Check now</button>
                                   </div>
-                                  <label class="zk-field">
-                                      <span class="zk-field__label">Update token (read-only, needed while repository is private)</span>
-                                      <span class="zk-row" style="flex-wrap:nowrap;">
-                                          <input id="aa-gh-update-token" class="zk-input" style="flex:1;min-width:0;" type="password" autocomplete="off" value="${escapeHtml(draft.updateToken || '')}" placeholder="github_pat_..." />
-                                          <button type="button" id="aa-gh-update-save" class="zk-btn zk-btn--sm">Save &amp; check</button>
-                                      </span>
-                                      <span class="zk-hint"><a href="${GITHUB_FINE_GRAINED_TOKEN_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--zk-accent-text);text-decoration:underline;">Create a fine-grained token ↗</a> for <code>${escapeHtml(gh.repo)}</code> with <strong>Contents: Read-only</strong>. Stays in this browser and is never exported or synced.</span>
-                                  </label>
+                                  <details ${draft.updateToken ? 'open' : ''}>
+                                      <summary class="zk-hint" style="cursor:pointer;">Private repository token (optional — not needed for public repos)</summary>
+                                      <label class="zk-field" style="margin-top:6px;">
+                                          <span class="zk-field__label">Update token (read-only, only if repo is private)</span>
+                                          <span class="zk-row" style="flex-wrap:nowrap;">
+                                              <input id="aa-gh-update-token" class="zk-input" style="flex:1;min-width:0;" type="password" autocomplete="off" value="${escapeHtml(draft.updateToken || '')}" placeholder="github_pat_..." />
+                                              <button type="button" id="aa-gh-update-save" class="zk-btn zk-btn--sm">Save &amp; check</button>
+                                          </span>
+                                          <span class="zk-hint"><a href="${GITHUB_FINE_GRAINED_TOKEN_URL}" target="_blank" rel="noopener noreferrer" style="color:var(--zk-accent-text);text-decoration:underline;">Create a fine-grained token ↗</a> for <code>${escapeHtml(gh.repo)}</code> with <strong>Contents: Read-only</strong>. Stays in this browser and is never exported or synced.</span>
+                                      </label>
+                                  </details>
                               </div>`
                             : ''
                     }
@@ -11002,7 +11113,21 @@ ${'<'}/script>
                                       <button type="button" id="aa-gh-smart-sync" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''} title="Automatically pull remote updates or push local changes (safe conflict detection)">${githubSyncBusy ? 'Syncing…' : 'Smart Sync now'}</button>
                                       <button type="button" id="aa-gh-pull" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Pull</button>
                                       <button type="button" id="aa-gh-push" class="zk-btn zk-btn--sm" ${githubSyncBusy ? 'disabled' : ''}>Push</button>
+                                      ${hasToken ? `<button type="button" id="aa-gh-copy-pair" class="zk-btn zk-btn--sm" title="Copy a 1-click Pairing Code to connect your other devices with 1 paste (contains your GitHub token)">Copy Pairing Code</button>` : ''}
                                   </div>
+
+                                  <details ${!hasToken ? 'open' : ''}>
+                                      <summary class="zk-hint" style="cursor:pointer;font-weight:600;">
+                                          ${hasToken ? 'Pair from another device (1-Click Pairing Code)' : 'Already set up on another device? Paste Pairing Code (1 click)'}
+                                      </summary>
+                                      <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                                          <div class="zk-hint">Copy the <strong>Pairing Code</strong> from your already-configured device, paste it below, and click <strong>Pair &amp; Sync</strong> — no manual token or Gist setup needed.</div>
+                                          <div class="zk-row" style="flex-wrap:nowrap;gap:6px;">
+                                              <input id="aa-gh-pair-input" class="zk-input" style="flex:1;min-width:0;" type="password" autocomplete="off" placeholder="AA-PAIR-1:..." />
+                                              <button type="button" id="aa-gh-apply-pair" class="zk-btn zk-btn--sm zk-btn--primary" ${githubSyncBusy ? 'disabled' : ''}>Pair &amp; Sync</button>
+                                          </div>
+                                      </div>
+                                  </details>
 
                                   <details ${!isGistConnected && !(currentMode === 'repo' && hasToken) ? 'open' : ''}>
                                       <summary class="zk-hint" style="cursor:pointer;font-weight:600;">
@@ -11280,6 +11405,39 @@ ${'<'}/script>
             panel.querySelector('#aa-gh-push')?.addEventListener('click', () => {
                 if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
                 pushConfigToGitHub({ force: true });
+            });
+            panel.querySelector('#aa-gh-copy-pair')?.addEventListener('click', async () => {
+                try {
+                    if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                    const code = encodeDevicePairingCode(githubSyncConfig);
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        await navigator.clipboard.writeText(code);
+                        configPanelStatus = {
+                            ok: true,
+                            text: 'Pairing Code copied! Paste it in Config → Cloud Config Sync on your other devices (keep private — contains your GitHub token).',
+                        };
+                        showToast('Pairing Code copied! Paste on your other devices to connect in 1 click.', 'success', 6000);
+                    } else {
+                        window.prompt('Copy this Pairing Code (keep private — contains your GitHub token):', code);
+                    }
+                    renderActivePanel();
+                } catch (err) {
+                    const msg = err?.message || 'Could not create Pairing Code.';
+                    configPanelStatus = { ok: false, text: msg };
+                    showToast(msg, 'error', 5000);
+                    renderActivePanel();
+                }
+            });
+            const triggerApplyPairing = () => {
+                const inp = panel.querySelector('#aa-gh-pair-input');
+                applyDevicePairingCode(inp ? inp.value : '');
+            };
+            panel.querySelector('#aa-gh-apply-pair')?.addEventListener('click', triggerApplyPairing);
+            panel.querySelector('#aa-gh-pair-input')?.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    triggerApplyPairing();
+                }
             });
             panel.querySelector('#aa-gh-conflict-merge')?.addEventListener('click', () => {
                 resolveSyncConflict('merge');
