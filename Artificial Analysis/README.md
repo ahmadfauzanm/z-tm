@@ -1,4 +1,12 @@
-# Artificial Analysis Leaderboard Helper — 2.21.1
+# Artificial Analysis Leaderboard Helper — 2.21.2
+
+## 2.21.2 — Root Fix for Drawer Random Scroll-to-Top Bugs
+
+- **Eliminated unnecessary background drawer re-renders:**
+  - Added state-key deduplication (`getActivePanelRenderKey`) in `syncOnce()` so background table mutations or async data fetches no longer wipe and rebuild open drawer tabs (`Fields`, `Filters`, `Priority`, `Analysis`, `Config`) when the panel's displayed state has not changed.
+  - Paused background drawer refreshes while the user is actively scrolling (`scroll` guard) or holding pointer down inside the drawer.
+- **Universal scroll-position preservation:**
+  - Upgraded `withPreservedFocus` to automatically snapshot and restore `scrollTop` / `scrollLeft` across **all** scrollable containers inside any drawer tab (before and after focus restoration) so no panel or sub-list jumps back to the top.
 
 ## 2.21.1 — Bug Fixes: Active Row Data & Alignment, Safety Refusal & Reward Hacking Parsing
 

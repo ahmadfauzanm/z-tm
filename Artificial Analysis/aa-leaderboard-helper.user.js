@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.21.1
+// @version      2.21.2
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.21.1';
+        const SCRIPT_VERSION = '2.21.2';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1250,7 +1250,10 @@
                 saveActiveModels();
                 if (activePanel === 'priority') {
                     const content = document.getElementById('aa-helper-panel-content');
-                    if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
+                    if (content) {
+                        withPreservedFocus(content, () => renderPriorityPanel(content));
+                        lastRenderedPanelKey = getActivePanelRenderKey();
+                    }
                 }
                 fullSync();
                 if (!silentToast) {
@@ -10378,11 +10381,143 @@ ${'<'}/script>
             'snapshot-export': 'Interactive HTML Export',
         };
 
+        let lastPanelScrollAt = 0;
+        let isPointerDownInPanel = false;
+        let lastRenderedPanelKey = '';
+
+        function getActivePanelRenderKey() {
+            if (!activePanel) return '';
+            try {
+                if (activePanel === 'fields') {
+                    return JSON.stringify([
+                        'fields',
+                        zakkiFieldsConfig.order,
+                        zakkiFieldsConfig.enabled,
+                        compactHeaders,
+                        analysisPrefs.oneWordHeaders,
+                        analysisPrefs.importantFields,
+                        analysisPrefs.modelWidth,
+                        nativeFieldCatalog.size,
+                        nativeFieldGroupFilter,
+                        nativeFieldSearchTerm,
+                        lastMovedZakkiFieldId,
+                    ]);
+                }
+                if (activePanel === 'priority') {
+                    return JSON.stringify([
+                        'priority',
+                        activeModels,
+                        activeEnabled,
+                        priorityModels,
+                        priorityEnabled,
+                        filterCounts.visible,
+                        filterCounts.total,
+                        discoveredModels.size,
+                        variantSnapshotCache.size,
+                        activeSearchTerm,
+                        activePickerFilter,
+                        prioritySearchTerm,
+                    ]);
+                }
+                if (activePanel === 'filters') {
+                    return JSON.stringify([
+                        'filters',
+                        filterState,
+                        filterEnabled,
+                        activePresetName,
+                        filterCounts.visible,
+                        filterCounts.total,
+                        discoveredCreators.size,
+                        discoveredVariants.size,
+                        discoveredModels.size,
+                        Boolean(parameterPromise),
+                        creatorSearchTerm,
+                        variantCreatorSearchTerm,
+                        manualSearchTerm,
+                        manualSelectedOnly,
+                    ]);
+                }
+                if (activePanel === 'config') {
+                    return JSON.stringify([
+                        'config',
+                        showZakki,
+                        hideNative,
+                        compactHeaders,
+                        zakkiFieldsConfig.enabled.length,
+                        activeModels.length,
+                        activeEnabled,
+                        priorityModels.length,
+                        priorityEnabled,
+                        filterEnabled,
+                        githubSyncBusy,
+                        githubSyncConfig.lastSyncAt,
+                        githubSyncConfig.mode,
+                        remoteScriptCheck?.remoteVersion || '',
+                        Boolean(pendingSyncConflict),
+                        configPanelStatus?.text || '',
+                    ]);
+                }
+                if (activePanel === 'analysis') {
+                    return JSON.stringify([
+                        'analysis',
+                        analysisSubTab,
+                        analysisPrefs,
+                        filterCounts.visible,
+                        filterCounts.total,
+                        comparisonKeys.size,
+                        codingAgentsStatus,
+                        chartSelectedKey,
+                        selectedHistorySnapshotId,
+                    ]);
+                }
+            } catch {
+                // fallback to always render
+            }
+            return `${activePanel}:${Date.now()}`;
+        }
+
+        function snapshotScrollableElements(container) {
+            if (!container || typeof container.querySelectorAll !== 'function') return [];
+            const snaps = [];
+            const sel = '.aa-panel-scroll, .zk-dnd-list, .zk-check-grid, .aa-native-field-list, .aa-active-picker-list, .aa-an-compare-list, .aa-fp-creator-list, .aa-fp-variant-creator-list, .aa-fp-manual-list, .aa-prio-filtered-list';
+            const nodes = Array.from(container.querySelectorAll(sel));
+            nodes.forEach((el, idx) => {
+                if (el.scrollTop > 0 || el.scrollLeft > 0) {
+                    snaps.push({
+                        id: el.id || '',
+                        idx,
+                        scrollTop: el.scrollTop,
+                        scrollLeft: el.scrollLeft,
+                    });
+                }
+            });
+            return snaps;
+        }
+
+        function restoreScrollableElements(container, snaps) {
+            if (!container || !snaps || snaps.length === 0 || typeof container.querySelectorAll !== 'function') return;
+            const sel = '.aa-panel-scroll, .zk-dnd-list, .zk-check-grid, .aa-native-field-list, .aa-active-picker-list, .aa-an-compare-list, .aa-fp-creator-list, .aa-fp-variant-creator-list, .aa-fp-manual-list, .aa-prio-filtered-list';
+            const nodes = Array.from(container.querySelectorAll(sel));
+            for (const s of snaps) {
+                let target = null;
+                if (s.id) {
+                    const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s.id) : s.id;
+                    target = container.querySelector(`#${escId}`);
+                }
+                if (!target && nodes[s.idx]) target = nodes[s.idx];
+                if (target) {
+                    if (s.scrollTop > 0) target.scrollTop = s.scrollTop;
+                    if (s.scrollLeft > 0) target.scrollLeft = s.scrollLeft;
+                }
+            }
+        }
+
         function withPreservedFocus(container, fn) {
             if (!container) {
                 fn();
                 return;
             }
+            const scrollSnaps = snapshotScrollableElements(container);
             const active = document.activeElement;
             let state = null;
             if (active && container.contains(active)) {
@@ -10412,35 +10547,39 @@ ${'<'}/script>
                 };
             }
             fn();
-            if (!state) return;
-            let target = null;
-            if (state.id) {
-                const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(state.id) : state.id;
-                target = container.querySelector(`#${escId}`);
-            }
-            if (!target && state.name && state.value !== null) {
-                target = Array.from(container.querySelectorAll(`input[name="${state.name}"]`)).find((el) => el.value === state.value) || null;
-            }
-            if (!target && state.aaClass) {
-                const candidates = Array.from(container.querySelectorAll(`.${state.aaClass}`));
-                target = candidates.find((el) => {
-                    if (state.dataFieldId !== null) return el.getAttribute('data-field-id') === state.dataFieldId;
-                    if (state.dataModel !== null) return el.getAttribute('data-model') === state.dataModel;
-                    if (state.dataIdx !== null && el.getAttribute('data-idx') !== state.dataIdx) return false;
-                    if (state.dataGroup !== null && el.getAttribute('data-group') !== state.dataGroup) return false;
-                    if (state.value !== null && typeof el.value === 'string' && el.value !== state.value) return false;
-                    return true;
-                }) || null;
-            }
-            if (target && typeof target.focus === 'function') {
-                try {
-                    target.focus({ preventScroll: true });
-                    if (state.selStart !== null && typeof target.setSelectionRange === 'function') {
-                        target.setSelectionRange(state.selStart, state.selEnd);
-                    }
-                } catch {
-                    // ignore focus/selection errors on incompatible inputs
+            restoreScrollableElements(container, scrollSnaps);
+            if (state) {
+                let target = null;
+                if (state.id) {
+                    const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(state.id) : state.id;
+                    target = container.querySelector(`#${escId}`);
                 }
+                if (!target && state.name && state.value !== null) {
+                    target = Array.from(container.querySelectorAll(`input[name="${state.name}"]`)).find((el) => el.value === state.value) || null;
+                }
+                if (!target && state.aaClass) {
+                    const candidates = Array.from(container.querySelectorAll(`.${state.aaClass}`));
+                    target = candidates.find((el) => {
+                        if (state.dataFieldId !== null) return el.getAttribute('data-field-id') === state.dataFieldId;
+                        if (state.dataModel !== null) return el.getAttribute('data-model') === state.dataModel;
+                        if (state.dataIdx !== null && el.getAttribute('data-idx') !== state.dataIdx) return false;
+                        if (state.dataGroup !== null && el.getAttribute('data-group') !== state.dataGroup) return false;
+                        if (state.value !== null && typeof el.value === 'string' && el.value !== state.value) return false;
+                        return true;
+                    }) || null;
+                }
+                if (target && typeof target.focus === 'function') {
+                    try {
+                        target.focus({ preventScroll: true });
+                        if (state.selStart !== null && typeof target.setSelectionRange === 'function') {
+                            target.setSelectionRange(state.selStart, state.selEnd);
+                        }
+                    } catch {
+                        // ignore focus/selection errors on incompatible inputs
+                    }
+                }
+                // Re-apply scroll offsets after focus in case the browser scrolled on focus
+                restoreScrollableElements(container, scrollSnaps);
             }
         }
 
@@ -10647,6 +10786,17 @@ ${'<'}/script>
                 });
             });
 
+            panel.addEventListener('scroll', () => {
+                lastPanelScrollAt = Date.now();
+            }, { capture: true, passive: true });
+            panel.addEventListener('pointerdown', () => {
+                isPointerDownInPanel = true;
+            }, { capture: true, passive: true });
+            const clearPanelPointer = () => { isPointerDownInPanel = false; };
+            panel.addEventListener('pointerup', clearPanelPointer, { capture: true, passive: true });
+            panel.addEventListener('pointercancel', clearPanelPointer, { capture: true, passive: true });
+            panel.addEventListener('mouseleave', clearPanelPointer, { passive: true });
+
             document.body.appendChild(panel);
             return panel;
         }
@@ -10684,7 +10834,10 @@ ${'<'}/script>
             saveZakkiFieldsConfig();
             if (activePanel === 'fields') {
                 const content = document.getElementById('aa-helper-panel-content');
-                if (content) withPreservedFocus(content, () => renderFieldsManagerPanel(content));
+                if (content) {
+                    withPreservedFocus(content, () => renderFieldsManagerPanel(content));
+                    lastRenderedPanelKey = getActivePanelRenderKey();
+                }
             }
             fullSync();
         }
@@ -14870,6 +15023,7 @@ ${'<'}/script>
                 else if (activePanel === 'snapshot-export') renderSnapshotExportPanel(content);
                 else if (activePanel === 'analysis') renderAnalysisPanel(content);
             });
+            lastRenderedPanelKey = getActivePanelRenderKey();
         }
 
         // ---------------------------------------------------------------------
@@ -16148,7 +16302,14 @@ ${'<'}/script>
                 syncActiveRows(table);
                 syncRowControls(table);
                 applyConditionalFormatting(table);
-                if (activePanel && !draggedZakkiFieldId && !draggedPriorityModel && !draggedActiveKey) {
+                if (
+                    activePanel &&
+                    !draggedZakkiFieldId &&
+                    !draggedPriorityModel &&
+                    !draggedActiveKey &&
+                    !isPointerDownInPanel &&
+                    Date.now() - lastPanelScrollAt >= 600
+                ) {
                     const panel = document.getElementById('aa-helper-panel');
                     const activeEl = document.activeElement;
                     const tag = activeEl ? activeEl.tagName : '';
@@ -16159,7 +16320,10 @@ ${'<'}/script>
                         (tag === 'TEXTAREA' ||
                             tag === 'SELECT' ||
                             (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase())));
-                    if (!isInteractingInPanel && activePanel !== 'snapshot-export') renderActivePanel();
+                    const nextKey = getActivePanelRenderKey();
+                    if (!isInteractingInPanel && activePanel !== 'snapshot-export' && nextKey !== lastRenderedPanelKey) {
+                        renderActivePanel();
+                    }
                 }
                 updateFloatingUI();
             } catch (err) {

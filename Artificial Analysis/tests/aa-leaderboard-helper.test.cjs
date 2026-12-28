@@ -1733,3 +1733,42 @@ test('2.21.1: Safety Refusal & Reward Hacking live RSC parsing + Active variant 
     const defHit = api.findCachedRowForActiveEntry('Claude Opus 4.6', '__default__');
     assert.equal(defHit?.keyVariant, 'Adaptive Reasoning, High');
 });
+
+test('2.21.2: Drawer render-key deduplication avoids redundant re-renders and detects real state changes', () => {
+    const anchor = '        init();';
+    const exportSnippet = `
+        globalThis.__v2212Api = {
+            getActivePanelRenderKey,
+            setActivePanel: (p) => { activePanel = p; },
+            toggleFieldImportant,
+            moveZakkiFieldOrder,
+        };
+    `;
+    const vmMod = require('node:vm');
+    const scriptPath = path.join(__dirname, '..', 'aa-leaderboard-helper.user.js');
+    const instrumented = fs.readFileSync(scriptPath, 'utf8').replace(anchor, exportSnippet);
+    const store = new Map();
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout, clearTimeout,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    vmMod.runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v2212Api;
+
+    api.setActivePanel('fields');
+    const k1 = api.getActivePanelRenderKey();
+    const k2 = api.getActivePanelRenderKey();
+    assert.equal(k1, k2);
+
+    api.toggleFieldImportant('custom:cai');
+    const k3 = api.getActivePanelRenderKey();
+    assert.notEqual(k3, k1);
+});
