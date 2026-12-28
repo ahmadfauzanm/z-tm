@@ -1529,3 +1529,82 @@ test('2.19.0: Important column highlight (analysisPrefs.importantFields) toggle,
     assert.equal(api.isFieldImportant('custom:cai'), true);
     assert.equal(api.isFieldImportant('custom:aa-cai'), true);
 });
+
+test('2.20.0: Variant/Effort creator scope (variants.onlyCreators) filters only selected creators, handles AND/OR, roundtrips & preserves legacy hash', () => {
+    const anchor = '        init();';
+    const exportSnippet = `
+        globalThis.__v220Api = {
+            evaluateRowFilter,
+            normalizeFilterState,
+            getActiveFilterSummaryLines,
+            summarizePresetState,
+            exportUserConfigObject,
+            importUserConfigObject,
+            computeConfigHash,
+            setFilterState: (fs) => { filterState = normalizeFilterState(fs); },
+            getFilterState: () => filterState,
+        };
+    `;
+    const vmMod = require('node:vm');
+    const scriptPath = path.join(__dirname, '..', 'aa-leaderboard-helper.user.js');
+    const instrumented = fs.readFileSync(scriptPath, 'utf8').replace(anchor, exportSnippet);
+    const store = new Map();
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout, clearTimeout,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    vmMod.runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v220Api;
+
+    // Legacy hash compatibility when onlyCreators is empty
+    const baseCfg = api.exportUserConfigObject();
+    const legacyCfg = JSON.parse(JSON.stringify(baseCfg));
+    delete legacyCfg.filterState.variants.onlyCreators;
+    assert.equal(api.computeConfigHash(baseCfg), api.computeConfigHash(legacyCfg));
+
+    // Scope Variant/Effort = [High, Xhigh] ONLY to Google, Anthropic, OpenAI
+    const known = new Set(['gpt-5', 'claude 3.7 sonnet', 'gemini 2.5 pro', 'deepseek v3']);
+    api.setFilterState({
+        creators: { mode: 'all', selected: [], combinator: 'and' },
+        variants: { mode: 'custom', selected: ['High', 'Xhigh'], combinator: 'and', matchMode: 'or', onlyCreators: ['Google', 'Anthropic', 'OpenAI'] },
+    });
+
+    // Scoped creators MUST match High/Xhigh
+    assert.equal(api.evaluateRowFilter('OpenAI', ['High'], 'GPT-5', known, 'High'), true);
+    assert.equal(api.evaluateRowFilter('OpenAI', ['Low'], 'GPT-5', known, 'Low'), false);
+    assert.equal(api.evaluateRowFilter('Anthropic', ['Medium'], 'Claude 3.7 Sonnet', known, 'Medium'), false);
+    assert.equal(api.evaluateRowFilter('google', ['Xhigh'], 'Gemini 2.5 Pro', known, 'Xhigh'), true);
+
+    // Non-scoped creators (e.g. DeepSeek) are NOT restricted by Variant/Effort
+    assert.equal(api.evaluateRowFilter('DeepSeek', ['Non-reasoning'], 'DeepSeek V3', known, 'Non-reasoning'), true);
+    assert.equal(api.evaluateRowFilter('DeepSeek', ['Low'], 'DeepSeek V3', known, 'Low'), true);
+
+    // OR combinator between Creators and Scoped Variants does NOT leak unrelated creators
+    api.setFilterState({
+        creators: { mode: 'custom', selected: ['DeepSeek'], combinator: 'or' },
+        variants: { mode: 'custom', selected: ['High'], combinator: 'or', matchMode: 'or', onlyCreators: ['OpenAI'] },
+    });
+    assert.equal(api.evaluateRowFilter('DeepSeek', ['Low'], 'DeepSeek V3', known, 'Low'), true);
+    assert.equal(api.evaluateRowFilter('OpenAI', ['High'], 'GPT-5', known, 'High'), true);
+    assert.equal(api.evaluateRowFilter('OpenAI', ['Low'], 'GPT-5', known, 'Low'), false);
+    assert.equal(api.evaluateRowFilter('Meta', ['Low'], 'Llama 4', known, 'Low'), false);
+
+    // Summary & config roundtrip
+    const summaryLines = api.getActiveFilterSummaryLines();
+    assert.ok(summaryLines.some((l) => l.includes('only for: OpenAI')));
+    const presetSummary = api.summarizePresetState(api.getFilterState());
+    assert.ok(presetSummary.includes('(OpenAI)'));
+
+    const exported = api.exportUserConfigObject();
+    api.setFilterState({});
+    api.importUserConfigObject(exported);
+    assert.deepEqual(Array.from(api.getFilterState().variants.onlyCreators), ['OpenAI']);
+});

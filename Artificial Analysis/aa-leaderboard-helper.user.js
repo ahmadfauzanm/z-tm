@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.19.0
+// @version      2.20.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.19.0';
+        const SCRIPT_VERSION = '2.20.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -773,7 +773,7 @@
         function createDefaultFilterState() {
             return {
                 creators: { mode: 'all', selected: [], combinator: 'and' },
-                variants: { mode: 'all', selected: [], combinator: 'and', matchMode: 'or' },
+                variants: { mode: 'all', selected: [], combinator: 'and', matchMode: 'or', onlyCreators: [] },
                 license: { mode: 'all', combinator: 'and' },
                 manual: {
                     includeMode: 'include', // 'include' | 'exclude'
@@ -839,6 +839,9 @@
                     selected: Array.isArray(raw.variants?.selected) ? [...new Set(raw.variants.selected.filter((v) => typeof v === 'string'))] : [],
                     combinator: raw.variants?.combinator === 'or' ? 'or' : 'and',
                     matchMode: raw.variants?.matchMode === 'and' ? 'and' : 'or',
+                    onlyCreators: Array.isArray(raw.variants?.onlyCreators)
+                        ? [...new Set(raw.variants.onlyCreators.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()))]
+                        : [],
                 },
                 license: normalizeLicenseFilter(raw.license),
                 manual: {
@@ -1346,6 +1349,7 @@
         let lastCoreColumns = '';
         let activePanel = null; // null | 'filters' | 'fields' | 'priority' | 'analysis' | 'snapshot-export' | 'config'
         let creatorSearchTerm = '';
+        let variantCreatorSearchTerm = '';
         let manualSearchTerm = '';
         let manualSelectedOnly = false;
         let nativeFieldSearchTerm = '';
@@ -1592,12 +1596,23 @@
                           enabled: Array.isArray(src.zakkiFields.enabled) ? [...src.zakkiFields.enabled] : [],
                       }
                     : null,
-                filterState: src.filterState ? normalizeFilterState(src.filterState) : null,
+                filterState: (() => {
+                    if (!src.filterState) return null;
+                    const fsNorm = normalizeFilterState(src.filterState);
+                    if (fsNorm.variants && Array.isArray(fsNorm.variants.onlyCreators) && fsNorm.variants.onlyCreators.length === 0) {
+                        delete fsNorm.variants.onlyCreators;
+                    }
+                    return fsNorm;
+                })(),
                 filterPresets: (() => {
                     const out = {};
                     const rawPresets = src.filterPresets && typeof src.filterPresets === 'object' ? src.filterPresets : {};
                     for (const k of Object.keys(rawPresets).sort()) {
-                        out[k] = normalizeFilterState(rawPresets[k]);
+                        const pNorm = normalizeFilterState(rawPresets[k]);
+                        if (pNorm.variants && Array.isArray(pNorm.variants.onlyCreators) && pNorm.variants.onlyCreators.length === 0) {
+                            delete pNorm.variants.onlyCreators;
+                        }
+                        out[k] = pNorm;
                     }
                     return out;
                 })(),
@@ -5240,7 +5255,9 @@
             }
             const allVariants = getSortedVariants();
             if (filterState.variants.mode === 'custom') {
-                lines.push(`Variants (${filterState.variants.combinator.toUpperCase()}, match ${filterState.variants.matchMode.toUpperCase()}): ${filterState.variants.selected.join(', ') || 'None'}`);
+                const scopeCreators = Array.isArray(filterState.variants.onlyCreators) ? filterState.variants.onlyCreators : [];
+                const scopeText = scopeCreators.length > 0 ? `, only for: ${scopeCreators.join(', ')}` : '';
+                lines.push(`Variants (${filterState.variants.combinator.toUpperCase()}, match ${filterState.variants.matchMode.toUpperCase()}${scopeText}): ${filterState.variants.selected.join(', ') || 'None'}`);
             }
             if (filterState.license.mode !== 'all') {
                 lines.push(`License (${filterState.license.combinator.toUpperCase()}): ${filterState.license.mode}`);
@@ -8055,13 +8072,18 @@
 
             const facetActive = creatorActive || variantActive;
             const creatorPass = !creatorActive || filterState.creators.selected.includes(creator);
-            const variantPass = !variantActive || (
+            const variantOnlyCreators = Array.isArray(filterState.variants.onlyCreators) ? filterState.variants.onlyCreators : [];
+            const variantAppliesToCreator =
+                variantOnlyCreators.length === 0 ||
+                variantOnlyCreators.some((c) => c.toLowerCase() === String(creator || '').toLowerCase());
+            const variantTagMatch =
                 filterState.variants.matchMode === 'and'
                     ? filterState.variants.selected.length > 0 && filterState.variants.selected.every((v) => variantCats.includes(v))
-                    : variantCats.some((c) => filterState.variants.selected.includes(c))
-            );
+                    : variantCats.some((c) => filterState.variants.selected.includes(c));
+            const variantPass = !variantActive || !variantAppliesToCreator || variantTagMatch;
+            const variantOrPass = variantActive && variantAppliesToCreator && variantTagMatch;
             let pass = (creatorActive && variantActive && (filterState.creators.combinator === 'or' || filterState.variants.combinator === 'or'))
-                ? (creatorPass || variantPass)
+                ? (creatorPass || variantOrPass)
                 : (creatorPass && variantPass);
             let hasOtherPositive = facetActive;
 
@@ -11220,7 +11242,9 @@ ${'<'}/script>
             }
             if (st.variants.mode === 'custom') {
                 const v = st.variants.selected;
-                parts.push(`Variants: ${v.length <= 3 ? (v.join(', ') || 'None') : `${v.length} selected`}`);
+                const oc = Array.isArray(st.variants.onlyCreators) ? st.variants.onlyCreators : [];
+                const ocText = oc.length > 0 ? ` (${oc.length <= 2 ? oc.join(', ') : `${oc.length} creators`})` : '';
+                parts.push(`Variants: ${v.length <= 3 ? (v.join(', ') || 'None') : `${v.length} selected`}${ocText}`);
             }
             if (st.license.mode !== 'all') {
                 parts.push(`License: ${st.license.mode}`);
@@ -11350,6 +11374,8 @@ ${'<'}/script>
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
             const prevCreatorList = panel.querySelector('.aa-fp-creator-list');
             const prevCreatorTop = prevCreatorList ? prevCreatorList.scrollTop : 0;
+            const prevVarCreatorList = panel.querySelector('.aa-fp-variant-creator-list');
+            const prevVarCreatorTop = prevVarCreatorList ? prevVarCreatorList.scrollTop : 0;
             const prevManualList = panel.querySelector('.aa-fp-manual-list');
             const prevManualTop = prevManualList ? prevManualList.scrollTop : 0;
             const focusedManual = prevManualList && prevManualList.contains(document.activeElement) ? document.activeElement.value : null;
@@ -11503,7 +11529,7 @@ ${'<'}/script>
                     <details class="zk-card" data-aa-section="variants"${filterSectionOpen.variants ? ' open' : ''}>
                         <summary>
                             <span class="zk-summary-left"><span class="zk-summary-chevron" aria-hidden="true">▸</span><span>Variant / Effort</span></span>
-                            <span class="zk-badge ${filterState.variants.mode === 'custom' ? 'zk-badge--accent' : 'zk-badge--neutral'}">${selectedVariantsCount}/${allVariants.length}</span>
+                            <span class="zk-badge ${filterState.variants.mode === 'custom' ? 'zk-badge--accent' : 'zk-badge--neutral'}">${selectedVariantsCount}/${allVariants.length}${Array.isArray(filterState.variants.onlyCreators) && filterState.variants.onlyCreators.length > 0 ? ` · ${filterState.variants.onlyCreators.length} creators` : ''}</span>
                         </summary>
                         <div class="zk-card__body">
                             <div class="zk-card__head">
@@ -11527,6 +11553,38 @@ ${'<'}/script>
                                     })
                                     .join('')}
                             </div>
+                            ${(() => {
+                                const onlyCreators = Array.isArray(filterState.variants.onlyCreators) ? filterState.variants.onlyCreators : [];
+                                const onlyLower = new Set(onlyCreators.map((c) => c.toLowerCase()));
+                                const vcSearch = variantCreatorSearchTerm.trim().toLowerCase();
+                                const vcList = vcSearch
+                                    ? allCreators.filter((c) => c.toLowerCase().includes(vcSearch))
+                                    : allCreators;
+                                return `
+                                <div style="margin-top:6px;padding-top:8px;border-top:1px solid var(--zk-border);display:flex;flex-direction:column;gap:6px;">
+                                    <div class="zk-card__head">
+                                        <span class="zk-field__label" style="color:var(--zk-text-2);">Apply only to creators <span class="zk-badge ${onlyCreators.length > 0 ? 'zk-badge--accent' : 'zk-badge--neutral'}">${onlyCreators.length > 0 ? `${onlyCreators.length} selected` : 'All creators'}</span></span>
+                                        <button type="button" id="aa-fp-variant-creator-reset" class="zk-btn zk-btn--sm zk-btn--ghost" ${onlyCreators.length === 0 ? 'disabled' : ''}>All creators</button>
+                                    </div>
+                                    <div class="zk-hint">Leave empty to apply Variant/Effort to all creators, or check specific creators (e.g. Google, Anthropic, OpenAI) so other creators are not restricted.</div>
+                                    <input id="aa-fp-variant-creator-search" class="zk-input" type="search" placeholder="Filter creators (e.g. Google, Anthropic, OpenAI)..." value="${escapeHtml(variantCreatorSearchTerm)}" />
+                                    <div class="aa-fp-variant-creator-list zk-check-grid" style="max-height:130px;">
+                                        ${
+                                            vcList.length === 0
+                                                ? '<div class="zk-empty" style="grid-column:1 / -1;">No creators match.</div>'
+                                                : vcList
+                                                      .map((c) => {
+                                                          const checked = onlyLower.has(c.toLowerCase());
+                                                          return `<label class="zk-check" title="${escapeHtml(c)}">
+                                                              <input type="checkbox" class="aa-fp-variant-creator-cb" value="${escapeHtml(c)}" ${checked ? 'checked' : ''} />
+                                                              <span class="zk-check__text">${escapeHtml(c)}</span>
+                                                          </label>`;
+                                                      })
+                                                      .join('')
+                                        }
+                                    </div>
+                                </div>`;
+                            })()}
                         </div>
                     </details>
 
@@ -11638,6 +11696,8 @@ ${'<'}/script>
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
             const nextCreatorList = panel.querySelector('.aa-fp-creator-list');
             if (nextCreatorList && prevCreatorTop > 0) nextCreatorList.scrollTop = prevCreatorTop;
+            const nextVarCreatorList = panel.querySelector('.aa-fp-variant-creator-list');
+            if (nextVarCreatorList && prevVarCreatorTop > 0) nextVarCreatorList.scrollTop = prevVarCreatorTop;
             const nextManualList = panel.querySelector('.aa-fp-manual-list');
             if (nextManualList) nextManualList.scrollTop = prevManualTop;
             updateManualSelectionUI(panel, false);
@@ -11837,6 +11897,29 @@ ${'<'}/script>
                     } else {
                         filterState.variants = { ...filterState.variants, mode: 'custom', selected: Array.from(currentSet) };
                     }
+                    refreshFilters();
+                });
+            });
+
+            panel.querySelector('#aa-fp-variant-creator-reset')?.addEventListener('click', () => {
+                filterState.variants = { ...filterState.variants, onlyCreators: [] };
+                refreshFilters();
+            });
+            panel.querySelector('#aa-fp-variant-creator-search')?.addEventListener('input', (e) => {
+                variantCreatorSearchTerm = e.target.value || '';
+                withPreservedFocus(panel, () => renderFilterPanel(panel));
+            });
+            panel.querySelectorAll('.aa-fp-variant-creator-cb').forEach((cb) => {
+                cb.addEventListener('change', () => {
+                    const cur = Array.isArray(filterState.variants.onlyCreators) ? filterState.variants.onlyCreators.slice() : [];
+                    const lower = cb.value.toLowerCase();
+                    let next;
+                    if (cb.checked) {
+                        next = cur.some((c) => c.toLowerCase() === lower) ? cur : [...cur, cb.value];
+                    } else {
+                        next = cur.filter((c) => c.toLowerCase() !== lower);
+                    }
+                    filterState.variants = { ...filterState.variants, onlyCreators: next };
                     refreshFilters();
                 });
             });
@@ -14430,8 +14513,10 @@ ${'<'}/script>
                     }
                     if (filterState.variants.mode === 'custom') {
                         const sel = filterState.variants.selected;
+                        const oc = Array.isArray(filterState.variants.onlyCreators) ? filterState.variants.onlyCreators : [];
+                        const ocText = oc.length > 0 ? ` (${oc.length <= 2 ? oc.join(', ') : `${oc.length} creators`})` : '';
                         const summary = sel.length === 0 ? 'None' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
-                        addChip(`Variant: ${summary}`, 'variants', 'variants');
+                        addChip(`Variant: ${summary}${ocText}`, 'variants', 'variants');
                     }
                     if (filterState.license && filterState.license.mode !== 'all') {
                         addChip(`License: ${filterState.license.mode}`, 'license', 'license');
@@ -14557,7 +14642,7 @@ ${'<'}/script>
                             const k = btn.dataset.aaChipClear;
                             const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
                             if (k === 'creators') filterState.creators = { mode: 'all', selected: [] };
-                            else if (k === 'variants') filterState.variants = { mode: 'all', selected: [] };
+                            else if (k === 'variants') filterState.variants = { ...filterState.variants, mode: 'all', selected: [], onlyCreators: [] };
                             else if (k === 'license') filterState.license = { mode: 'all', combinator: 'and' };
                             else if (k === 'manual') filterState.manual.items = [];
                             else if (k === 'special') filterState.specialCases = [];

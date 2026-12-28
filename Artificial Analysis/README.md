@@ -1,4 +1,10 @@
-# Artificial Analysis Leaderboard Helper — 2.19.0
+# Artificial Analysis Leaderboard Helper — 2.20.0
+
+## 2.20.0 — Creator-Scoped Variant / Effort Filtering
+
+- **Variant / Effort → Apply only to creators (`variants.onlyCreators`):**
+  - Optionally restrict the Variant / Effort filter so it only applies to selected creators (e.g. `Google`, `Anthropic`, `OpenAI`), while models from all other creators pass through without being restricted by the Variant / Effort filter.
+  - Supports searching & toggling creators inside **Filters → Variant / Effort**, quick `All creators` reset, filter chip & preset summaries, full config/preset roundtrip, and backward-compatible config hashes.
 
 ## 2.19.0 — Important Score Column Highlight & Smoother Field Reordering UX
 
