@@ -295,6 +295,7 @@ Node.js 22+ (core regression tests have no npm dependencies):
 ```sh
 node --check "Artificial Analysis/aa-leaderboard-helper.user.js"
 node "Artificial Analysis/tests/check-release.cjs"
+node "Artificial Analysis/tests/browser-check.cjs"   # needs Chrome or Edge, no packages
 node --test "Artificial Analysis/tests/aa-leaderboard-helper.test.cjs"
 npx --yes --package eslint@9.39.1 eslint --config "Artificial Analysis/eslint.config.mjs" "Artificial Analysis/aa-leaderboard-helper.user.js"
 ```
