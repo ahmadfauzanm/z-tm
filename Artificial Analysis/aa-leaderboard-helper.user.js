@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.24.0
+// @version      2.25.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.24.0';
+        const SCRIPT_VERSION = '2.25.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -3175,6 +3175,33 @@
                 table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td:first-child {
                     box-shadow: inset 3px 0 0 var(--zkt-active-strong);
                     background-color: var(--zkt-active-model);
+                }
+                /* The site sets position and z-index inline on every cell, so these need !important. */
+                table[data-aa-helper-target] tbody tr.aa-active-sticky td {
+                    position: sticky !important;
+                    top: var(--zkt-sticky-top);
+                    z-index: 12 !important;
+                }
+                table[data-aa-helper-target] tbody tr.aa-active-sticky td:first-child {
+                    z-index: 13 !important;
+                }
+                table[data-aa-helper-target] tbody td[data-aa-active-label]::before {
+                    content: attr(data-aa-active-label);
+                    display: block;
+                    font-size: 10px;
+                    font-weight: 700;
+                    line-height: 1.3;
+                    letter-spacing: 0.04em;
+                    text-transform: uppercase;
+                    color: #047857;
+                }
+                /* Stays next to the Model column, clear of the site's floating buttons on the right. */
+                th[${ATTRS.zakkiSuper}] {
+                    text-align: left !important;
+                }
+                .zk-super-label {
+                    position: sticky;
+                    left: calc(var(--zkt-model-w, 235px) + 8px);
                 }
                 table[data-aa-helper-target] tbody tr.aa-active-last td {
                     border-bottom: 2px solid var(--zkt-active-line);
@@ -7611,7 +7638,7 @@
                         zakkiSuperTh.setAttribute(ATTRS.zakkiSuper, '1');
                         zakkiSuperTh.className = 'text-center align-middle h-9 px-2 text-xs font-bold tracking-wide';
                         zakkiSuperTh.style.cssText = 'position: sticky; top: 0; z-index: 20;';
-                        zakkiSuperTh.textContent = 'Zakki';
+                        zakkiSuperTh.innerHTML = '<span class="zk-super-label">Zakki</span>';
                         superRow.insertBefore(zakkiSuperTh, modelSuperTh.nextElementSibling);
                     } else if (modelSuperTh.nextElementSibling !== zakkiSuperTh) {
                         superRow.insertBefore(zakkiSuperTh, modelSuperTh.nextElementSibling);
@@ -8831,8 +8858,46 @@
                 }
                 if (frag.childNodes.length > 0) {
                     frag.lastElementChild.classList.add('aa-active-last');
+                    const labelTd = frag.firstElementChild.querySelector('td:first-child');
+                    if (labelTd) labelTd.dataset.aaActiveLabel = `Active · ${frag.childNodes.length}`;
                     tbody.insertBefore(frag, tbody.firstChild);
                 }
+            });
+        }
+
+        // Sticky offset per Active row, or null once the block would cover too much of the table.
+        function computeStickyTops(headerHeight, rowHeights, viewportHeight, maxShare = 0.5) {
+            const limit = viewportHeight * maxShare;
+            let top = headerHeight;
+            let open = true;
+            return rowHeights.map((height) => {
+                open = open && height > 0 && top + height <= limit;
+                if (!open) return null;
+                // Overlap by 1px: fractional heights would leave gaps where scrolling rows show through.
+                const current = Math.floor(top) - 1;
+                top = current + height;
+                return current;
+            });
+        }
+
+        function layoutStickyTable(table = getTable()) {
+            if (!table) return;
+            const { superRow, metricRow } = getHeaderRows(table);
+            if (!superRow || !metricRow) return;
+            const rows = Array.from(table.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`));
+            const scroller = table.parentElement;
+            // Read every size first, then write, to avoid repeated layouts.
+            const headerHeight = superRow.getBoundingClientRect().height + metricRow.getBoundingClientRect().height;
+            const heights = rows.map((tr) => tr.getBoundingClientRect().height);
+            const modelWidth = metricRow.firstElementChild ? metricRow.firstElementChild.offsetWidth : 0;
+            const viewport = Math.min(scroller?.clientHeight || window.innerHeight, window.innerHeight);
+            const tops = computeStickyTops(headerHeight, heights, viewport);
+            runWithoutObserving(() => {
+                table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
+                rows.forEach((tr, idx) => {
+                    tr.classList.toggle('aa-active-sticky', tops[idx] !== null);
+                    if (tops[idx] !== null) tr.style.setProperty('--zkt-sticky-top', `${tops[idx]}px`);
+                });
             });
         }
 
@@ -14079,6 +14144,12 @@ ${'<'}/script>
             };
         }
 
+        // Indigo mixed into white as an opaque color, so rows cannot shine through the sticky Active rows.
+        function heatColor(score) {
+            const alpha = 0.05 + 0.21 * score;
+            return `rgb(${[79, 70, 229].map((c) => Math.round(255 + (c - 255) * alpha)).join(', ')})`;
+        }
+
         // Facts, not scores: a higher or lower value is neither better nor worse, so the heatmap skips them.
         const HEATMAP_NEUTRAL_FIELDS = new Set([
             'custom:release-date',
@@ -14114,7 +14185,7 @@ ${'<'}/script>
                 const heat = createHeatScale((source.length ? source : valid).map((cell) => cell.value), isLowerBetterField(id));
                 if (!heat) continue;
                 for (const cell of valid) {
-                    cell.td.style.backgroundColor = 'rgba(79,70,229,' + (0.05 + 0.21 * heat(cell.value)).toFixed(3) + ')';
+                    cell.td.style.backgroundColor = heatColor(heat(cell.value));
                 }
             }
         }
@@ -15850,6 +15921,7 @@ ${'<'}/script>
                     hideNative = !hideNative;
                     safeSetStorage(KEYS.hideNative, String(hideNative));
                     applyBodyStateClasses();
+                    layoutStickyTable();
                     updateFloatingUI();
                 });
 
@@ -16448,6 +16520,7 @@ ${'<'}/script>
                 syncActiveRows(table);
                 syncRowControls(table);
                 applyConditionalFormatting(table);
+                layoutStickyTable(table);
                 refreshActivePanelIfStale();
                 updateFloatingUI();
             } catch (err) {
@@ -16689,6 +16762,7 @@ ${'<'}/script>
                 if (viewMenuOpen) positionViewMenu();
                 if (exportMenuOpen) positionExportMenu();
                 if (syncMenuOpen) positionSyncMenu();
+                layoutStickyTable();
             }, { signal });
             document.addEventListener('keydown', (e) => {
                 if (!isBusy && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]') && getTable()) {

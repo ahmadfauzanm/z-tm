@@ -1884,3 +1884,12 @@ test('2.24.0: a removed Active or Priority model can be restored at its old posi
     undo.forEach((action) => action.onClick());
     assert.equal(api.get(), '[["A","B","C"],["X","Y","Z"]]');
 });
+
+test('2.25.0: sticky Active rows stop at half of the table and heat colors are opaque', () => {
+    const api = loadHelperApi(['computeStickyTops', 'heatColor']);
+    assert.deepEqual([...api.computeStickyTops(80, [60, 60, 60], 600)], [79, 138, 197]);
+    assert.deepEqual([...api.computeStickyTops(80, [60, 60, 60, 60, 20], 520)], [79, 138, 197, null, null]);
+    assert.deepEqual([...api.computeStickyTops(80, [0, 60], 600)], [null, null]);
+    assert.match(api.heatColor(0), /^rgb\(/);
+    assert.notEqual(api.heatColor(0), api.heatColor(1));
+});
