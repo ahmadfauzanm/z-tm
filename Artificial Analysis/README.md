@@ -1,4 +1,11 @@
-# Artificial Analysis Leaderboard Helper — 2.20.0
+# Artificial Analysis Leaderboard Helper — 2.21.0
+
+## 2.21.0 — Upgraded Batch Active Models Picker UX
+
+- **Batch Quick-Add Picker for `⚡ Active` (`Priority` drawer):**
+  - Replaced the single dropdown picker with a live **multi-query search** (`comma = OR`, `space = AND`, e.g. `opus 5.6, opus 5.5, sonnet 5.6`) plus `All` / `Visible` / `Active` scope filters and a 1-click **Scan variants** button.
+  - Each matching model displays clickable **reasoning/variant toggle pills** (`Medium`, `High`, `Xhigh`, etc.) — click multiple pills across multiple models rapidly without losing search text or scroll position.
+  - Added a **Batch add** bar (`+ Add all`) to add every matching model with a chosen reasoning level (or all known variants) in one click, plus `⤒` (Move to #1) and drag edge auto-scrolling in the Active order list.
 
 ## 2.20.0 — Creator-Scoped Variant / Effort Filtering
 

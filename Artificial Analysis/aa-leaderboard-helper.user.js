@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.20.0
+// @version      2.21.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.20.0';
+        const SCRIPT_VERSION = '2.21.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1239,7 +1239,7 @@
             return activeModels.some((it) => getActiveModelKey(it.model, it.variant) === key);
         }
 
-        function toggleActiveModel(model, variant) {
+        function toggleActiveModel(model, variant, { silentToast = false } = {}) {
             const cleanModel = cleanText(model);
             if (!cleanModel) return false;
             const cleanVariant = cleanText(variant) || '__default__';
@@ -1248,9 +1248,15 @@
             if (exists) {
                 activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
                 saveActiveModels();
+                if (activePanel === 'priority') {
+                    const content = document.getElementById('aa-helper-panel-content');
+                    if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
+                }
                 fullSync();
-                const vLbl = formatActiveVariantLabel(cleanVariant);
-                showToast(`Removed ${cleanModel}${vLbl ? ` (${vLbl})` : ''} from Active.`, 'info', 3000);
+                if (!silentToast) {
+                    const vLbl = formatActiveVariantLabel(cleanVariant);
+                    showToast(`Removed ${cleanModel}${vLbl ? ` (${vLbl})` : ''} from Active.`, 'info', 3000);
+                }
                 return false;
             }
             activeModels = [...activeModels, { model: cleanModel, variant: cleanVariant }];
@@ -1259,10 +1265,56 @@
                 safeSetStorage(KEYS.activeEnabled, 'true');
             }
             saveActiveModels();
+            if (activePanel === 'priority') {
+                const content = document.getElementById('aa-helper-panel-content');
+                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
+            }
             fullSync();
-            const vLbl = formatActiveVariantLabel(cleanVariant);
-            showToast(`Added ${cleanModel}${vLbl ? ` (${vLbl})` : ''} to Active.`, 'success', 3000);
+            if (!silentToast) {
+                const vLbl = formatActiveVariantLabel(cleanVariant);
+                showToast(`Added ${cleanModel}${vLbl ? ` (${vLbl})` : ''} to Active.`, 'success', 3000);
+            }
             return true;
+        }
+
+        function addActiveModelsBatch(entries) {
+            if (!Array.isArray(entries) || entries.length === 0) return { addedCount: 0, totalCount: activeModels.length };
+            const existingKeys = new Set(activeModels.map((it) => getActiveModelKey(it.model, it.variant)));
+            const toAdd = [];
+            for (const entry of entries) {
+                const model = cleanText(entry?.model || '');
+                if (!model) continue;
+                const variant = cleanText(entry?.variant || '') || '__default__';
+                const key = getActiveModelKey(model, variant);
+                if (existingKeys.has(key)) continue;
+                existingKeys.add(key);
+                toAdd.push({ model, variant });
+            }
+            if (toAdd.length === 0) return { addedCount: 0, totalCount: activeModels.length };
+            activeModels = [...activeModels, ...toAdd];
+            if (!activeEnabled) {
+                activeEnabled = true;
+                safeSetStorage(KEYS.activeEnabled, 'true');
+            }
+            saveActiveModels();
+            if (activePanel === 'priority') {
+                const content = document.getElementById('aa-helper-panel-content');
+                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
+            }
+            fullSync();
+            return { addedCount: toAdd.length, totalCount: activeModels.length };
+        }
+
+        function matchActiveSearchQuery(modelName, creator, rawQuery) {
+            const q = String(rawQuery || '').trim().toLowerCase();
+            if (!q) return true;
+            const haystack = `${modelName || ''} ${creator || ''}`.toLowerCase();
+            const groups = q.split(',').map((g) => g.trim()).filter(Boolean);
+            if (groups.length === 0) return true;
+            return groups.some((grp) => {
+                const words = grp.split(/\s+/).filter(Boolean);
+                return words.every((w) => haystack.includes(w));
+            });
         }
 
         function togglePriorityModel(model) {
@@ -1299,6 +1351,10 @@
             next.splice(idx, 0, srcItem);
             activeModels = next;
             saveActiveModels();
+            if (activePanel === 'priority') {
+                const content = document.getElementById('aa-helper-panel-content');
+                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
+            }
             fullSync();
         }
 
@@ -1309,6 +1365,10 @@
             next.splice(toIdx, 0, item);
             activeModels = next;
             saveActiveModels();
+            if (activePanel === 'priority') {
+                const content = document.getElementById('aa-helper-panel-content');
+                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
+            }
             fullSync();
         }
 
@@ -3196,6 +3256,83 @@
                     color: var(--zk-success);
                     border-color: #a7f3d0;
                     cursor: pointer;
+                }
+                .aa-active-picker-list {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 5px;
+                    max-height: 250px;
+                    overflow-y: auto;
+                    overscroll-behavior: contain;
+                    padding: 2px;
+                }
+                .aa-active-model-row {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 4px;
+                    padding: 6px 8px;
+                    border-radius: var(--zk-radius-sm);
+                    background: #ffffff;
+                    border: 1px solid #d1fae5;
+                }
+                .aa-active-model-row.has-active {
+                    border-color: #34d399;
+                    background: #f7fee7;
+                }
+                .aa-active-model-row__head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 6px;
+                    min-width: 0;
+                }
+                .aa-active-model-row__name {
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: var(--zk-text);
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+                .aa-active-model-row__creator {
+                    font-size: 11px;
+                    color: var(--zk-muted);
+                    white-space: nowrap;
+                    flex-shrink: 0;
+                }
+                .aa-active-variant-chips {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 4px;
+                }
+                .aa-active-var-chip {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 3px;
+                    height: 22px;
+                    padding: 0 7px;
+                    border-radius: 999px;
+                    border: 1px solid var(--zk-border-strong);
+                    background: var(--zk-surface);
+                    color: var(--zk-text-2);
+                    font-size: 11px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+                }
+                .aa-active-var-chip:hover {
+                    background: #ecfdf5;
+                    border-color: #34d399;
+                    color: #047857;
+                }
+                .aa-active-var-chip.is-selected {
+                    background: #059669;
+                    border-color: #047857;
+                    color: #ffffff;
+                }
+                .aa-active-var-chip.is-selected:hover {
+                    background: #047857;
+                    color: #ffffff;
                 }
 
                 /* Shared Controls */
@@ -12833,7 +12970,9 @@ ${'<'}/script>
 
         let draggedPriorityModel = null;
         let draggedActiveKey = null;
-        let activePickerModel = '';
+        let activeSearchTerm = '';
+        let activePickerFilter = 'all'; // 'all' | 'visible' | 'selected'
+        let activeBatchVariant = 'High';
 
         function getKnownVariantsForModel(modelName) {
             const out = [];
@@ -12880,6 +13019,8 @@ ${'<'}/script>
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
             const prevActiveOrder = panel.querySelector('#aa-active-order-list');
             const prevActiveOrderTop = prevActiveOrder ? prevActiveOrder.scrollTop : 0;
+            const prevActivePicker = panel.querySelector('.aa-active-picker-list');
+            const prevActivePickerTop = prevActivePicker ? prevActivePicker.scrollTop : 0;
             const prevPrioOrder = panel.querySelector('#aa-prio-order-list');
             const prevPrioOrderTop = prevPrioOrder ? prevPrioOrder.scrollTop : 0;
             const prevList = panel.querySelector('.aa-prio-filtered-list');
@@ -12887,12 +13028,28 @@ ${'<'}/script>
 
             const table = getTable();
             const filteredModels = getFilteredVisibleModelNames(table);
-            const allKnownModels = Array.from(new Set([...filteredModels, ...Array.from(discoveredModels)])).sort((a, b) => a.localeCompare(b));
-            if (!activePickerModel || !allKnownModels.includes(activePickerModel)) {
-                activePickerModel = filteredModels[0] || allKnownModels[0] || '';
-            }
-            const pickerVariants = getKnownVariantsForModel(activePickerModel);
             const filteredLowerSet = new Set(filteredModels.map((m) => m.toLowerCase()));
+            const allKnownModels = Array.from(new Set([...filteredModels, ...Array.from(discoveredModels)])).sort((a, b) => a.localeCompare(b));
+            const activeModelLowerSet = new Set(activeModels.map((it) => it.model.toLowerCase()));
+            const activeCountByModelLower = new Map();
+            for (const it of activeModels) {
+                const k = it.model.toLowerCase();
+                activeCountByModelLower.set(k, (activeCountByModelLower.get(k) || 0) + 1);
+            }
+            const creatorByModelLower = new Map();
+            for (const [m, c] of reactCreatorByModel.entries()) {
+                if (m && c) creatorByModelLower.set(m.toLowerCase(), c);
+            }
+            const pickerBaseModels =
+                activePickerFilter === 'visible'
+                    ? filteredModels
+                    : activePickerFilter === 'selected'
+                      ? allKnownModels.filter((m) => activeModelLowerSet.has(m.toLowerCase()))
+                      : allKnownModels;
+            const pickerMatchingModels = pickerBaseModels.filter((m) =>
+                matchActiveSearchQuery(m, creatorByModelLower.get(m.toLowerCase()) || '', activeSearchTerm)
+            );
+            const pickerDisplayedModels = pickerMatchingModels.slice(0, 60);
             const prioLowerSet = new Set(priorityModels.map((m) => m.toLowerCase()));
 
             const searchLower = prioritySearchTerm.trim().toLowerCase();
@@ -12946,6 +13103,9 @@ ${'<'}/script>
                                                         ${vLbl ? `<span class="zk-badge zk-badge--neutral">${escapeHtml(vLbl)}</span>` : ''}
                                                     </div>
                                                     <div class="zk-dnd-item__actions">
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-active-top" data-idx="${idx}" aria-label="Move ${escapeHtml(it.model)} to top" title="Move to #1" ${
+                                                            idx === 0 ? 'disabled' : ''
+                                                        }>⤒</button>
                                                         <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-active-up" data-idx="${idx}" aria-label="Move ${escapeHtml(it.model)} up" ${
                                                             idx === 0 ? 'disabled' : ''
                                                         }>↑</button>
@@ -12961,27 +13121,89 @@ ${'<'}/script>
                                           .join('')
                             }
                         </div>
-                        ${
-                            allKnownModels.length > 0
-                                ? `<div class="zk-row" style="gap:6px;align-items:center;">
-                                    <select id="aa-active-add-model" class="zk-select" style="flex:2;min-width:130px;">
-                                        ${allKnownModels
-                                            .map((m) => `<option value="${escapeHtml(m)}" ${m === activePickerModel ? 'selected' : ''}>${escapeHtml(m)}</option>`)
-                                            .join('')}
-                                    </select>
-                                    <select id="aa-active-add-variant" class="zk-select" style="flex:1.2;min-width:105px;">
-                                        <option value="__default__">Default</option>
-                                        ${pickerVariants
-                                            .map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`)
-                                            .join('')}
-                                        ${BASE_VARIANT_ORDER.filter((v) => v !== 'No Variant (Standalone)' && !pickerVariants.some((pv) => pv.toLowerCase() === v.toLowerCase()))
-                                            .map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`)
-                                            .join('')}
-                                    </select>
-                                    <button type="button" id="aa-active-add-btn" class="zk-btn zk-btn--sm zk-btn--primary">+ Add</button>
-                                </div>`
-                                : ''
-                        }
+                        <div style="margin-top:6px;padding-top:8px;border-top:1px solid #a7f3d0;display:flex;flex-direction:column;gap:6px;">
+                            <div class="zk-card__head">
+                                <span class="zk-field__label" style="color:#065f46;">Quick batch picker <span class="zk-badge zk-badge--neutral">${pickerMatchingModels.length}</span></span>
+                                <div class="zk-card__actions" style="gap:3px;">
+                                    <button type="button" class="zk-btn zk-btn--sm ${activePickerFilter === 'all' ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-active-scope-btn" data-scope="all">All</button>
+                                    <button type="button" class="zk-btn zk-btn--sm ${activePickerFilter === 'visible' ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-active-scope-btn" data-scope="visible">Visible</button>
+                                    <button type="button" class="zk-btn zk-btn--sm ${activePickerFilter === 'selected' ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-active-scope-btn" data-scope="selected">Active</button>
+                                    <button type="button" id="aa-active-scan-variants" class="zk-btn zk-btn--sm" title="Scan all collapsed models so their exact reasoning variants appear below">Scan variants</button>
+                                </div>
+                            </div>
+                            <input id="aa-active-search" class="zk-input" type="search" placeholder="Search models (comma = multi, e.g. opus 5.6, opus 5.5, sonnet)..." value="${escapeHtml(activeSearchTerm)}" />
+                            <div class="aa-active-picker-list">
+                                ${
+                                    pickerDisplayedModels.length === 0
+                                        ? '<div class="zk-empty">No models match your search. Try typing e.g. <code>opus, sonnet</code>.</div>'
+                                        : pickerDisplayedModels
+                                              .map((modelName) => {
+                                                  const mLower = modelName.toLowerCase();
+                                                  const creator = creatorByModelLower.get(mLower) || '';
+                                                  const knownVars = getKnownVariantsForModel(modelName);
+                                                  const activeVarsForModel = activeModels
+                                                      .filter((it) => it.model.toLowerCase() === mLower)
+                                                      .map((it) => it.variant);
+                                                  const chipVars = [];
+                                                  const seenVarLower = new Set();
+                                                  const pushVar = (v) => {
+                                                      const k = v.toLowerCase();
+                                                      if (seenVarLower.has(k)) return;
+                                                      seenVarLower.add(k);
+                                                      chipVars.push(v);
+                                                  };
+                                                  if (knownVars.length > 0) {
+                                                      knownVars.forEach(pushVar);
+                                                  } else {
+                                                      pushVar('__default__');
+                                                      ['Low', 'Medium', 'High', 'Xhigh', 'Max'].forEach(pushVar);
+                                                  }
+                                                  activeVarsForModel.forEach(pushVar);
+                                                  const actCount = activeCountByModelLower.get(mLower) || 0;
+                                                  return `
+                                                    <div class="aa-active-model-row${actCount > 0 ? ' has-active' : ''}">
+                                                        <div class="aa-active-model-row__head">
+                                                            <span class="aa-active-model-row__name" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
+                                                            <span class="aa-active-model-row__creator">${escapeHtml(creator)}${actCount > 0 ? ` · ⚡${actCount}` : ''}</span>
+                                                        </div>
+                                                        <div class="aa-active-variant-chips">
+                                                            ${chipVars
+                                                                .map((v) => {
+                                                                    const isOn = isActiveModel(modelName, v);
+                                                                    const lbl = formatActiveVariantLabel(v) || 'Default';
+                                                                    return `<button type="button" class="aa-active-var-chip${isOn ? ' is-selected' : ''}" data-model="${escapeHtml(modelName)}" data-variant="${escapeHtml(v)}" aria-pressed="${isOn ? 'true' : 'false'}">${isOn ? '⚡ ' : ''}${escapeHtml(lbl)}</button>`;
+                                                                })
+                                                                .join('')}
+                                                        </div>
+                                                    </div>`;
+                                              })
+                                              .join('')
+                                }
+                                ${
+                                    pickerMatchingModels.length > pickerDisplayedModels.length
+                                        ? `<div class="zk-hint" style="text-align:center;padding:4px;">Showing first ${pickerDisplayedModels.length} of ${pickerMatchingModels.length} models — type to narrow down.</div>`
+                                        : ''
+                                }
+                            </div>
+                            ${
+                                pickerMatchingModels.length > 0
+                                    ? `<div class="zk-row" style="gap:6px;align-items:center;justify-content:space-between;padding-top:4px;border-top:1px dashed #a7f3d0;">
+                                        <span class="zk-hint">Batch add ${pickerMatchingModels.length} shown as:</span>
+                                        <div class="zk-row" style="gap:4px;align-items:center;">
+                                            <select id="aa-active-batch-variant" class="zk-select" style="height:26px;font-size:12px;">
+                                                ${['__default__', 'Low', 'Medium', 'High', 'Xhigh', 'Max', 'Reasoning', 'Non-reasoning', '__all_known__']
+                                                    .map((v) => {
+                                                        const lbl = v === '__default__' ? 'Default' : v === '__all_known__' ? 'All known variants' : v;
+                                                        return `<option value="${escapeHtml(v)}" ${activeBatchVariant === v ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
+                                                    })
+                                                    .join('')}
+                                            </select>
+                                            <button type="button" id="aa-active-batch-add" class="zk-btn zk-btn--sm zk-btn--primary">+ Add all</button>
+                                        </div>
+                                    </div>`
+                                    : ''
+                            }
+                        </div>
                     </div>
                     ${
                         prioMissingInCurrent.length > 0
@@ -13068,6 +13290,8 @@ ${'<'}/script>
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
             const nextActiveOrder = panel.querySelector('#aa-active-order-list');
             if (nextActiveOrder && prevActiveOrderTop > 0) nextActiveOrder.scrollTop = prevActiveOrderTop;
+            const nextActivePicker = panel.querySelector('.aa-active-picker-list');
+            if (nextActivePicker && prevActivePickerTop > 0) nextActivePicker.scrollTop = prevActivePickerTop;
             const nextPrioOrder = panel.querySelector('#aa-prio-order-list');
             if (nextPrioOrder && prevPrioOrderTop > 0) nextPrioOrder.scrollTop = prevPrioOrderTop;
             const nextList = panel.querySelector('.aa-prio-filtered-list');
@@ -13104,22 +13328,59 @@ ${'<'}/script>
                 });
             });
 
-            panel.querySelector('#aa-active-add-model')?.addEventListener('change', (e) => {
-                activePickerModel = e.target.value || '';
+            panel.querySelector('#aa-active-search')?.addEventListener('input', (e) => {
+                activeSearchTerm = e.target.value || '';
                 withPreservedFocus(panel, () => renderPriorityPanel(panel));
             });
 
-            panel.querySelector('#aa-active-add-btn')?.addEventListener('click', () => {
-                const mSel = panel.querySelector('#aa-active-add-model');
-                const vSel = panel.querySelector('#aa-active-add-variant');
-                const model = cleanText(mSel ? mSel.value : '');
-                const variant = cleanText(vSel ? vSel.value : '') || '__default__';
-                if (!model) return;
-                if (isActiveModel(model, variant)) {
-                    showToast('Already in Active list.', 'info', 2500);
-                    return;
+            panel.querySelectorAll('.aa-active-scope-btn').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    activePickerFilter = btn.dataset.scope || 'all';
+                    withPreservedFocus(panel, () => renderPriorityPanel(panel));
+                });
+            });
+
+            panel.querySelector('#aa-active-scan-variants')?.addEventListener('click', async () => {
+                const t = getTable();
+                if (!t || isBusy) return;
+                showToast('Scanning reasoning variants across models…', 'info', 2500);
+                await ensureVariantSnapshots(t);
+                renderActivePanel();
+                showToast('Variants updated! Click any reasoning pill to add to Active.', 'success', 3000);
+            });
+
+            panel.querySelectorAll('.aa-active-var-chip').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const model = btn.dataset.model || '';
+                    const variant = btn.dataset.variant || '__default__';
+                    if (!model) return;
+                    toggleActiveModel(model, variant, { silentToast: true });
+                });
+            });
+
+            panel.querySelector('#aa-active-batch-variant')?.addEventListener('change', (e) => {
+                activeBatchVariant = e.target.value || 'High';
+            });
+
+            panel.querySelector('#aa-active-batch-add')?.addEventListener('click', () => {
+                const vSel = panel.querySelector('#aa-active-batch-variant');
+                const chosen = vSel ? vSel.value : activeBatchVariant;
+                const entries = [];
+                for (const m of pickerMatchingModels) {
+                    if (chosen === '__all_known__') {
+                        const known = getKnownVariantsForModel(m);
+                        if (known.length > 0) known.forEach((v) => entries.push({ model: m, variant: v }));
+                        else entries.push({ model: m, variant: '__default__' });
+                    } else {
+                        entries.push({ model: m, variant: chosen });
+                    }
                 }
-                toggleActiveModel(model, variant);
+                const res = addActiveModelsBatch(entries);
+                showToast(
+                    res.addedCount > 0 ? `Added ${res.addedCount} model variant${res.addedCount === 1 ? '' : 's'} to Active.` : 'All matching items are already in Active.',
+                    res.addedCount > 0 ? 'success' : 'info',
+                    3500
+                );
             });
 
             panel.querySelectorAll('.aa-active-rm').forEach((btn) => {
@@ -13127,7 +13388,15 @@ ${'<'}/script>
                     const key = btn.dataset.activeKey || '';
                     activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
                     saveActiveModels();
+                    withPreservedFocus(panel, () => renderPriorityPanel(panel));
                     fullSync();
+                });
+            });
+
+            panel.querySelectorAll('.aa-active-top').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx > 0 && idx < activeModels.length) moveActiveModelByIndex(idx, 0);
                 });
             });
 
@@ -13145,10 +13414,15 @@ ${'<'}/script>
                 });
             });
 
+            const activeOrderListEl = panel.querySelector('#aa-active-order-list');
             panel.querySelectorAll('.aa-active-dnd-item').forEach((item) => {
                 item.addEventListener('dragstart', (e) => {
+                    if (e.target && e.target.closest && e.target.closest('button')) {
+                        e.preventDefault();
+                        return;
+                    }
                     draggedActiveKey = item.dataset.activeKey || '';
-                    item.classList.add('aa-dnd-dragging');
+                    item.classList.add('is-dragging');
                     e.dataTransfer.effectAllowed = 'move';
                     try { e.dataTransfer.setData('text/plain', draggedActiveKey); } catch { /* ignore */ }
                 });
@@ -13156,6 +13430,7 @@ ${'<'}/script>
                     if (!draggedActiveKey || draggedActiveKey === item.dataset.activeKey) return;
                     e.preventDefault();
                     e.dataTransfer.dropEffect = 'move';
+                    autoScrollDndList(activeOrderListEl, e.clientY);
                     const rect = item.getBoundingClientRect();
                     const before = e.clientY < rect.top + rect.height / 2;
                     item.classList.toggle('aa-dnd-over-top', before);

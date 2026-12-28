@@ -1608,3 +1608,62 @@ test('2.20.0: Variant/Effort creator scope (variants.onlyCreators) filters only 
     api.importUserConfigObject(exported);
     assert.deepEqual(Array.from(api.getFilterState().variants.onlyCreators), ['OpenAI']);
 });
+
+test('2.21.0: Active Models multi-query search (comma OR / space AND) & batch add deduplication', () => {
+    const anchor = '        init();';
+    const exportSnippet = `
+        globalThis.__v221Api = {
+            matchActiveSearchQuery,
+            addActiveModelsBatch,
+            getActiveModels: () => activeModels,
+            getActiveEnabled: () => activeEnabled,
+        };
+    `;
+    const vmMod = require('node:vm');
+    const scriptPath = path.join(__dirname, '..', 'aa-leaderboard-helper.user.js');
+    const instrumented = fs.readFileSync(scriptPath, 'utf8').replace(anchor, exportSnippet);
+    const store = new Map();
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout, clearTimeout,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    vmMod.runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v221Api;
+
+    // Comma-separated OR groups with space-separated AND words
+    const q = 'opus 5.6, opus 5.5, sonnet 5.6';
+    assert.equal(api.matchActiveSearchQuery('Claude Opus 5.6', 'Anthropic', q), true);
+    assert.equal(api.matchActiveSearchQuery('Claude Opus 5.5', 'Anthropic', q), true);
+    assert.equal(api.matchActiveSearchQuery('Claude Sonnet 5.6', 'Anthropic', q), true);
+    assert.equal(api.matchActiveSearchQuery('Claude Sonnet 5.5', 'Anthropic', q), false);
+    assert.equal(api.matchActiveSearchQuery('GPT-5', 'OpenAI', q), false);
+    assert.equal(api.matchActiveSearchQuery('GPT-5', 'OpenAI', 'openai, anthropic'), true);
+
+    // Batch add with case-insensitive deduplication
+    const res1 = api.addActiveModelsBatch([
+        { model: 'Claude Opus 5.6', variant: 'High' },
+        { model: 'Claude Opus 5.5', variant: 'High' },
+        { model: 'Claude Sonnet 5.6', variant: 'Medium' },
+        { model: 'Claude Sonnet 5.6', variant: 'High' },
+        { model: 'claude opus 5.6', variant: 'high' },
+    ]);
+    assert.equal(res1.addedCount, 4);
+    assert.equal(res1.totalCount, 4);
+    assert.equal(api.getActiveEnabled(), true);
+
+    // Re-adding duplicates adds 0
+    const res2 = api.addActiveModelsBatch([
+        { model: 'Claude Sonnet 5.6', variant: 'Medium' },
+        { model: 'Claude Sonnet 5.6', variant: 'Xhigh' },
+    ]);
+    assert.equal(res2.addedCount, 1);
+    assert.equal(res2.totalCount, 5);
+});
