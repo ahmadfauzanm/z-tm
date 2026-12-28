@@ -9,5 +9,7 @@ export default [{
         'no-duplicate-case': 'error',
         'no-invalid-regexp': 'error',
         'no-unsafe-finally': 'error',
+        // Catches reading a const/let before its declaration (the 2.19.0 sync crash).
+        'no-use-before-define': ['error', { functions: false, classes: false, variables: false }],
     },
 }];
