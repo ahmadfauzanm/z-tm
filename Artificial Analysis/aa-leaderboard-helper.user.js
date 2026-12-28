@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.18.0
+// @version      2.19.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.18.0';
+        const SCRIPT_VERSION = '2.19.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1166,6 +1166,8 @@
             for (const [id, val] of Object.entries(raw?.widths || {})) if (typeof id === 'string' && getFieldMeta(id) && Number.isFinite(val) && val >= 70 && val <= 500) widths[id] = Math.round(val);
             const oneWordHeaders = Object.create(null);
             for (const [id, val] of Object.entries(raw?.oneWordHeaders || {})) if (typeof id === 'string' && getFieldMeta(id) && typeof val === 'boolean') oneWordHeaders[id] = val;
+            const importantFields = Object.create(null);
+            for (const [id, val] of Object.entries(raw?.importantFields || {})) if (typeof id === 'string' && getFieldMeta(id) && val === true) importantFields[id] = true;
             const modelWidth = Number.isFinite(raw?.modelWidth) && raw.modelWidth >= 20 && raw.modelWidth <= 200 ? Math.round(raw.modelWidth) : null;
             return {
                 agentMode: ['best', 'mean', 'median', 'specific'].includes(raw?.agentMode) ? raw.agentMode : 'best',
@@ -1180,6 +1182,7 @@
                 formula: { left: formulaField(raw?.formula?.left, 'custom:cai'), right: formulaField(raw?.formula?.right, 'native:intelligenceIndexCostPerTask'), op: ['+', '-', '*', '/'].includes(raw?.formula?.op) ? raw.formula.op : '/' },
                 widths,
                 oneWordHeaders,
+                importantFields,
                 modelWidth,
             };
         }
@@ -1193,6 +1196,21 @@
         })();
         const comparisonKeys = new Set();
         function saveAnalysisPrefs() { safeSetStorage(KEYS.analysisPrefs, JSON.stringify(analysisPrefs)); }
+
+        function isFieldImportant(fieldId) {
+            return Boolean(fieldId && analysisPrefs && analysisPrefs.importantFields && analysisPrefs.importantFields[fieldId] === true);
+        }
+
+        function toggleFieldImportant(fieldId) {
+            if (!fieldId || !getFieldMeta(fieldId)) return false;
+            if (!analysisPrefs.importantFields) analysisPrefs.importantFields = Object.create(null);
+            const next = !isFieldImportant(fieldId);
+            if (next) analysisPrefs.importantFields[fieldId] = true;
+            else delete analysisPrefs.importantFields[fieldId];
+            saveAnalysisPrefs();
+            fullSync();
+            return next;
+        }
 
         function savePriorityModels() {
             safeSetStorage(KEYS.priorityModels, JSON.stringify(priorityModels));
@@ -1587,7 +1605,14 @@
                 priorityModels: Array.isArray(src.priorityModels) ? [...src.priorityModels] : [],
                 filterEnabled: Boolean(src.filterEnabled),
                 priorityEnabled: Boolean(src.priorityEnabled),
-                analysisPrefs: src.analysisPrefs ? normalizeAnalysisPrefs(src.analysisPrefs) : null,
+                analysisPrefs: (() => {
+                    if (!src.analysisPrefs) return null;
+                    const ap = normalizeAnalysisPrefs(src.analysisPrefs);
+                    if (!ap.importantFields || Object.keys(ap.importantFields).length === 0) {
+                        delete ap.importantFields;
+                    }
+                    return ap;
+                })(),
             };
             // Only include viewExtras/activeModels when present so older backups keep matching hashes
             const extras = normalizeViewExtras(src.viewExtras);
@@ -2888,6 +2913,61 @@
                     background-color: #f5f7ff !important;
                     color: #1e293b !important;
                     border-right: 1px solid #e0e7ff !important;
+                    position: relative;
+                }
+                th[${ATTRS.zakkiCol}].zk-col-important {
+                    background: linear-gradient(180deg, #fef3c7 0%, #fffbeb 100%) !important;
+                    color: #92400e !important;
+                    border-right: 1px solid #fde68a !important;
+                    border-bottom: 2px solid #f59e0b !important;
+                }
+                table[data-aa-helper-target] tbody tr td[${ATTRS.zakkiCol}].zk-col-important {
+                    background-color: #fffbeb !important;
+                    box-shadow: inset 1px 0 0 #fde68a, inset -1px 0 0 #fde68a;
+                }
+                table[data-aa-helper-target] tbody tr:hover td[${ATTRS.zakkiCol}].zk-col-important {
+                    background-color: #fef3c7 !important;
+                }
+                table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td[${ATTRS.zakkiCol}].zk-col-important {
+                    background-color: #ecfccb !important;
+                    box-shadow: inset 1px 0 0 #bef264, inset -1px 0 0 #bef264;
+                }
+                .zk-th-imp-btn {
+                    position: absolute;
+                    top: 2px;
+                    right: 2px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    width: 16px;
+                    height: 16px;
+                    padding: 0;
+                    border: none;
+                    border-radius: 4px;
+                    background: rgba(255, 255, 255, 0.82);
+                    color: #94a3b8;
+                    cursor: pointer;
+                    opacity: 0;
+                    transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+                    z-index: 2;
+                }
+                th[${ATTRS.zakkiCol}]:hover .zk-th-imp-btn,
+                th[${ATTRS.zakkiCol}]:focus-within .zk-th-imp-btn,
+                .zk-th-imp-btn.is-important {
+                    opacity: 1;
+                }
+                .zk-th-imp-btn:hover {
+                    background: #fef3c7;
+                    color: #d97706;
+                }
+                .zk-th-imp-btn.is-important {
+                    background: #fef3c7;
+                    color: #d97706;
+                }
+                .aa-zf-important.is-active {
+                    background: #fef3c7 !important;
+                    border-color: #f59e0b !important;
+                    color: #b45309 !important;
                 }
                 .zk-th-btn {
                     cursor: pointer;
@@ -3610,50 +3690,74 @@
                     display: flex;
                     flex-direction: column;
                     gap: 4px;
-                    max-height: 185px;
+                    max-height: 240px;
                     overflow-y: auto;
+                    overscroll-behavior: contain;
+                    padding: 2px;
+                }
+                #aa-zf-order-list.zk-dnd-list {
+                    max-height: 320px;
                 }
                 .zk-dnd-item {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    gap: 8px;
-                    padding: 5px 8px;
+                    gap: 6px;
+                    padding: 5px 7px;
                     border-radius: var(--zk-radius-sm);
                     background: var(--zk-bg);
                     border: 1px solid var(--zk-border);
                     cursor: grab;
+                    transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.12s ease;
                 }
                 .zk-dnd-item:hover {
                     border-color: var(--zk-border-strong);
+                    background: var(--zk-surface);
                 }
                 .zk-dnd-item.is-dragging {
-                    opacity: 0.45;
+                    opacity: 0.4;
+                    border-style: dashed;
+                    border-color: var(--zk-accent);
+                    background: var(--zk-accent-soft);
+                    cursor: grabbing;
+                }
+                .zk-dnd-item.is-just-moved {
+                    background: #eef2ff;
+                    border-color: #818cf8;
+                }
+                .zk-dnd-item.aa-dnd-over-top {
+                    box-shadow: inset 0 3px 0 0 #4f46e5, 0 -1px 0 0 rgba(79, 70, 229, 0.25);
+                }
+                .zk-dnd-item.aa-dnd-over-bottom {
+                    box-shadow: inset 0 -3px 0 0 #4f46e5, 0 1px 0 0 rgba(79, 70, 229, 0.25);
                 }
                 .zk-dnd-item__main {
                     display: flex;
                     align-items: center;
-                    gap: 7px;
+                    gap: 6px;
                     min-width: 0;
                     flex: 1;
                 }
                 .zk-dnd-item__handle {
                     color: var(--zk-muted);
-                    font-size: 12px;
+                    font-size: 13px;
                     user-select: none;
                     flex-shrink: 0;
+                    cursor: grab;
+                    padding: 0 2px;
                 }
                 .zk-dnd-item__name {
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
                     font-weight: 500;
+                    font-size: 12.5px;
                     color: var(--zk-text);
                 }
                 .zk-dnd-item__actions {
                     display: flex;
                     align-items: center;
-                    gap: 3px;
+                    gap: 2px;
                     flex-shrink: 0;
                 }
 
@@ -7018,7 +7122,17 @@
             th.title = (field?.tooltip || field?.label || colId) + (index >= 0 ? '\nSort priority: ' + (index + 1) + ' (' + dir + ')' : '') + '\nShift-click to add or cycle a secondary sort';
             if (dir) th.setAttribute('aria-sort', index === 0 ? (dir === 'desc' ? 'descending' : 'ascending') : 'other');
             else th.removeAttribute('aria-sort');
-            const btn = th.querySelector('button');
+            const isImp = isFieldImportant(colId);
+            th.classList.toggle('zk-col-important', isImp);
+            const impBtn = th.querySelector('.zk-th-imp-btn');
+            if (impBtn) {
+                impBtn.classList.toggle('is-important', isImp);
+                impBtn.setAttribute('aria-pressed', isImp ? 'true' : 'false');
+                impBtn.title = isImp ? 'Remove important highlight' : 'Highlight column data as important';
+                const impSvg = impBtn.querySelector('svg');
+                if (impSvg) impSvg.setAttribute('fill', isImp ? 'currentColor' : 'none');
+            }
+            const btn = th.querySelector('.zk-th-btn') || th.querySelector('button');
             if (!btn) return;
             const useOneWord = isFieldOneWordHeader(colId);
             const modeKey = useOneWord ? 'one-word' : 'normal';
@@ -7058,19 +7172,29 @@
             th.title = fieldMeta.tooltip || fieldMeta.label;
             applyFieldWidth(th, fieldMeta);
 
+            th.classList.toggle('zk-col-important', isFieldImportant(fieldMeta.id));
             const dir = customSortCol === fieldMeta.id ? customSortDir : null;
+            const isImp = isFieldImportant(fieldMeta.id);
             th.innerHTML = `<button type="button" class="zk-th-btn inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring leading-none hover:underline px-1.5 md:px-2 py-1 rounded-none h-full w-full" style="cursor:pointer;">
                 ${renderZakkiHeaderLabelHtml(fieldMeta, useOneWord)}
                 ${createSortIconSvg(dir)}
-            </button>`;
+            </button><button type="button" class="zk-th-imp-btn ${isImp ? 'is-important' : ''}" aria-pressed="${isImp ? 'true' : 'false'}" aria-label="Highlight ${escapeHtml(fieldMeta.label)} column as important" title="${isImp ? 'Remove important highlight' : 'Highlight column data as important'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="${isImp ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></button>`;
 
-            const btn = th.querySelector('button');
+            const btn = th.querySelector('.zk-th-btn');
             if (btn) {
                 btn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     if (tableDragJustEnded) return;
                     cycleCustomSort(table, fieldMeta.id, e.shiftKey);
+                });
+            }
+            const impBtn = th.querySelector('.zk-th-imp-btn');
+            if (impBtn) {
+                impBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleFieldImportant(fieldMeta.id);
                 });
             }
             th.setAttribute('draggable', 'true');
@@ -7156,6 +7280,7 @@
                     tr.insertBefore(td, anchorAfter.nextElementSibling);
                 }
                 if (td.className !== desiredClass) td.className = desiredClass;
+                td.classList.toggle('zk-col-important', isFieldImportant(f.id));
                 applyFieldWidth(td, f);
 
                 if (expParent) {
@@ -7345,7 +7470,17 @@
             const nativeThs = Array.from(metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`));
             for (let idx = 0; idx < nativeThs.length; idx++) {
                 const th = nativeThs[idx];
-                const btn = th.querySelector('button');
+                const isImp = isFieldImportant(colId);
+            th.classList.toggle('zk-col-important', isImp);
+            const impBtn = th.querySelector('.zk-th-imp-btn');
+            if (impBtn) {
+                impBtn.classList.toggle('is-important', isImp);
+                impBtn.setAttribute('aria-pressed', isImp ? 'true' : 'false');
+                impBtn.title = isImp ? 'Remove important highlight' : 'Highlight column data as important';
+                const impSvg = impBtn.querySelector('svg');
+                if (impSvg) impSvg.setAttribute('fill', isImp ? 'currentColor' : 'none');
+            }
+            const btn = th.querySelector('.zk-th-btn') || th.querySelector('button');
                 if (!btn) continue;
                 const svgs = Array.from(btn.querySelectorAll('svg'));
                 const activeSvg = svgs.find((s) => {
@@ -9127,7 +9262,17 @@
             if (!metricRow) return;
             metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`).forEach((th) => {
                 const origIdx = parseInt(th.getAttribute(ATTRS.origColIdx) || '-1', 10);
-                const btn = th.querySelector('button');
+                const isImp = isFieldImportant(colId);
+            th.classList.toggle('zk-col-important', isImp);
+            const impBtn = th.querySelector('.zk-th-imp-btn');
+            if (impBtn) {
+                impBtn.classList.toggle('is-important', isImp);
+                impBtn.setAttribute('aria-pressed', isImp ? 'true' : 'false');
+                impBtn.title = isImp ? 'Remove important highlight' : 'Highlight column data as important';
+                const impSvg = impBtn.querySelector('svg');
+                if (impSvg) impSvg.setAttribute('fill', isImp ? 'currentColor' : 'none');
+            }
+            const btn = th.querySelector('.zk-th-btn') || th.querySelector('button');
                 if (!btn) return;
                 const dir = origIdx === nativeSortOrigColIdx ? nativeSortDir : null;
                 const svgs = btn.querySelectorAll('svg');
@@ -9958,9 +10103,9 @@ ${'<'}/script>
             if (!target && state.aaClass) {
                 const candidates = Array.from(container.querySelectorAll(`.${state.aaClass}`));
                 target = candidates.find((el) => {
+                    if (state.dataFieldId !== null) return el.getAttribute('data-field-id') === state.dataFieldId;
+                    if (state.dataModel !== null) return el.getAttribute('data-model') === state.dataModel;
                     if (state.dataIdx !== null && el.getAttribute('data-idx') !== state.dataIdx) return false;
-                    if (state.dataFieldId !== null && el.getAttribute('data-field-id') !== state.dataFieldId) return false;
-                    if (state.dataModel !== null && el.getAttribute('data-model') !== state.dataModel) return false;
                     if (state.dataGroup !== null && el.getAttribute('data-group') !== state.dataGroup) return false;
                     if (state.value !== null && typeof el.value === 'string' && el.value !== state.value) return false;
                     return true;
@@ -10183,6 +10328,19 @@ ${'<'}/script>
         }
 
         let draggedZakkiFieldId = null;
+        let lastMovedZakkiFieldId = '';
+        let lastMovedZakkiTimer = null;
+
+        function autoScrollDndList(listEl, clientY) {
+            if (!listEl) return;
+            const rect = listEl.getBoundingClientRect();
+            const edge = 36;
+            if (clientY < rect.top + edge) {
+                listEl.scrollTop -= Math.max(4, Math.round((rect.top + edge - clientY) / 3));
+            } else if (clientY > rect.bottom - edge) {
+                listEl.scrollTop += Math.max(4, Math.round((clientY - (rect.bottom - edge)) / 3));
+            }
+        }
 
         function moveZakkiFieldOrder(sourceId, targetId, insertBefore) {
             if (!sourceId || !targetId || sourceId === targetId) return;
@@ -10192,13 +10350,26 @@ ${'<'}/script>
             if (!insertBefore) idx += 1;
             nextOrder.splice(idx, 0, sourceId);
             zakkiFieldsConfig.order = nextOrder;
+            lastMovedZakkiFieldId = sourceId;
+            if (lastMovedZakkiTimer) clearTimeout(lastMovedZakkiTimer);
+            lastMovedZakkiTimer = setTimeout(() => {
+                lastMovedZakkiFieldId = '';
+                const el = document.querySelector(`#aa-zf-order-list .aa-zakki-dnd-item.is-just-moved`);
+                if (el) el.classList.remove('is-just-moved');
+            }, 900);
             saveZakkiFieldsConfig();
+            if (activePanel === 'fields') {
+                const content = document.getElementById('aa-helper-panel-content');
+                if (content) withPreservedFocus(content, () => renderFieldsManagerPanel(content));
+            }
             fullSync();
         }
 
         function renderFieldsManagerPanel(panel) {
             const prevBody = panel.querySelector('.aa-panel-scroll');
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
+            const prevOrderList = panel.querySelector('#aa-zf-order-list');
+            const prevOrderTop = prevOrderList ? prevOrderList.scrollTop : 0;
             const prevNativeList = panel.querySelector('.aa-native-field-list');
             const prevNativeTop = prevNativeList ? prevNativeList.scrollTop : 0;
 
@@ -10245,7 +10416,7 @@ ${'<'}/script>
                     <div class="zk-card zk-card--accent">
                         <div class="zk-card__head">
                             <span class="zk-card__title">Column order (left → right)</span>
-                            <span class="zk-hint">${activeFields.length} columns · 1W = 1 word/line</span>
+                            <span class="zk-hint">${activeFields.length} cols · ★ = highlight · 1W = 1 word/line</span>
                         </div>
                         <div class="zk-row" style="gap:6px;margin-bottom:6px;align-items:center;">
                             <span class="zk-field__label" style="white-space:nowrap;">Model width</span>
@@ -10260,32 +10431,46 @@ ${'<'}/script>
                                     ? '<div class="zk-empty">No columns selected. Check fields below to add them to the Zakki column group.</div>'
                                     : activeFields
                                           .map(
-                                              (f, idx) => `
-                                        <div class="zk-dnd-item aa-zakki-dnd-item" draggable="true" data-field-id="${escapeHtml(f.id)}">
+                                              (f, idx) => {
+                                                  const isImp = isFieldImportant(f.id);
+                                                  const isMoved = lastMovedZakkiFieldId === f.id;
+                                                  return `
+                                        <div class="zk-dnd-item aa-zakki-dnd-item${isMoved ? ' is-just-moved' : ''}" draggable="true" data-field-id="${escapeHtml(f.id)}">
                                             <div class="zk-dnd-item__main">
-                                                <span class="zk-dnd-item__handle" aria-hidden="true">☰</span>
-                                                <span class="zk-badge ${f.kind === 'custom' ? 'zk-badge--success' : 'zk-badge--accent'}">
-                                                    ${f.kind === 'custom' ? 'Custom' : 'Native'}
-                                                </span>
+                                                <span class="zk-dnd-item__handle" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
+                                                <span class="zk-badge ${f.kind === 'custom' ? 'zk-badge--success' : 'zk-badge--accent'}" title="${f.kind === 'custom' ? 'Custom metric' : 'Native field'}">#${idx + 1}</span>
                                                 <span class="zk-dnd-item__name" title="${escapeHtml(f.subLabel ? `${f.label} (${f.subLabel})` : f.label)}">${escapeHtml(
                                                     f.subLabel ? `${f.label} (${f.subLabel})` : f.label
                                                 )}</span>
                                             </div>
                                             <div class="zk-dnd-item__actions">
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-important ${isImp ? 'is-active' : ''}" data-field-id="${escapeHtml(
+                                                    f.id
+                                                )}" aria-pressed="${isImp ? 'true' : 'false'}" title="${isImp ? 'Remove important highlight' : 'Highlight column data as important (without changing order)'}">★</button>
                                                 <button type="button" class="zk-btn zk-btn--sm aa-zf-oneword ${isFieldOneWordHeader(f.id) ? 'is-active' : ''}" data-field-id="${escapeHtml(
                                                     f.id
                                                 )}" aria-pressed="${isFieldOneWordHeader(f.id) ? 'true' : 'false'}" title="Toggle 1 word per line for ${escapeHtml(f.label)} header (overrides global Compact)">1W</button>
-                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-up" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} left" ${
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-top" data-field-id="${escapeHtml(
+                                                    f.id
+                                                )}" aria-label="Move ${escapeHtml(f.label)} to first" title="Move to #1 (leftmost)" ${
+                                                    idx === 0 ? 'disabled' : ''
+                                                }>⤒</button>
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-up" data-field-id="${escapeHtml(
+                                                    f.id
+                                                )}" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} left" title="Move up / left" ${
                                                     idx === 0 ? 'disabled' : ''
                                                 }>↑</button>
-                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-down" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} right" ${
+                                                <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-zf-down" data-field-id="${escapeHtml(
+                                                    f.id
+                                                )}" data-idx="${idx}" aria-label="Move ${escapeHtml(f.label)} right" title="Move down / right" ${
                                                     idx === activeFields.length - 1 ? 'disabled' : ''
                                                 }>↓</button>
                                                 <button type="button" class="zk-btn zk-btn--sm zk-btn--icon zk-btn--danger zk-btn--ghost aa-zf-rm" data-field-id="${escapeHtml(
                                                     f.id
                                                 )}" aria-label="Remove ${escapeHtml(f.label)}">×</button>
                                             </div>
-                                        </div>`
+                                        </div>`;
+                                              }
                                           )
                                           .join('')
                             }
@@ -10370,6 +10555,8 @@ ${'<'}/script>
 
             const nextBody = panel.querySelector('.aa-panel-scroll');
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+            const nextOrderList = panel.querySelector('#aa-zf-order-list');
+            if (nextOrderList && prevOrderTop > 0) nextOrderList.scrollTop = prevOrderTop;
             const nextNative = panel.querySelector('.aa-native-field-list');
             if (nextNative && prevNativeTop > 0) nextNative.scrollTop = prevNativeTop;
 
@@ -10399,6 +10586,14 @@ ${'<'}/script>
                 saveAnalysisPrefs();
                 applyModelColumnWidth();
                 fullSync();
+            });
+
+            panel.querySelectorAll('.aa-zf-important').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const fieldId = btn.dataset.fieldId;
+                    if (!fieldId) return;
+                    toggleFieldImportant(fieldId);
+                });
             });
 
             panel.querySelectorAll('.aa-zf-oneword').forEach((btn) => {
@@ -10555,6 +10750,15 @@ ${'<'}/script>
                 });
             });
 
+            panel.querySelectorAll('.aa-zf-top').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const fid = btn.dataset.fieldId;
+                    if (fid && activeFields.length > 0 && activeFields[0].id !== fid) {
+                        moveZakkiFieldOrder(fid, activeFields[0].id, true);
+                    }
+                });
+            });
+
             panel.querySelectorAll('.aa-zf-up').forEach((btn) => {
                 btn.addEventListener('click', () => {
                     const idx = parseInt(btn.dataset.idx, 10);
@@ -10573,8 +10777,13 @@ ${'<'}/script>
                 });
             });
 
+            const orderListEl = panel.querySelector('#aa-zf-order-list');
             panel.querySelectorAll('.aa-zakki-dnd-item').forEach((item) => {
                 item.addEventListener('dragstart', (e) => {
+                    if (e.target && e.target.closest && e.target.closest('button')) {
+                        e.preventDefault();
+                        return;
+                    }
                     draggedZakkiFieldId = item.dataset.fieldId || null;
                     item.classList.add('is-dragging');
                     if (e.dataTransfer) {
@@ -10585,6 +10794,7 @@ ${'<'}/script>
                 item.addEventListener('dragover', (e) => {
                     if (!draggedZakkiFieldId || draggedZakkiFieldId === item.dataset.fieldId) return;
                     e.preventDefault();
+                    autoScrollDndList(orderListEl, e.clientY);
                     const rect = item.getBoundingClientRect();
                     const isTop = e.clientY < rect.top + rect.height / 2;
                     item.classList.toggle('aa-dnd-over-top', isTop);
@@ -12585,6 +12795,10 @@ ${'<'}/script>
         function renderPriorityPanel(panel) {
             const prevBody = panel.querySelector('.aa-panel-scroll');
             const prevBodyTop = prevBody ? prevBody.scrollTop : 0;
+            const prevActiveOrder = panel.querySelector('#aa-active-order-list');
+            const prevActiveOrderTop = prevActiveOrder ? prevActiveOrder.scrollTop : 0;
+            const prevPrioOrder = panel.querySelector('#aa-prio-order-list');
+            const prevPrioOrderTop = prevPrioOrder ? prevPrioOrder.scrollTop : 0;
             const prevList = panel.querySelector('.aa-prio-filtered-list');
             const prevListTop = prevList ? prevList.scrollTop : 0;
 
@@ -12769,6 +12983,10 @@ ${'<'}/script>
 
             const nextBody = panel.querySelector('.aa-panel-scroll');
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
+            const nextActiveOrder = panel.querySelector('#aa-active-order-list');
+            if (nextActiveOrder && prevActiveOrderTop > 0) nextActiveOrder.scrollTop = prevActiveOrderTop;
+            const nextPrioOrder = panel.querySelector('#aa-prio-order-list');
+            if (nextPrioOrder && prevPrioOrderTop > 0) nextPrioOrder.scrollTop = prevPrioOrderTop;
             const nextList = panel.querySelector('.aa-prio-filtered-list');
             if (nextList && prevListTop > 0) nextList.scrollTop = prevListTop;
 
@@ -15405,7 +15623,7 @@ ${'<'}/script>
                 syncActiveRows(table);
                 syncRowControls(table);
                 applyConditionalFormatting(table);
-                if (activePanel) {
+                if (activePanel && !draggedZakkiFieldId && !draggedPriorityModel && !draggedActiveKey) {
                     const panel = document.getElementById('aa-helper-panel');
                     const activeEl = document.activeElement;
                     const tag = activeEl ? activeEl.tagName : '';
@@ -15692,7 +15910,7 @@ ${'<'}/script>
                         closeSyncMenu({ restoreFocus: true });
                         return;
                     }
-                    if (activePanel) {
+                    if (activePanel && !draggedZakkiFieldId && !draggedPriorityModel && !draggedActiveKey) {
                         closePanel();
                     }
                 }

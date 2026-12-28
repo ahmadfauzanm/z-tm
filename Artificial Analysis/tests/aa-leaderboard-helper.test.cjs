@@ -1466,3 +1466,66 @@ test('2.18.0: Active (model + reasoning) normalization, ordering, config roundtr
     assert.equal(api.getState().activeEnabled, true);
     assert.equal(api.getState().activeModels.length, 3);
 });
+
+test('2.19.0: Important column highlight (analysisPrefs.importantFields) toggle, roundtrip & legacy hash compatibility', () => {
+    const anchor = '        init();';
+    const exportSnippet = `
+        globalThis.__v219Api = {
+            isFieldImportant,
+            toggleFieldImportant,
+            normalizeAnalysisPrefs,
+            exportUserConfigObject,
+            importUserConfigObject,
+            computeConfigHash,
+        };
+    `;
+    const vmMod = require('node:vm');
+    const scriptPath = path.join(__dirname, '..', 'aa-leaderboard-helper.user.js');
+    const instrumented = fs.readFileSync(scriptPath, 'utf8').replace(anchor, exportSnippet);
+    const store = new Map();
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout, clearTimeout,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    vmMod.runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v219Api;
+
+    // Legacy hash unchanged when no fields are highlighted
+    const baseCfg = api.exportUserConfigObject();
+    const legacyCfg = JSON.parse(JSON.stringify(baseCfg));
+    delete legacyCfg.analysisPrefs.importantFields;
+    assert.equal(api.computeConfigHash(baseCfg), api.computeConfigHash(legacyCfg));
+
+    // Toggle important on/off without altering unknown/invalid fields
+    assert.equal(api.isFieldImportant('custom:cai'), false);
+    assert.equal(api.toggleFieldImportant('custom:cai'), true);
+    assert.equal(api.isFieldImportant('custom:cai'), true);
+    assert.equal(api.toggleFieldImportant('custom:aa-cai'), true);
+
+    const exported = api.exportUserConfigObject();
+    assert.deepEqual(JSON.parse(JSON.stringify(exported.analysisPrefs.importantFields)), {
+        'custom:cai': true,
+        'custom:aa-cai': true,
+    });
+
+    // Normalization ignores unknown field IDs and non-true values
+    const norm = api.normalizeAnalysisPrefs({
+        importantFields: { 'custom:cai': true, 'custom:aa-cai': false, 'nonexistent:field': true },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(norm.importantFields)), { 'custom:cai': true });
+
+    // Roundtrip via importUserConfigObject
+    assert.equal(api.toggleFieldImportant('custom:cai'), false);
+    assert.equal(api.isFieldImportant('custom:cai'), false);
+    api.importUserConfigObject(exported);
+    assert.equal(api.isFieldImportant('custom:cai'), true);
+    assert.equal(api.isFieldImportant('custom:aa-cai'), true);
+});

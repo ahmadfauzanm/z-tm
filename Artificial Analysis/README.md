@@ -1,4 +1,13 @@
-# Artificial Analysis Leaderboard Helper — 2.18.0
+# Artificial Analysis Leaderboard Helper — 2.19.0
+
+## 2.19.0 — Important Score Column Highlight & Smoother Field Reordering UX
+
+- **Important Column Highlight (`★` without changing column order):**
+  - Mark any Zakki score/metric column as **Important** via the `★` button in **Fields → Column order** or directly on the top-right corner of the column header in the table.
+  - Highlighted columns receive a distinct warm amber background on their data cells (and subtle header accent) so key metrics stand out immediately without moving them out of order; persisted in `analysisPrefs.importantFields` with full config sync & snapshot support.
+- **Fixed Scroll-Jump Bug & Upgraded Field Reordering UX:**
+  - Fixed `#aa-zf-order-list` (and Active/Priority order lists) jumping back to `scrollTop = 0` after every reorder/toggle click, and paused background panel re-renders while dragging.
+  - Upgraded the Fields order list with a taller scrollable container (`320px`), compact `#1`–`#N` position badges, 1-click **Move to top (`⤒`)**, smooth edge auto-scrolling while dragging, clearer drop indicators, instant local re-render with focus preservation, and a brief highlight on moved items.
 
 ## 2.18.0 — Active (Model + Reasoning), 1-Click Table Shortcuts & Direct Table Reordering
 
