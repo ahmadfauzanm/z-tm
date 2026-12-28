@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.16.0
+// @version      2.16.1
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Priority Models, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
-// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
-// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tampermonkey/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tm/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tm/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -24,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.16.0';
+        const SCRIPT_VERSION = '2.16.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1164,7 +1164,7 @@
                 mode: 'gist',
                 gistId: '',
                 gistFilename: DEFAULT_GIST_FILENAME,
-                repo: 'ahmadfauzanm/z-tampermonkey',
+                repo: 'ahmadfauzanm/z-tm',
                 branch: 'main',
                 configPath: 'Artificial Analysis/aa-helper-config.json',
                 scriptPath: 'Artificial Analysis/aa-leaderboard-helper.user.js',

@@ -1,4 +1,4 @@
-# Artificial Analysis Leaderboard Helper — 2.16.0
+# Artificial Analysis Leaderboard Helper — 2.16.1
 
 This release adds **1-Click Device Pairing** for effortless multi-device config sync and streamlines the **Script updates** UI for public-repo native Tampermonkey updates, building on the compact single-row floating dock, tabbed Analysis drawer, Views, and Quick Command Palette (`Alt+Shift+K`).
 
@@ -84,11 +84,11 @@ This release adds **1-Click Device Pairing** for effortless multi-device config 
   - Added a `Sync ▾` popover menu right next to `Export ▾` with one-click actions: **Pull config from GitHub**, **Push config to GitHub**, **Check script update**, **Open / Install script from GitHub**, and **GitHub Sync settings…**.
   - Displays an update badge (`vX.Y.Z`) directly on the `Sync ▾` button whenever a newer userscript version is detected on GitHub.
 - **`Config` tab GitHub Sync card & security:**
-  - Configure repository (`owner/repo`, defaults to `ahmadfauzanm/z-tampermonkey`), branch (`main`), config JSON path, userscript path, Fine-grained GitHub PAT (`Contents: Read & Write`), and optional **Auto-pull config on page load**.
+  - Configure repository (`owner/repo`, defaults to `ahmadfauzanm/z-tm`), branch (`main`), config JSON path, userscript path, Fine-grained GitHub PAT (`Contents: Read & Write`), and optional **Auto-pull config on page load**.
   - Uses `GM_xmlhttpRequest` (`@connect api.github.com`, `@connect raw.githubusercontent.com`) so requests bypass host page CSP cleanly, with UTF-8 Base64 encoding and a 10-second **Undo** toast on Pull.
   - **Token privacy:** GitHub PAT is stored strictly locally on the device and is **never** included in JSON config exports, GitHub pushes, or HTML snapshots.
 - **Script auto-update headers & in-page update checker:**
-  - Added `@updateURL` and `@downloadURL` headers pointing to `ahmadfauzanm/z-tampermonkey` for native Tampermonkey updates on public repos, plus an in-page **Check script update** & **Install / Download `.user.js`** flow that works for both public and private repos.
+  - Added `@updateURL` and `@downloadURL` headers pointing to `ahmadfauzanm/z-tm` for native Tampermonkey updates on public repos, plus an in-page **Check script update** & **Install / Download `.user.js`** flow that works for both public and private repos.
 
 ## 2.7.0 — Per-Model Include/Exclude, Preset Preview & Filter Chips Fix
 
