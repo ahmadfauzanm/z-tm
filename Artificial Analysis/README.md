@@ -4,6 +4,7 @@
 
 - Active rows stay below the header while you scroll the table, with a small `Active · N` label. They use at most half of the table height; further Active rows scroll normally.
 - The `Zakki` group title stays next to the Model column, so the site's floating buttons no longer cover it.
+- Fixed Active rows disappearing after sorting a native column in an exported HTML file.
 
 ## 2.24.0 — Easier Clicking, Undo & Selectable Text
 
