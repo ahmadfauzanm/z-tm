@@ -16671,6 +16671,7 @@ ${'<'}/script>
                             e.stopPropagation();
                             const origColIdx = parseInt(th.getAttribute(ATTRS.origColIdx) || '-1', 10);
                             if (origColIdx >= 0) cycleNativeSort(table, origColIdx);
+                            fullSync(); // puts the removed Active rows back
                             return;
                         }
                         if (customSortCol !== null || customSortDir !== null || (priorityEnabled && priorityModels.length > 0)) {
