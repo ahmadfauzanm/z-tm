@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.16.2
+// @version      2.17.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Priority Models, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -13,6 +13,7 @@
 // @grant        GM_deleteValue
 // @grant        GM_listValues
 // @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      api.github.com
@@ -24,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.16.2';
+        const SCRIPT_VERSION = '2.17.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -94,13 +95,36 @@
             gmMigratedCount = migrateLocalStorageToGm();
         }
 
+        function readStorageValue(key) {
+            const value = HAS_GM_STORAGE ? GM_getValue(key, null) : localStorage.getItem(key);
+            return value === null || value === undefined ? null : String(value);
+        }
+
+        function writeStorageValue(key, value) {
+            if (HAS_GM_STORAGE) {
+                if (value !== null) GM_setValue(key, String(value));
+                else if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
+                else GM_setValue(key, null);
+            } else if (value === null) {
+                localStorage.removeItem(key);
+            } else {
+                localStorage.setItem(key, String(value));
+            }
+        }
+
+        let lastStorageWarningAt = 0;
+
+        function reportStorageFailure() {
+            // Do not include exception details or values: they can contain credentials.
+            if (Date.now() - lastStorageWarningAt < 5000) return;
+            lastStorageWarningAt = Date.now();
+            console.warn('[AA Helper] Storage operation failed.');
+            showToast('Could not save settings. Check browser storage and retry.', 'warning', 7000);
+        }
+
         function safeGetStorage(key) {
             try {
-                if (HAS_GM_STORAGE) {
-                    const val = GM_getValue(key, null);
-                    return val === null || val === undefined ? null : String(val);
-                }
-                return localStorage.getItem(key);
+                return readStorageValue(key);
             } catch {
                 return null;
             }
@@ -124,39 +148,60 @@
         let isApplyingRemoteConfig = false;
         let onLocalConfigChangedCallback = null;
 
-        function safeSetStorage(key, val) {
-            try {
-                const strVal = String(val);
-                if (HAS_GM_STORAGE) {
-                    GM_setValue(key, strVal);
-                } else {
-                    localStorage.setItem(key, strVal);
-                }
-            } catch {
-                // ignore quota or file:// restrictions
-            }
+        function notifyConfigWritten(key) {
             if (!isApplyingRemoteConfig && SYNCED_CONFIG_STORAGE_KEYS.has(key) && typeof onLocalConfigChangedCallback === 'function') {
                 onLocalConfigChangedCallback(key);
             }
         }
 
+        function safeSetStorage(key, val) {
+            try {
+                writeStorageValue(key, String(val));
+            } catch {
+                reportStorageFailure();
+                return false;
+            }
+            notifyConfigWritten(key);
+            return true;
+        }
+
         function safeRemoveStorage(key) {
             try {
-                if (HAS_GM_STORAGE) {
-                    if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
-                    else GM_setValue(key, null);
+                writeStorageValue(key, null);
+                // Remove the legacy copy too, so it cannot be migrated back.
+                if (HAS_GM_STORAGE && typeof localStorage !== 'undefined') localStorage.removeItem(key);
+            } catch {
+                reportStorageFailure();
+                return false;
+            }
+            notifyConfigWritten(key);
+            return true;
+        }
+
+        function commitConfigStorage(writes) {
+            // Validate/serialize before calling this function. Capture the exact persisted
+            // values first; restore them on failure, including keys that did not exist.
+            const previous = new Map();
+            const attempted = [];
+            try {
+                for (const key of writes.keys()) previous.set(key, readStorageValue(key));
+                for (const [key, value] of writes) {
+                    if (previous.get(key) === value) continue;
+                    attempted.push(key);
+                    writeStorageValue(key, value);
                 }
             } catch {
-                // ignore
+                let rollbackFailed = false;
+                for (const key of attempted.reverse()) {
+                    try { writeStorageValue(key, previous.get(key)); }
+                    catch { rollbackFailed = true; }
+                }
+                reportStorageFailure();
+                throw new Error(rollbackFailed
+                    ? 'Config import failed and storage rollback was incomplete. Restore a known-good backup before syncing.'
+                    : 'Config import failed: storage could not be saved. Previous stored settings were preserved.');
             }
-            try {
-                if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
-            } catch {
-                // ignore
-            }
-            if (!isApplyingRemoteConfig && SYNCED_CONFIG_STORAGE_KEYS.has(key) && typeof onLocalConfigChangedCallback === 'function') {
-                onLocalConfigChangedCallback(key);
-            }
+            return attempted.length > 0;
         }
 
         function getStorageSyncInfo() {
@@ -183,7 +228,7 @@
         }
 
         function escapeHtml(str) {
-            return String(str || '')
+            return String(str ?? '')
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
@@ -1148,7 +1193,8 @@
         let exportMenuOpen = false;
         let syncMenuOpen = false;
         let githubSyncBusy = false;
-        let remoteScriptCheck = null; // { remoteVersion, hasUpdate, rawUrl, contentText, checkedAt }
+        let remoteScriptCheck = null; // { remoteVersion, hasUpdate, rawUrl, contentText, checkedAt, etag, target }
+        let scriptCheckRetryAt = 0;
         let githubSyncFormDraft = null; // Preserves unsaved form edits across background fullSync re-renders
         let pendingSyncConflict = null; // { remoteConfig, remoteHash, remoteUpdatedAt, remoteEtag, summary }
         let lastSyncErrorText = '';
@@ -1248,8 +1294,8 @@
         })();
 
         function saveGitHubSyncConfig() {
-            if (IS_EXPORTED_SNAPSHOT) return;
-            safeSetStorage(KEYS.githubSync, JSON.stringify(githubSyncConfig));
+            if (IS_EXPORTED_SNAPSHOT) return false;
+            return safeSetStorage(KEYS.githubSync, JSON.stringify(githubSyncConfig));
         }
 
         const PAIRING_CODE_PREFIX = 'AA-PAIR-1:';
@@ -1334,6 +1380,7 @@
                 renderActivePanel();
                 return false;
             }
+            const previousConfig = githubSyncConfig;
             githubSyncConfig = {
                 ...paired,
                 lastSyncAt: '',
@@ -1342,10 +1389,15 @@
                 lastRemoteUpdatedAt: '',
                 lastRemoteEtag: '',
             };
+            if (!saveGitHubSyncConfig()) {
+                githubSyncConfig = previousConfig;
+                configPanelStatus = { ok: false, text: 'Could not save pairing settings. Check browser storage and retry.' };
+                renderActivePanel();
+                return false;
+            }
             githubSyncFormDraft = null;
             pendingSyncConflict = null;
             lastSyncErrorText = '';
-            saveGitHubSyncConfig();
             updateFloatingUI();
             renderActivePanel();
             const pulled = await pullConfigFromGitHub({ force: true });
@@ -1527,6 +1579,9 @@
 
         function formatGitHubError(status, message = '', mode = 'gist') {
             if (status === 401) return 'GitHub authentication failed (401). Token invalid or expired — generate a new token and paste it in Config → Sync.';
+            if (status === 429 || (status === 403 && /rate limit/i.test(message))) {
+                return message && /rate limit/i.test(message) ? message : 'GitHub rate limit reached. Wait before retrying.';
+            }
             if (status === 403) {
                 return mode === 'gist'
                     ? 'GitHub permission denied (403). Make sure your token has the "gist" scope (Classic PAT) or "Gists: Read and write" (Fine-grained PAT).'
@@ -1554,7 +1609,42 @@
             return map;
         }
 
-        function githubApiRequest({ url, method = 'GET', token = '', body = null, etag = '', accept = 'application/vnd.github+json' }) {
+        let githubRateLimitUntil = 0;
+
+        function normalizeGitHubResponse(status, text, header) {
+            let json = null;
+            try { json = text ? JSON.parse(text) : null; } catch { /* raw download */ }
+            const remaining = header('x-ratelimit-remaining');
+            const retryAfter = header('retry-after');
+            const rateLimited = status === 429 || (status === 403 && (remaining === '0' || retryAfter || /rate limit/i.test(json?.message || '')));
+            if (rateLimited) {
+                const now = Date.now();
+                const reset = Number(header('x-ratelimit-reset')) * 1000;
+                const retryMs = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - now;
+                const delay = Math.max(60000, Number.isFinite(retryMs) ? retryMs : 0, Number.isFinite(reset) ? reset - now : 0);
+                // Respect the server's backoff; never blindly retry a write.
+                githubRateLimitUntil = Math.max(githubRateLimitUntil, now + delay);
+                json = { message: `GitHub rate limit reached. Retry after ${new Date(githubRateLimitUntil).toLocaleString()}.` };
+            }
+            return {
+                ok: status >= 200 && status < 300,
+                notModified: status === 304,
+                status, text, json,
+                etag: header('etag') || '',
+                oauthScopes: header('x-oauth-scopes') || '',
+            };
+        }
+
+        async function githubApiRequest({ url, method = 'GET', token = '', body = null, etag = '', accept = 'application/vnd.github+json', signal = null, timeoutMs = 20000 }) {
+            // Only send credentials to explicitly trusted GitHub HTTPS hosts.
+            const destination = new URL(url);
+            if (destination.protocol !== 'https:' || !['api.github.com', 'raw.githubusercontent.com', 'gist.githubusercontent.com'].includes(destination.hostname) || destination.username || destination.password || destination.port) {
+                throw new Error('Rejected unexpected GitHub request destination.');
+            }
+            if (signal?.aborted) throw new Error('GitHub API request cancelled.');
+            if (destination.hostname === 'api.github.com' && Date.now() < githubRateLimitUntil) {
+                return { ok: false, notModified: false, status: 429, text: '', json: { message: `GitHub rate limit reached. Retry after ${new Date(githubRateLimitUntil).toLocaleString()}.` }, etag: '', oauthScopes: '' };
+            }
             const headers = {
                 Accept: accept,
                 'X-GitHub-Api-Version': '2022-11-28',
@@ -1563,50 +1653,52 @@
             if (etag && method === 'GET') headers['If-None-Match'] = etag;
             if (body !== null) headers['Content-Type'] = 'application/json';
             const payload = body !== null ? JSON.stringify(body) : undefined;
+            const controller = new globalThis.AbortController();
+            let requestHandle = null;
+            let timedOut = false;
 
-            if (typeof GM_xmlhttpRequest === 'function') {
-                return new Promise((resolve, reject) => {
-                    GM_xmlhttpRequest({
-                        method,
-                        url,
-                        headers,
-                        data: payload,
-                        timeout: 20000,
-                        onload: (res) => {
-                            let json = null;
-                            try { json = res.responseText ? JSON.parse(res.responseText) : null; } catch { /* ignore */ }
-                            const respHeaders = parseRawResponseHeaders(res.responseHeaders);
-                            resolve({
-                                ok: res.status >= 200 && res.status < 300,
-                                notModified: res.status === 304,
-                                status: res.status,
-                                text: res.responseText || '',
-                                json,
-                                etag: respHeaders.etag || '',
-                                oauthScopes: respHeaders['x-oauth-scopes'] || '',
-                            });
-                        },
-                        onerror: () => reject(new Error('Network error contacting GitHub API.')),
-                        ontimeout: () => reject(new Error('GitHub API request timed out.')),
-                    });
-                });
-            }
-
-            return fetch(url, { method, headers, body: payload }).then(async (res) => {
-                const text = res.status === 304 ? '' : await res.text();
-                let json = null;
-                try { json = text ? JSON.parse(text) : null; } catch { /* ignore */ }
-                const respEtag = res.headers && typeof res.headers.get === 'function' ? res.headers.get('etag') || '' : '';
-                const respScopes = res.headers && typeof res.headers.get === 'function' ? res.headers.get('x-oauth-scopes') || '' : '';
-                return {
-                    ok: res.ok,
-                    notModified: res.status === 304,
-                    status: res.status,
-                    text,
-                    json,
-                    etag: respEtag,
-                    oauthScopes: respScopes,
+            return new Promise((resolve, reject) => {
+                let settled = false;
+                const finish = (error, result) => {
+                    if (settled) return;
+                    settled = true;
+                    globalThis.clearTimeout(timer);
+                    signal?.removeEventListener('abort', cancel);
+                    if (error) reject(error);
+                    else resolve(result);
                 };
+                const cancel = () => {
+                    finish(new Error(timedOut ? 'GitHub API request timed out.' : 'GitHub API request cancelled.'));
+                    controller.abort();
+                    try { requestHandle?.abort?.(); } catch { /* already ended */ }
+                };
+                const timer = globalThis.setTimeout(() => { timedOut = true; cancel(); }, timeoutMs);
+                signal?.addEventListener('abort', cancel, { once: true });
+                try {
+                    if (typeof GM_xmlhttpRequest === 'function') {
+                        requestHandle = GM_xmlhttpRequest({
+                            method, url, headers, data: payload, timeout: timeoutMs,
+                            onload: (res) => {
+                                if (settled) return;
+                                try {
+                                    const responseHeaders = parseRawResponseHeaders(res.responseHeaders);
+                                    finish(null, normalizeGitHubResponse(res.status, res.responseText || '', (name) => responseHeaders[name] || ''));
+                                } catch { finish(new Error('Invalid GitHub API response.')); }
+                            },
+                            onerror: () => finish(new Error('Network error contacting GitHub API.')),
+                            ontimeout: () => finish(new Error('GitHub API request timed out.')),
+                            onabort: () => finish(new Error('GitHub API request cancelled.')),
+                        });
+                    } else {
+                        fetch(url, { method, headers, body: payload, signal: controller.signal, credentials: 'omit' }).then(async (res) => {
+                            const text = res.status === 304 ? '' : await res.text();
+                            if (settled) return;
+                            finish(null, normalizeGitHubResponse(res.status, text, (name) => res.headers?.get?.(name) || ''));
+                        }).catch(() => finish(new Error('Network error contacting GitHub API.')));
+                    }
+                } catch {
+                    finish(new Error('Network error contacting GitHub API.'));
+                }
             });
         }
 
@@ -1689,6 +1781,7 @@
                     if (rawRes.ok) rawText = rawRes.text;
                 }
                 const parsed = JSON.parse(rawText);
+                validateConfigForImport(parsed);
                 return {
                     missing: false,
                     notModified: false,
@@ -1721,6 +1814,7 @@
             }
             const decoded = base64ToUtf8(res.json.content);
             const parsed = JSON.parse(decoded);
+            validateConfigForImport(parsed);
             return {
                 missing: false,
                 notModified: false,
@@ -2260,6 +2354,7 @@
         }
 
         function isScriptCheckDue(nowMs = Date.now()) {
+            if (nowMs < scriptCheckRetryAt || nowMs < githubRateLimitUntil) return false;
             const last = Date.parse(githubSyncConfig.lastScriptCheckAt || '');
             return !Number.isFinite(last) || nowMs - last > SCRIPT_CHECK_INTERVAL_MS || last > nowMs;
         }
@@ -2279,7 +2374,7 @@
         }
 
         function getAvailableUpdateVersion() {
-            if (remoteScriptCheck?.hasUpdate) return remoteScriptCheck.remoteVersion;
+            if (remoteScriptCheck?.hasUpdate && remoteScriptCheck.target === getScriptContentsApiUrl(githubSyncConfig)) return remoteScriptCheck.remoteVersion;
             const last = githubSyncConfig.lastRemoteVersion;
             return last && compareSemver(last, SCRIPT_VERSION) > 0 ? last : '';
         }
@@ -2292,7 +2387,17 @@
             updateFloatingUI();
             try {
                 const rawUrl = `https://raw.githubusercontent.com/${cfgGh.repo}/${encodeURIComponent(cfgGh.branch)}/${encodeRepoPath(cfgGh.scriptPath)}`;
-                const res = await githubApiRequest({ url: getScriptContentsApiUrl(cfgGh), method: 'GET', token });
+                const target = getScriptContentsApiUrl(cfgGh);
+                const cached = remoteScriptCheck?.target === target ? remoteScriptCheck : null;
+                const res = await githubApiRequest({ url: target, method: 'GET', token, etag: cached?.etag || '' });
+                const sameTarget = () => target === getScriptContentsApiUrl(githubSyncConfig) && token === (githubSyncConfig.updateToken || githubSyncConfig.token);
+                if (!sameTarget()) return null;
+                if (res.notModified && cached) {
+                    githubSyncConfig.lastScriptCheckAt = new Date().toISOString();
+                    scriptCheckRetryAt = 0;
+                    if (!silent) configPanelStatus = { ok: true, text: 'Script update status unchanged.' };
+                    return cached;
+                }
                 if (!res.ok || !res.json) {
                     throw new Error(formatScriptUpdateError(res.status, res.json?.message, cfgGh));
                 }
@@ -2306,6 +2411,7 @@
                 } else {
                     throw new Error('Could not read remote userscript content.');
                 }
+                if (!sameTarget()) return null;
                 const remoteVersion = parseUserscriptVersion(scriptText);
                 if (!remoteVersion) throw new Error('Could not find @version in remote userscript.');
                 const hasUpdate = compareSemver(remoteVersion, SCRIPT_VERSION) > 0;
@@ -2315,8 +2421,12 @@
                     rawUrl,
                     contentText: scriptText,
                     checkedAt: new Date().toISOString(),
+                    etag: res.etag,
+                    target,
                 };
                 githubSyncConfig.lastRemoteVersion = remoteVersion;
+                githubSyncConfig.lastScriptCheckAt = remoteScriptCheck.checkedAt;
+                scriptCheckRetryAt = 0;
                 const statusMsg = hasUpdate
                     ? `Version ${remoteVersion} is available (installed: v${SCRIPT_VERSION}).`
                     : `Script is up to date (v${SCRIPT_VERSION}).`;
@@ -2332,13 +2442,13 @@
                 return remoteScriptCheck;
             } catch (err) {
                 const msg = err?.message || String(err);
+                scriptCheckRetryAt = Date.now() + 60000;
                 if (!silent) {
                     configPanelStatus = { ok: false, text: `Script update check failed: ${msg}` };
                     showToast(`Script update check failed: ${msg}`, 'error', 9000);
                 }
                 return null;
             } finally {
-                githubSyncConfig.lastScriptCheckAt = new Date().toISOString();
                 saveGitHubSyncConfig();
                 githubSyncBusy = false;
                 if (activePanel === 'config' && !isTypingIn(document.getElementById('aa-helper-panel'))) renderActivePanel();
@@ -2363,7 +2473,7 @@
         async function installScriptUpdateFromGitHub({ downloadFile = false } = {}) {
             if (IS_EXPORTED_SNAPSHOT) return;
             if (downloadFile) {
-                const check = remoteScriptCheck?.contentText ? remoteScriptCheck : await checkScriptUpdateFromGitHub();
+                const check = remoteScriptCheck?.contentText && remoteScriptCheck.target === getScriptContentsApiUrl(githubSyncConfig) ? remoteScriptCheck : await checkScriptUpdateFromGitHub();
                 if (check?.contentText) downloadScriptFile(check.contentText, check.remoteVersion);
                 return;
             }
@@ -2372,11 +2482,24 @@
             if (tab) {
                 try { tab.opener = null; } catch { /* sandboxed window */ }
             }
-            const res = await githubApiRequest({ url: getScriptContentsApiUrl(cfgGh), method: 'GET', token: cfgGh.updateToken || cfgGh.token });
+            let res;
+            try {
+                res = await githubApiRequest({ url: getScriptContentsApiUrl(cfgGh), method: 'GET', token: cfgGh.updateToken || cfgGh.token });
+            } catch (err) {
+                tab?.close();
+                showToast('Could not open update. ' + (err?.message || 'Network error.'), 'error', 9000);
+                return;
+            }
+            if (getScriptContentsApiUrl(cfgGh) !== getScriptContentsApiUrl(githubSyncConfig) ||
+                (cfgGh.updateToken || cfgGh.token) !== (githubSyncConfig.updateToken || githubSyncConfig.token)) {
+                tab?.close();
+                showToast('Update settings changed. Please try again.', 'warning');
+                return;
+            }
             const url = res.ok ? res.json?.download_url : '';
             if (!url || !/^https:\/\/raw\.githubusercontent\.com\//.test(url)) {
                 tab?.close();
-                if (remoteScriptCheck?.contentText) downloadScriptFile(remoteScriptCheck.contentText, remoteScriptCheck.remoteVersion);
+                if (remoteScriptCheck?.contentText && remoteScriptCheck.target === getScriptContentsApiUrl(githubSyncConfig)) downloadScriptFile(remoteScriptCheck.contentText, remoteScriptCheck.remoteVersion);
                 else showToast(`Could not open update. ${formatScriptUpdateError(res.status, res.json?.message, cfgGh)}`, 'error', 9000);
                 return;
             }
@@ -4070,6 +4193,8 @@
         }
 
         function detachTargetTable() {
+            clearTimeout(syncTimer);
+            syncTimer = null;
             if (!targetTable) return;
             if (tableObserver) tableObserver.disconnect();
             if (tableListenerController) tableListenerController.abort();
@@ -8417,20 +8542,39 @@
                 return '';
             }
         }
+        const COPIED_HTML_TAGS = new Set('table thead tbody tfoot tr th td colgroup col caption div span p br b strong i em small sub sup s del ins mark abbr time a img button ul ol li dl dt dd label input svg g path circle ellipse rect line polyline polygon title desc defs lineargradient radialgradient stop clippath mask use symbol'.split(' '));
+        const COPIED_HTML_ATTRS = new Set('id class style title role tabindex colspan rowspan scope headers align valign width height type disabled checked value placeholder alt href src srcset target rel loading decoding datetime viewbox d fill stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset fill-rule clip-rule fill-opacity stroke-opacity opacity transform x y x1 x2 y1 y2 cx cy r rx ry points preserveaspectratio xmlns xmlns:xlink xlink:href offset stop-color stop-opacity gradientunits gradienttransform clip-path mask'.split(' '));
+        const BLOCKED_COPIED_TAGS = new Set('script style iframe frame object embed base meta link template form foreignobject animate animatemotion animatetransform set audio video source track portal'.split(' '));
+
         function absolutizeElementTreeUrls(root) {
             if (!root) return;
-            root.querySelectorAll('script, iframe, frame, object, embed, base, meta, link, template, form, foreignObject, animate, set').forEach((el) => el.remove());
-            root.querySelectorAll('*').forEach((el) => {
+            const elements = [...(root.nodeType === 1 ? [root] : []), ...root.querySelectorAll('*')];
+            for (const el of elements) {
+                // Descendants of a removed element must not be processed/reinserted.
+                if (el !== root && !root.contains(el)) continue;
+                const tag = el.localName.toLowerCase();
+                if (BLOCKED_COPIED_TAGS.has(tag)) {
+                    el.remove();
+                    continue;
+                }
+                if (!COPIED_HTML_TAGS.has(tag)) {
+                    // Preserve text of unknown layout elements, not their behavior.
+                    el.replaceWith(document.createTextNode(el.textContent || ''));
+                    continue;
+                }
                 for (const attr of Array.from(el.attributes)) {
                     const name = attr.name.toLowerCase();
-                    if (name.startsWith('on') || ['srcdoc', 'action', 'formaction', 'ping'].includes(name)) {
+                    if (!COPIED_HTML_ATTRS.has(name) && !name.startsWith('aria-') && !name.startsWith('data-')) {
                         el.removeAttribute(attr.name);
-                    } else if (['href', 'xlink:href', 'src', 'poster'].includes(name)) {
-                        const fixed = absolutizeUrl(attr.value, location.origin, name === 'src' || name === 'poster' ? 'src' : 'href');
+                    } else if (['href', 'xlink:href', 'src'].includes(name)) {
+                        // SVG use references must be local; do not load external SVG.
+                        const fixed = tag === 'use'
+                            ? (attr.value.trim().startsWith('#') ? attr.value.trim() : '')
+                            : absolutizeUrl(attr.value, location.origin, name === 'src' ? 'src' : 'href');
                         if (fixed) el.setAttribute(attr.name, fixed);
                         else el.removeAttribute(attr.name);
                     } else if (name === 'srcset') {
-                        if (/data:/i.test(attr.value)) { el.removeAttribute(attr.name); continue; }
+                        if (tag !== 'img' || /data:/i.test(attr.value)) { el.removeAttribute(attr.name); continue; }
                         const fixed = attr.value.split(',').map((part) => {
                             const [raw, ...descriptor] = part.trim().split(/\s+/);
                             const url = absolutizeUrl(raw, location.origin, 'src');
@@ -8438,10 +8582,19 @@
                         }).filter(Boolean).join(', ');
                         if (fixed) el.setAttribute(attr.name, fixed);
                         else el.removeAttribute(attr.name);
+                    } else if (name === 'style' && /url\s*\(|@import|expression\s*\(|\\/i.test(attr.value)) {
+                        // Keep ordinary inline formatting, not resource-loading CSS.
+                        el.removeAttribute(attr.name);
                     }
                 }
-                if (el.matches('a[target="_blank"]')) el.setAttribute('rel', 'noopener noreferrer');
-            });
+                if (tag === 'a' && el.getAttribute('target') === '_blank') el.setAttribute('rel', 'noopener noreferrer');
+                if (tag === 'input') {
+                    // Captured controls must not submit forms or carry sensitive values.
+                    el.removeAttribute('value');
+                    el.setAttribute('type', ['checkbox', 'radio'].includes(el.getAttribute('type')) ? el.getAttribute('type') : 'text');
+                    el.setAttribute('disabled', '');
+                }
+            }
         }
         function sanitizeCopiedHtml(raw) {
             if (!raw) return '';
@@ -8864,8 +9017,11 @@
                     initialAgentLastSuccessAt: codingAgentsLastSuccessAt,
                 };
 
-                const sourceUrl = includeConfig ? location.href : location.origin + location.pathname;
-                const offlinePolicy = offline ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data:; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">' : '';
+                const sourceUrl = location.origin + location.pathname + (includeConfig ? location.search : '');
+                const snapshotPolicy = offline
+                    ? "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+                    : "default-src 'none'; script-src 'unsafe-inline' https://cdn.sheetjs.com; style-src 'unsafe-inline' https: http:; img-src https: http: data:; font-src https: http: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+                const offlinePolicy = `<meta http-equiv="Content-Security-Policy" content="${snapshotPolicy}">`;
                 const safeRuntimeFn = runLeaderboardHelper.toString().replace(/<\/script/gi, '<\\/script');
                 const safeConfigJson = JSON.stringify(exportConfig).replace(/</g, '\\u003c');
                 const lightHtmlClass = (document.documentElement.className || '').split(/\s+/).filter((c) => c && c !== 'dark').join(' ');
@@ -10851,98 +11007,85 @@ ${'<'}/script>
             };
         }
 
-        function importUserConfigObject(parsed, { mergePresets = false } = {}) {
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                throw new Error('Invalid JSON config format.');
-            }
-            const hasKnownKey =
-                parsed.schema === 'aa-leaderboard-helper-config' ||
-                'zakkiFields' in parsed ||
-                'filterState' in parsed ||
-                'filterPresets' in parsed ||
-                'showZakki' in parsed ||
-                'hideNative' in parsed ||
-                'compactHeaders' in parsed ||
-                'priorityModels' in parsed ||
-                'filterEnabled' in parsed ||
-                'priorityEnabled' in parsed || 'analysisPrefs' in parsed;
-            if (parsed.schema !== undefined && parsed.schema !== 'aa-leaderboard-helper-config') throw new Error('Unknown config schema');
-            if (parsed.version !== undefined && ![1, 2].includes(parsed.version)) throw new Error('Unsupported config version');
-            if (!hasKnownKey) {
-                throw new Error('JSON file does not contain an AA Leaderboard Helper configuration.');
-            }
+        function validateConfigForImport(parsed) {
+            const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+            if (!record(parsed)) throw new Error('Invalid JSON config format.');
+            const own = (key) => Object.prototype.hasOwnProperty.call(parsed, key);
+            if (own('schema') && parsed.schema !== 'aa-leaderboard-helper-config') throw new Error('Unknown config schema');
+            if (own('version') && ![1, 2].includes(parsed.version)) throw new Error('Unsupported config version');
+            const booleanKeys = ['showZakki', 'hideNative', 'compactHeaders', 'filterEnabled', 'priorityEnabled'];
+            const objectKeys = ['viewExtras', 'zakkiFields', 'filterState', 'filterPresets', 'analysisPrefs'];
+            const keys = [...booleanKeys, ...objectKeys, 'activePreset', 'priorityModels'];
+            if (!keys.some(own)) throw new Error('JSON file does not contain an AA Leaderboard Helper configuration.');
+            for (const key of booleanKeys) if (own(key) && typeof parsed[key] !== 'boolean') throw new Error('Invalid config field: ' + key);
+            for (const key of objectKeys) if (own(key) && !record(parsed[key])) throw new Error('Invalid config field: ' + key);
+            if (own('activePreset') && typeof parsed.activePreset !== 'string') throw new Error('Invalid config field: activePreset');
+            if (own('priorityModels') && !Array.isArray(parsed.priorityModels)) throw new Error('Invalid config field: priorityModels');
+            // Preserve legacy partial configs and let the existing normalizers handle
+            // optional nested fields/unknown metrics. Never import arbitrary properties.
+            return Object.fromEntries(keys.filter(own).map((key) => [key, parsed[key]]));
+        }
 
-            if (typeof parsed.showZakki === 'boolean') {
-                showZakki = parsed.showZakki;
-                safeSetStorage(KEYS.showZakki, String(showZakki));
+        function importUserConfigObject(parsed, { mergePresets = false } = {}) {
+            parsed = validateConfigForImport(parsed);
+            const next = {};
+            const writes = new Map();
+            const stage = (key, value, serialized = JSON.stringify(value)) => {
+                next[key] = value;
+                writes.set(KEYS[key], serialized);
+            };
+            for (const key of ['showZakki', 'hideNative', 'compactHeaders', 'filterEnabled', 'priorityEnabled']) {
+                if (typeof parsed[key] === 'boolean') stage(key, parsed[key], String(parsed[key]));
             }
-            if (typeof parsed.hideNative === 'boolean') {
-                hideNative = parsed.hideNative;
-                safeSetStorage(KEYS.hideNative, String(hideNative));
-            }
-            if (typeof parsed.compactHeaders === 'boolean') {
-                compactHeaders = parsed.compactHeaders;
-                safeSetStorage(KEYS.compactHeaders, String(compactHeaders));
-            }
-            if (parsed.viewExtras && typeof parsed.viewExtras === 'object') {
-                viewExtras = normalizeViewExtras({ ...(mergePresets ? viewExtras : {}), ...parsed.viewExtras });
-                saveViewExtras();
-            }
-            if (parsed.zakkiFields && typeof parsed.zakkiFields === 'object') {
-                zakkiFieldsConfig = normalizeZakkiFieldsConfig(parsed.zakkiFields);
-                saveZakkiFieldsConfig();
-            }
-            if (parsed.filterState && typeof parsed.filterState === 'object') {
-                filterState = normalizeFilterState(parsed.filterState);
-                saveFilterState();
-            }
-            if (parsed.filterPresets && typeof parsed.filterPresets === 'object' && !Array.isArray(parsed.filterPresets)) {
+            if (parsed.viewExtras) stage('viewExtras', normalizeViewExtras({ ...(mergePresets ? viewExtras : {}), ...parsed.viewExtras }));
+            if (parsed.zakkiFields) stage('zakkiFields', normalizeZakkiFieldsConfig(parsed.zakkiFields));
+            if (parsed.filterState) stage('filterState', normalizeFilterState(parsed.filterState));
+            if (parsed.filterPresets) {
                 const normalizedPresets = Object.create(null);
                 if (mergePresets) {
-                    const existing = loadPresets();
-                    for (const [name, rawPreset] of Object.entries(existing)) {
-                        normalizedPresets[name] = normalizeFilterState(rawPreset);
-                    }
+                    for (const [name, rawPreset] of Object.entries(loadPresets())) normalizedPresets[name] = normalizeFilterState(rawPreset);
                 }
                 for (const [name, rawPreset] of Object.entries(parsed.filterPresets)) {
                     const cleanName = cleanText(name);
-                    if (cleanName && rawPreset && typeof rawPreset === 'object') {
+                    if (cleanName && rawPreset && typeof rawPreset === 'object' && !Array.isArray(rawPreset)) {
                         normalizedPresets[cleanName] = normalizeFilterState(rawPreset);
                     }
                 }
-                savePresets(normalizedPresets);
+                stage('filterPresets', normalizedPresets);
             }
             if (typeof parsed.activePreset === 'string') {
-                const presets = loadPresets();
-                const nextActive = parsed.activePreset && presets[parsed.activePreset] ? parsed.activePreset : '';
-                saveActivePresetName(nextActive);
+                const presets = next.filterPresets || loadPresets();
+                const active = parsed.activePreset && Object.prototype.hasOwnProperty.call(presets, parsed.activePreset) ? parsed.activePreset : '';
+                stage('activePreset', active, active);
             }
-            if (Array.isArray(parsed.priorityModels)) {
-                priorityModels = normalizePriorityModels(parsed.priorityModels);
-                savePriorityModels();
-            }
-            if (typeof parsed.filterEnabled === 'boolean') {
-                filterEnabled = parsed.filterEnabled;
-                safeSetStorage(KEYS.filterEnabled, String(filterEnabled));
-            }
-            if (parsed.analysisPrefs && typeof parsed.analysisPrefs === 'object') {
-                analysisPrefs = normalizeAnalysisPrefs(parsed.analysisPrefs);
-                saveAnalysisPrefs();
-            }
-            if (typeof parsed.priorityEnabled === 'boolean') {
-                priorityEnabled = parsed.priorityEnabled;
-                safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
-            }
+            if (parsed.priorityModels) stage('priorityModels', normalizePriorityModels(parsed.priorityModels));
+            if (parsed.analysisPrefs) stage('analysisPrefs', normalizeAnalysisPrefs(parsed.analysisPrefs));
+
+            // Do not publish in-memory state or schedule cloud sync until all writes
+            // succeed. This also prevents malformed imports from being partly applied.
+            const changed = commitConfigStorage(writes);
+            showZakki = next.showZakki ?? showZakki;
+            hideNative = next.hideNative ?? hideNative;
+            compactHeaders = next.compactHeaders ?? compactHeaders;
+            viewExtras = next.viewExtras ?? viewExtras;
+            zakkiFieldsConfig = next.zakkiFields ?? zakkiFieldsConfig;
+            filterState = next.filterState ?? filterState;
+            activePresetName = next.activePreset ?? activePresetName;
+            priorityModels = next.priorityModels ?? priorityModels;
+            filterEnabled = next.filterEnabled ?? filterEnabled;
+            priorityEnabled = next.priorityEnabled ?? priorityEnabled;
+            analysisPrefs = next.analysisPrefs ?? analysisPrefs;
 
             analysisDirty = false;
             analysisDraft = null;
             if (customSortCol !== null && (!showZakki || !zakkiFieldsConfig.enabled.includes(customSortCol))) {
                 customSortCol = null;
                 customSortDir = null;
-                const table = getTable();
+                const table = typeof document !== 'undefined' ? getTable() : null;
                 if (table) restoreOriginalDomOrder(table);
             }
             applyBodyStateClasses();
+            if (changed) notifyConfigWritten(writes.keys().next().value);
         }
 
         let configPanelStatus = null; // { ok: boolean, text: string } | null
@@ -11319,8 +11462,11 @@ ${'<'}/script>
 
             const persistGitHubForm = ({ showFeedback = true } = {}) => {
                 const formVals = readGitHubFormValues();
+                const previousConfig = githubSyncConfig;
                 const prevGistId = githubSyncConfig.gistId;
                 const prevMode = githubSyncConfig.mode;
+                const previousUpdateTarget = getScriptContentsApiUrl(githubSyncConfig);
+                const previousUpdateToken = githubSyncConfig.updateToken || githubSyncConfig.token;
                 githubSyncConfig = normalizeGitHubSyncConfig({
                     ...githubSyncConfig,
                     ...formVals,
@@ -11328,13 +11474,29 @@ ${'<'}/script>
                         ? { lastRemoteEtag: '', lastSyncedHash: '' }
                         : {}),
                 });
+                const targetChanged = previousUpdateTarget !== getScriptContentsApiUrl(githubSyncConfig) || previousUpdateToken !== (githubSyncConfig.updateToken || githubSyncConfig.token);
+                if (targetChanged) {
+                    githubSyncConfig.lastRemoteVersion = '';
+                    githubSyncConfig.lastScriptCheckAt = '';
+                }
+                if (!saveGitHubSyncConfig()) {
+                    githubSyncConfig = previousConfig;
+                    githubSyncFormDraft = formVals;
+                    configPanelStatus = { ok: false, text: 'Could not save Sync settings. Check browser storage and retry.' };
+                    renderActivePanel();
+                    return false;
+                }
+                if (targetChanged) {
+                    remoteScriptCheck = null;
+                    scriptCheckRetryAt = 0;
+                }
                 githubSyncFormDraft = null;
-                saveGitHubSyncConfig();
                 if (showFeedback) {
                     const label = githubSyncConfig.mode === 'gist' ? 'Secret Gist' : githubSyncConfig.repo;
                     configPanelStatus = { ok: true, text: `Saved Sync settings (${label}).` };
                     showToast('Saved Sync settings.', 'success');
                 }
+                return true;
             };
 
             panel.querySelector('#aa-gh-mode-gist')?.addEventListener('click', () => {
@@ -11359,28 +11521,28 @@ ${'<'}/script>
                 updateFloatingUI();
             });
             panel.querySelector('#aa-gh-test')?.addEventListener('click', () => {
-                persistGitHubForm({ showFeedback: false });
+                if (!persistGitHubForm({ showFeedback: false })) return;
                 testGitHubSyncConnection({ autoSetup: false });
             });
             panel.querySelector('#aa-gh-connect-setup')?.addEventListener('click', () => {
-                persistGitHubForm({ showFeedback: false });
+                if (!persistGitHubForm({ showFeedback: false })) return;
                 testGitHubSyncConnection({ autoSetup: true });
             });
             panel.querySelector('#aa-gh-smart-sync')?.addEventListener('click', () => {
-                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                if (githubSyncFormDraft && !persistGitHubForm({ showFeedback: false })) return;
                 smartSyncConfig();
             });
             panel.querySelector('#aa-gh-pull')?.addEventListener('click', () => {
-                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                if (githubSyncFormDraft && !persistGitHubForm({ showFeedback: false })) return;
                 pullConfigFromGitHub({ force: true });
             });
             panel.querySelector('#aa-gh-push')?.addEventListener('click', () => {
-                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                if (githubSyncFormDraft && !persistGitHubForm({ showFeedback: false })) return;
                 pushConfigToGitHub({ force: true });
             });
             panel.querySelector('#aa-gh-copy-pair')?.addEventListener('click', async () => {
                 try {
-                    if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                    if (githubSyncFormDraft && !persistGitHubForm({ showFeedback: false })) return;
                     const code = encodeDevicePairingCode(githubSyncConfig);
                     if (navigator.clipboard && navigator.clipboard.writeText) {
                         await navigator.clipboard.writeText(code);
@@ -11426,11 +11588,11 @@ ${'<'}/script>
                 updateFloatingUI();
             });
             panel.querySelector('#aa-gh-check-script')?.addEventListener('click', () => {
-                if (githubSyncFormDraft) persistGitHubForm({ showFeedback: false });
+                if (githubSyncFormDraft && !persistGitHubForm({ showFeedback: false })) return;
                 checkScriptUpdateFromGitHub();
             });
             panel.querySelector('#aa-gh-update-save')?.addEventListener('click', () => {
-                persistGitHubForm({ showFeedback: false });
+                if (!persistGitHubForm({ showFeedback: false })) return;
                 checkScriptUpdateFromGitHub();
             });
             panel.querySelector('#aa-gh-install-script')?.addEventListener('click', () => {
@@ -13749,11 +13911,6 @@ ${'<'}/script>
                     }
                 });
 
-                document.addEventListener('pointerdown', (e) => {
-                    if (!viewMenuOpen) return;
-                    if (vmenu.contains(e.target) || viewMenuBtn.contains(e.target)) return;
-                    closeViewMenu();
-                });
             }
 
             // Export Popover Menu
@@ -13837,17 +13994,6 @@ ${'<'}/script>
                     }
                 });
 
-                window.addEventListener('resize', () => {
-                    if (viewMenuOpen) positionViewMenu();
-                    if (exportMenuOpen) positionExportMenu();
-                    if (syncMenuOpen) positionSyncMenu();
-                });
-
-                document.addEventListener('pointerdown', (e) => {
-                    if (!exportMenuOpen) return;
-                    if (menu.contains(e.target) || exportMenuBtn.contains(e.target)) return;
-                    closeExportMenu();
-                });
             }
 
             // GitHub Sync Popover Menu (direct in-page access)
@@ -13921,11 +14067,6 @@ ${'<'}/script>
                     }
                 });
 
-                document.addEventListener('pointerdown', (e) => {
-                    if (!syncMenuOpen) return;
-                    if (smenu.contains(e.target) || syncMenuBtn.contains(e.target)) return;
-                    closeSyncMenu();
-                });
             }
 
             updateFloatingUI();
@@ -14314,7 +14455,11 @@ ${'<'}/script>
         function formatDatasetAsCsv(dataset) {
             if (!dataset || !dataset.headers.length) return '';
             const esc = (v) => {
-                const s = String(v ?? '');
+                let s = String(v ?? '');
+                // CSV quoting alone does not stop spreadsheet formula interpretation.
+                // Keep ordinary signed numeric values numeric.
+                if (/^[\s\uFEFF]*[=+@-]/.test(s) && !/^[+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?%?$/.test(s.trim())) s = "'" + s;
+                else if (/^[\t\r\n]/.test(s)) s = "'" + s;
                 return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
             };
             const lines = [dataset.headers.map(esc).join(',')];
@@ -14370,7 +14515,7 @@ ${'<'}/script>
                             updateAllZakkiSortButtons(table);
                         }
                         setTimeout(() => {
-                            if (!isSyncing) {
+                            if (!isSyncing && table.isConnected && getTable() === table) {
                                 table.querySelectorAll(`tbody tr[${ATTRS.origIdx}]`).forEach((r) => r.removeAttribute(ATTRS.origIdx));
                                 scheduleSync();
                             }
@@ -14399,6 +14544,7 @@ ${'<'}/script>
                                 e.preventDefault();
                                 e.stopPropagation();
                                 setTimeout(() => {
+                                    if (!rowExpandBtn.isConnected || getTable() !== table) return;
                                     bypassExpandCaptureOnce = true;
                                     try {
                                         rowExpandBtn.click();
@@ -14422,7 +14568,7 @@ ${'<'}/script>
                             restoreOriginalDomOrder(table, true);
                         }
                         setTimeout(() => {
-                            if (!isSyncing) scheduleSync();
+                            if (!isSyncing && table.isConnected && getTable() === table) scheduleSync();
                         }, 50);
                     }
                 },
@@ -14438,7 +14584,18 @@ ${'<'}/script>
             }
         }
 
-        function bindKeyboardShortcuts() {
+        function bindPageListeners(signal) {
+            document.addEventListener('pointerdown', (e) => {
+                const outside = (menu, button) => !document.getElementById(menu)?.contains(e.target) && !document.getElementById(button)?.contains(e.target);
+                if (viewMenuOpen && outside('aa-helper-view-menu', 'aa-helper-view-menu-btn')) closeViewMenu();
+                if (exportMenuOpen && outside('aa-helper-export-menu', 'aa-helper-export-menu-btn')) closeExportMenu();
+                if (syncMenuOpen && outside('aa-helper-sync-menu', 'aa-helper-sync-menu-btn')) closeSyncMenu();
+            }, { signal });
+            window.addEventListener('resize', () => {
+                if (viewMenuOpen) positionViewMenu();
+                if (exportMenuOpen) positionExportMenu();
+                if (syncMenuOpen) positionSyncMenu();
+            }, { signal });
             document.addEventListener('keydown', (e) => {
                 if (!isBusy && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]') && getTable()) {
                     const key = e.key.toLowerCase();
@@ -14476,15 +14633,16 @@ ${'<'}/script>
                         closePanel();
                     }
                 }
-            });
+            }, { signal });
         }
 
         function init() {
+            const pageListeners = new AbortController();
+            bindPageListeners(pageListeners.signal);
             if (IS_EXPORTED_SNAPSHOT) {
                 ensureHelperStyles();
                 applyBodyStateClasses();
                 createFloatingUI();
-                bindKeyboardShortcuts();
                 const table = getTable();
                 if (table) {
                     initSnapshotModel(table);
@@ -14494,11 +14652,18 @@ ${'<'}/script>
                 return;
             }
 
-            bindKeyboardShortcuts();
-
             let didAutoPull = false;
             let bootTimer = null;
             let bootElapsed = 0;
+            let activationTimer = null;
+            let updateCheckTimer = null;
+            let remoteTabSyncTimer = null;
+            const gmListenerIds = [];
+            const historyRestorers = [];
+            const stopActivation = () => {
+                clearTimeout(activationTimer);
+                activationTimer = null;
+            };
 
             const hideHelperUI = () => {
                 const bar = document.getElementById('aa-helper-bar');
@@ -14533,16 +14698,22 @@ ${'<'}/script>
                         checkScriptUpdateFromGitHub({ silent: true });
                     }
                 };
-                setTimeout(checkWhenDue, 4500);
-                document.addEventListener('visibilitychange', () => setTimeout(checkWhenDue, 1000));
+                const scheduleCheck = (delay) => {
+                    clearTimeout(updateCheckTimer);
+                    updateCheckTimer = setTimeout(() => {
+                        updateCheckTimer = null;
+                        checkWhenDue();
+                    }, delay);
+                };
+                scheduleCheck(4500);
+                document.addEventListener('visibilitychange', () => scheduleCheck(1000), { signal: pageListeners.signal });
             };
 
             // Real-time Multi-Tab & Tampermonkey Cloud Sync listener
             if (!IS_EXPORTED_SNAPSHOT && typeof GM_addValueChangeListener === 'function') {
-                let remoteTabSyncTimer = null;
                 for (const watchedKey of SYNCED_CONFIG_STORAGE_KEYS) {
                     try {
-                        GM_addValueChangeListener(watchedKey, (_name, _oldVal, _newVal, remote) => {
+                        const listenerId = GM_addValueChangeListener(watchedKey, (_name, _oldVal, _newVal, remote) => {
                             if (!remote || isApplyingRemoteConfig) return;
                             if (remoteTabSyncTimer) clearTimeout(remoteTabSyncTimer);
                             remoteTabSyncTimer = setTimeout(() => {
@@ -14560,6 +14731,7 @@ ${'<'}/script>
                                 }
                             }, 200);
                         });
+                        gmListenerIds.push(listenerId);
                     } catch {
                         // ignore if unsupported by userscript manager
                     }
@@ -14584,9 +14756,12 @@ ${'<'}/script>
                 const table = getTable();
                 if (table && table.querySelector('tbody tr') && isReactHydrated(table)) {
                     if (!table.dataset.aaHelperAttached) attachListeners();
-                    setTimeout(async () => {
+                    stopActivation();
+                    activationTimer = setTimeout(async () => {
+                        activationTimer = null;
+                        if (!isLeaderboardModelsRoute() || !table.isConnected || getTable() !== table) return;
                         await fullSync();
-                        runInitialCloudSync();
+                        if (isLeaderboardModelsRoute() && table.isConnected && getTable() === table) runInitialCloudSync();
                     }, 150);
                     return true;
                 }
@@ -14632,6 +14807,7 @@ ${'<'}/script>
                 lastCoreColumns = '';
                 if (!isLeaderboardModelsRoute()) {
                     stopBootPolling();
+                    stopActivation();
                     detachTargetTable();
                     hideHelperUI();
                     return;
@@ -14644,7 +14820,7 @@ ${'<'}/script>
             };
 
             startBootPolling();
-            window.addEventListener('popstate', handleUrlChange);
+            window.addEventListener('popstate', handleUrlChange, { signal: pageListeners.signal });
 
             // Hook Next.js App Router client-side navigations (pushState / replaceState)
             try {
@@ -14655,11 +14831,13 @@ ${'<'}/script>
                     ['pushState', 'replaceState'].forEach((method) => {
                         const orig = hist[method];
                         if (typeof orig !== 'function') return;
-                        hist[method] = function () {
+                        const wrapped = function () {
                             const ret = orig.apply(this, arguments);
-                            setTimeout(handleUrlChange, 0);
+                            setTimeout(() => { if (!pageListeners.signal.aborted) handleUrlChange(); }, 0);
                             return ret;
                         };
+                        hist[method] = wrapped;
+                        historyRestorers.push(() => { if (hist[method] === wrapped) hist[method] = orig; });
                     });
                 }
             } catch {
@@ -14696,7 +14874,9 @@ ${'<'}/script>
                     if (!table.dataset.aaHelperAttached && table.querySelector('tbody tr') && isReactHydrated(table)) {
                         attachListeners();
                         if (!didAutoPull && (githubSyncConfig.autoSync || githubSyncConfig.autoPull)) {
-                            fullSync().then(() => runInitialCloudSync());
+                            fullSync().then(() => {
+                                if (isLeaderboardModelsRoute() && table.isConnected && getTable() === table) runInitialCloudSync();
+                            });
                         } else {
                             scheduleSync();
                         }
@@ -14704,6 +14884,25 @@ ${'<'}/script>
                 }, 100);
             });
             bodyObserver.observe(document.body, { childList: true, subtree: true });
+            window.addEventListener('pagehide', (event) => {
+                // A BFCache return resumes this page; only dispose on real unload.
+                if (event.persisted) return;
+                pageListeners.abort();
+                bodyObserver.disconnect();
+                tableObserver?.disconnect();
+                tableListenerController?.abort();
+                stopBootPolling();
+                stopActivation();
+                for (const timer of [bodyObsTimer, updateCheckTimer, remoteTabSyncTimer, syncTimer, autoPushDebounceTimer]) clearTimeout(timer);
+                if (typeof GM_removeValueChangeListener === 'function') {
+                    for (const id of gmListenerIds) {
+                        try { GM_removeValueChangeListener(id); } catch { /* manager already detached */ }
+                    }
+                }
+                for (const restore of historyRestorers) {
+                    try { restore(); } catch { /* sandbox may prevent restoration */ }
+                }
+            }, { signal: pageListeners.signal });
         }
 
         init();

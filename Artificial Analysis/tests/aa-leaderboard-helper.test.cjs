@@ -1218,3 +1218,148 @@ test('2.16.0: 1-Click Device Pairing Code encode/decode & cleaned Config UI', ()
     assert.match(source, /id="aa-gh-apply-pair"/);
     assert.match(source, /Private repository token \(optional/);
 });
+
+// v2.17: run the real runtime with isolated storage and transports, without DOM startup.
+function loadHelperV217({ stored = {}, fetchFn, gmRequest } = {}) {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const store = new Map(Object.entries(stored));
+    let failKey = null;
+    const localStorage = {
+        getItem: (key) => store.get(key) ?? null,
+        setItem(key, value) {
+            if (key === failKey) { failKey = null; throw new Error('simulated storage quota'); }
+            store.set(key, String(value));
+        },
+        removeItem: (key) => store.delete(key),
+    };
+    let api;
+    const hooks = [
+        'KEYS', 'safeSetStorage', 'exportUserConfigObject', 'importUserConfigObject',
+        'githubApiRequest', 'checkScriptUpdateFromGitHub', 'formatDatasetAsCsv',
+        'setNotify: (fn) => { onLocalConfigChangedCallback = fn; }',
+        'setSync: (config) => { githubSyncConfig = normalizeGitHubSyncConfig(config); }',
+    ];
+    new Function('expose', 'localStorage', 'console', 'fetch', 'GM_xmlhttpRequest',
+        source.replace('        init();', '        expose({' + hooks.join(',') + '});'))(
+        (value) => { api = value; }, localStorage, { warn() {}, error() {}, log() {} }, fetchFn, gmRequest
+    );
+    return { api, store, failNext: (key) => { failKey = key; } };
+}
+
+test('2.17: config validation, rollback on failed write, and one notification after success', () => {
+    const { api, store, failNext } = loadHelperV217({
+        stored: { aa_helper_v2_show_zakki: 'true', aa_helper_v2_hide_native: 'false' },
+    });
+    let notifications = 0;
+    api.setNotify(() => notifications++);
+    const before = api.exportUserConfigObject();
+    const persisted = [...store];
+    for (const invalid of [null, [], {}, { version: 99, showZakki: false }, { showZakki: 'false' }, { schema: 'wrong', hideNative: true }]) {
+        assert.throws(() => api.importUserConfigObject(invalid), /config|JSON/i);
+        assert.deepEqual([...store], persisted);
+    }
+    failNext(api.KEYS.hideNative);
+    assert.throws(() => api.importUserConfigObject({ showZakki: false, hideNative: true }), /preserved/);
+    assert.deepEqual([...store], persisted);
+    assert.equal(api.exportUserConfigObject().showZakki, before.showZakki);
+    assert.equal(api.exportUserConfigObject().hideNative, before.hideNative);
+    assert.equal(notifications, 0);
+    failNext(api.KEYS.showZakki);
+    assert.equal(api.safeSetStorage(api.KEYS.showZakki, 'false'), false);
+    assert.equal(notifications, 0);
+    api.importUserConfigObject({ version: 1, showZakki: false, hideNative: true });
+    assert.equal(store.get(api.KEYS.showZakki), 'false');
+    assert.equal(store.get(api.KEYS.hideNative), 'true');
+    assert.equal(api.exportUserConfigObject().showZakki, false);
+    assert.equal(notifications, 1);
+    api.importUserConfigObject({ showZakki: false, hideNative: true });
+    assert.equal(notifications, 1);
+});
+
+const TEST_API_URL = 'https://api.github.com/repos/test/repo';
+function mockGitHubResponse(status, body, headers = {}) {
+    return { status, text: async () => JSON.stringify(body), headers: { get: (name) => headers[name] ?? null } };
+}
+
+test('2.17: fetch transport bounds requests, supports cancellation and rejects non-GitHub targets', async () => {
+    let calls = 0, activeSignal;
+    const { api } = loadHelperV217({ fetchFn: (_url, opts) => {
+        calls++;
+        activeSignal = opts.signal;
+        return new Promise(() => {});
+    } });
+    await assert.rejects(api.githubApiRequest({ url: 'https://example.com', token: 'test' }), /destination/);
+    assert.equal(calls, 0);
+    await assert.rejects(api.githubApiRequest({ url: TEST_API_URL, timeoutMs: 15 }), /timed out/);
+    assert.equal(activeSignal.aborted, true);
+    const controller = new AbortController();
+    const pending = api.githubApiRequest({ url: TEST_API_URL, signal: controller.signal });
+    controller.abort();
+    await assert.rejects(pending, /cancelled/);
+    await assert.rejects(api.githubApiRequest({ url: TEST_API_URL, signal: controller.signal }), /cancelled/);
+    assert.equal(calls, 2);
+});
+
+test('2.17: GM transport aborts underlying request, suppresses late callbacks and respects rate limits', async () => {
+    let request, aborted = 0, calls = 0;
+    const { api } = loadHelperV217({ gmRequest: (opts) => {
+        calls++;
+        request = opts;
+        return { abort() { aborted++; } };
+    } });
+    await assert.rejects(api.githubApiRequest({ url: TEST_API_URL, timeoutMs: 15 }), /timed out/);
+    assert.equal(aborted, 1);
+    request.onload({ status: 429, responseText: '{}' }); // late callback must not set cooldown
+    const pending = api.githubApiRequest({ url: TEST_API_URL });
+    request.onload({ status: 403, responseHeaders: 'X-RateLimit-Remaining: 0\r\nRetry-After: 120', responseText: '{}' });
+    const limited = await pending;
+    assert.match(limited.json.message, /rate limit/);
+    assert.equal((await api.githubApiRequest({ url: TEST_API_URL, method: 'PATCH' })).status, 429);
+    assert.equal(calls, 2); // no automatic write retry
+});
+
+test('2.17: fetch rate limit and ordinary permission failures remain distinct', async () => {
+    let calls = 0;
+    const { api } = loadHelperV217({ fetchFn: async () => {
+        calls++;
+        return calls === 1
+            ? mockGitHubResponse(403, { message: 'Forbidden' }, { 'x-ratelimit-remaining': '10' })
+            : mockGitHubResponse(429, {}, { 'retry-after': '120' });
+    } });
+    assert.equal((await api.githubApiRequest({ url: TEST_API_URL })).json.message, 'Forbidden');
+    assert.match((await api.githubApiRequest({ url: TEST_API_URL })).json.message, /rate limit/);
+    assert.equal((await api.githubApiRequest({ url: TEST_API_URL })).status, 429);
+    assert.equal(calls, 2);
+});
+
+test('2.17: update check reuses ETag on 304 without losing version status', async () => {
+    const requests = [];
+    const content = Buffer.from('// @version 2.18.0\n', 'utf8').toString('base64');
+    const { api } = loadHelperV217({ fetchFn: async (_url, opts) => {
+        requests.push(opts);
+        return requests.length === 1
+            ? mockGitHubResponse(200, { content }, { etag: '"test-etag"' })
+            : mockGitHubResponse(304, null);
+    } });
+    const first = await api.checkScriptUpdateFromGitHub({ silent: true });
+    assert.equal(first?.remoteVersion, '2.18.0');
+    assert.equal(first.hasUpdate, true);
+    const cached = await api.checkScriptUpdateFromGitHub({ silent: true });
+    assert.equal(requests[1].headers['If-None-Match'], '"test-etag"');
+    assert.equal(cached.remoteVersion, first.remoteVersion);
+    assert.equal(cached.hasUpdate, true);
+});
+
+test('2.17: CSV export neutralizes formula prefixes but keeps signed numeric data', () => {
+    const { api } = loadHelperV217();
+    const csv = api.formatDatasetAsCsv({ headers: ['Name', 'Score'], rows: [
+        { cells: ['=HYPERLINK("https://example.test")', '-20.5'] },
+        { cells: ['  +SUM(1,2)', '+42'] },
+        { cells: ['@SUM(A1)', '0'] },
+    ] });
+    assert.match(csv, /"'=HYPERLINK/);
+    assert.match(csv, /'  \+SUM/);
+    assert.match(csv, /'@SUM\(A1\),0/);
+    assert.match(csv, /,-20\.5\r\n/);
+    assert.match(csv, /,\+42\r\n/);
+});

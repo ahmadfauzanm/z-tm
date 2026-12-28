@@ -1,8 +1,16 @@
-# Artificial Analysis Leaderboard Helper — 2.16.2
+# Artificial Analysis Leaderboard Helper — 2.17.0
 
-This release adds **1-Click Device Pairing** for effortless multi-device config sync, removes the redundant Tampermonkey Cloud Sync card from `Config` (keeping `GM_setValue` quietly as reliable local & multi-tab storage), and streamlines the **Script updates** UI for public-repo native Tampermonkey updates.
+## 2.17.0 — Reliability, safe exports & release checks
 
-## 2.16.0 — 1-Click Device Pairing & Streamlined Public-Repo Updates
+- **Storage and config import:** validate recognized schema/field types before writing, stage normalized settings, roll back storage on a failed import, and show storage failures rather than reporting success. Legacy v1/v2 and partial backups remain supported.
+- **GitHub requests and updates:** bound requests with timeouts and cancellation, recognize rate limits and defer requests during cooldown, reject unexpected GitHub request destinations, and reuse ETags for update checks. Failed update installs close the temporary tab.
+- **HTML and CSV exports:** sanitize copied markup and URL attributes, omit executable elements and unsafe attributes, apply snapshot Content Security Policy, and neutralize spreadsheet formula prefixes in CSV without changing signed numbers.
+- **SPA and listener lifecycle:** share document-level handlers, detach old tables and pending activation work when navigating, and unregister GM listeners on actual page unload. Back/forward-cache pages retain their listeners.
+- **Quality gates:** expanded regression tests, a Chromium fixture smoke test, correctness-focused ESLint, and release metadata/README consistency checks available locally.
+
+Existing pairing code format, normal cloud sync behavior, update URLs, stored settings and main UI layout are retained. A new `GM_removeValueChangeListener` grant enables explicit listener cleanup.
+
+## 2.16.2 / 2.16.0 — 1-Click Device Pairing & Streamlined Public-Repo Updates
 
 - **1-Click Device Pairing (`Config → Cloud Config Sync`):**
   - Click **Copy Pairing Code** on your primary configured device to generate a compact `AA-PAIR-1:...` pairing string containing your Secret Gist/Repo sync settings.
@@ -200,13 +208,26 @@ This release adds **1-Click Device Pairing** for effortless multi-device config 
 
 ## Regression tests
 
-Node.js 20+ (no npm dependencies):
+Node.js 22+ (core regression tests have no npm dependencies):
 
 ```sh
+node --check "Artificial Analysis/aa-leaderboard-helper.user.js"
+node "Artificial Analysis/tests/check-release.cjs"
 node --test "Artificial Analysis/tests/aa-leaderboard-helper.test.cjs"
+npx --yes --package eslint@9.39.1 eslint --config "Artificial Analysis/eslint.config.mjs" "Artificial Analysis/aa-leaderboard-helper.user.js"
 ```
 
-The test harness loads the actual userscript source and instruments its private functions in memory; it does not modify the production file. At preparation time 66 checks passed in the isolated JavaScript runtime, and 3 WHATWG URL checks were run separately against the extracted production function with Node 22.16.0. The complete Node test command has not yet been run locally because this environment cannot fetch GitHub Raw. RSC payloads in the suite are synthetic, not captures of live upstream responses.
+The Node harness instruments private functions in memory without modifying the production source. Fixtures and mocked GitHub responses are synthetic, not live API captures.
+
+The Chromium smoke test exercises the userscript on a synthetic leaderboard with mocked GM APIs, sanitization, SPA remounting, keyboard actions, and page lifecycle cleanup. It does not contact GitHub or Artificial Analysis.
+
+```sh
+python -m pip install playwright==1.62.0
+python -m playwright install chromium
+python "Artificial Analysis/tests/browser-smoke.py"
+```
+
+Set `CHROMIUM_PATH` to use an existing Chromium executable. These automated checks complement, rather than replace, real Tampermonkey acceptance testing.
 
 ## Browser acceptance checklist (required before merging)
 
