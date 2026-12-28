@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.17.0
-// @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Priority Models, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
+// @version      2.18.0
+// @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tm/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.17.0';
+        const SCRIPT_VERSION = '2.18.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -39,8 +39,10 @@
             filterPresets: `${SNAP_PREFIX}filter_presets`,
             activePreset: `${SNAP_PREFIX}active_preset`,
             priorityModels: `${SNAP_PREFIX}priority_models`,
+            activeModels: `${SNAP_PREFIX}active_models`,
             filterEnabled: `${SNAP_PREFIX}filter_enabled`,
             priorityEnabled: `${SNAP_PREFIX}priority_enabled`,
+            activeEnabled: `${SNAP_PREFIX}active_enabled`,
             analysisPrefs: `${SNAP_PREFIX}analysis_prefs`,
             analysisBaseline: `${SNAP_PREFIX}analysis_baseline`,
             historySnapshots: `${SNAP_PREFIX}history_snapshots`,
@@ -59,6 +61,10 @@
             snapCollapsed: 'data-aa-snap-collapsed',
             origColIdx: 'data-aa-orig-col-idx',
             priorityRow: 'data-aa-priority',
+            activeRow: 'data-aa-active-row',
+            activeModel: 'data-aa-active-model',
+            activeVariant: 'data-aa-active-variant',
+            rowActions: 'data-aa-row-actions',
         };
 
         // ---------------------------------------------------------------------
@@ -139,8 +145,10 @@
             KEYS.filterPresets,
             KEYS.activePreset,
             KEYS.priorityModels,
+            KEYS.activeModels,
             KEYS.filterEnabled,
             KEYS.priorityEnabled,
+            KEYS.activeEnabled,
             KEYS.analysisPrefs,
             KEYS.viewExtras,
         ]);
@@ -1087,6 +1095,23 @@
             return out;
         }
 
+        function normalizeActiveModels(raw) {
+            if (!Array.isArray(raw)) return [];
+            const seen = new Set();
+            const out = [];
+            for (const item of raw) {
+                if (!item || typeof item !== 'object') continue;
+                const model = cleanText(typeof item.model === 'string' ? item.model : '');
+                if (!model) continue;
+                const variant = cleanText(typeof item.variant === 'string' ? item.variant : '') || '__default__';
+                const key = `${model.toLowerCase()}|||${variant.toLowerCase()}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                out.push({ model, variant });
+            }
+            return out;
+        }
+
         let priorityModels = (() => {
             try {
                 const raw = safeGetStorage(KEYS.priorityModels);
@@ -1096,6 +1121,19 @@
             }
             if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialPriorityModels)) {
                 return normalizePriorityModels(cfg.initialPriorityModels);
+            }
+            return [];
+        })();
+
+        let activeModels = (() => {
+            try {
+                const raw = safeGetStorage(KEYS.activeModels);
+                if (raw) return normalizeActiveModels(JSON.parse(raw));
+            } catch {
+                // ignore
+            }
+            if (IS_EXPORTED_SNAPSHOT && Array.isArray(cfg.initialActiveModels)) {
+                return normalizeActiveModels(cfg.initialActiveModels);
             }
             return [];
         })();
@@ -1111,6 +1149,13 @@
             const stored = safeGetStorage(KEYS.priorityEnabled);
             if (stored !== null) return stored !== 'false';
             if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialPriorityEnabled === 'boolean') return cfg.initialPriorityEnabled;
+            return true;
+        })();
+
+        let activeEnabled = (() => {
+            const stored = safeGetStorage(KEYS.activeEnabled);
+            if (stored !== null) return stored !== 'false';
+            if (IS_EXPORTED_SNAPSHOT && typeof cfg.initialActiveEnabled === 'boolean') return cfg.initialActiveEnabled;
             return true;
         })();
 
@@ -1151,6 +1196,109 @@
 
         function savePriorityModels() {
             safeSetStorage(KEYS.priorityModels, JSON.stringify(priorityModels));
+        }
+
+        function saveActiveModels() {
+            safeSetStorage(KEYS.activeModels, JSON.stringify(activeModels));
+        }
+
+        function getActiveModelKey(model, variant) {
+            const m = cleanText(model).toLowerCase();
+            const v = (cleanText(variant) || '__default__').toLowerCase();
+            return `${m}|||${v}`;
+        }
+
+        function formatActiveVariantLabel(variant) {
+            if (!variant || variant === '__default__' || variant === '__standalone__') return '';
+            return variant;
+        }
+
+        function isActiveModel(model, variant) {
+            const key = getActiveModelKey(model, variant);
+            return activeModels.some((it) => getActiveModelKey(it.model, it.variant) === key);
+        }
+
+        function toggleActiveModel(model, variant) {
+            const cleanModel = cleanText(model);
+            if (!cleanModel) return false;
+            const cleanVariant = cleanText(variant) || '__default__';
+            const key = getActiveModelKey(cleanModel, cleanVariant);
+            const exists = activeModels.some((it) => getActiveModelKey(it.model, it.variant) === key);
+            if (exists) {
+                activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
+                saveActiveModels();
+                fullSync();
+                const vLbl = formatActiveVariantLabel(cleanVariant);
+                showToast(`Removed ${cleanModel}${vLbl ? ` (${vLbl})` : ''} from Active.`, 'info', 3000);
+                return false;
+            }
+            activeModels = [...activeModels, { model: cleanModel, variant: cleanVariant }];
+            if (!activeEnabled) {
+                activeEnabled = true;
+                safeSetStorage(KEYS.activeEnabled, 'true');
+            }
+            saveActiveModels();
+            fullSync();
+            const vLbl = formatActiveVariantLabel(cleanVariant);
+            showToast(`Added ${cleanModel}${vLbl ? ` (${vLbl})` : ''} to Active.`, 'success', 3000);
+            return true;
+        }
+
+        function togglePriorityModel(model) {
+            const cleanModel = cleanText(model);
+            if (!cleanModel) return false;
+            const lower = cleanModel.toLowerCase();
+            const exists = priorityModels.some((m) => m.toLowerCase() === lower);
+            if (exists) {
+                priorityModels = priorityModels.filter((m) => m.toLowerCase() !== lower);
+                savePriorityModels();
+                fullSync();
+                showToast(`Unpinned ${cleanModel} from Priority.`, 'info', 3000);
+                return false;
+            }
+            priorityModels = [...priorityModels, cleanModel];
+            if (!priorityEnabled) {
+                priorityEnabled = true;
+                safeSetStorage(KEYS.priorityEnabled, 'true');
+            }
+            savePriorityModels();
+            fullSync();
+            showToast(`Pinned ${cleanModel} to Priority.`, 'success', 3000);
+            return true;
+        }
+
+        function moveActiveModelOrder(sourceKey, targetKey, insertBefore) {
+            if (!sourceKey || !targetKey || sourceKey === targetKey) return;
+            const srcItem = activeModels.find((it) => getActiveModelKey(it.model, it.variant) === sourceKey);
+            if (!srcItem) return;
+            const next = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== sourceKey);
+            let idx = next.findIndex((it) => getActiveModelKey(it.model, it.variant) === targetKey);
+            if (idx === -1) return;
+            if (!insertBefore) idx += 1;
+            next.splice(idx, 0, srcItem);
+            activeModels = next;
+            saveActiveModels();
+            fullSync();
+        }
+
+        function moveActiveModelByIndex(fromIdx, toIdx) {
+            if (fromIdx < 0 || fromIdx >= activeModels.length || toIdx < 0 || toIdx >= activeModels.length || fromIdx === toIdx) return;
+            const next = activeModels.slice();
+            const [item] = next.splice(fromIdx, 1);
+            next.splice(toIdx, 0, item);
+            activeModels = next;
+            saveActiveModels();
+            fullSync();
+        }
+
+        function movePriorityModelByIndex(fromIdx, toIdx) {
+            if (fromIdx < 0 || fromIdx >= priorityModels.length || toIdx < 0 || toIdx >= priorityModels.length || fromIdx === toIdx) return;
+            const next = priorityModels.slice();
+            const [item] = next.splice(fromIdx, 1);
+            next.splice(toIdx, 0, item);
+            priorityModels = next;
+            savePriorityModels();
+            fullSync();
         }
 
         function getPriorityIndexMap() {
@@ -1441,9 +1589,12 @@
                 priorityEnabled: Boolean(src.priorityEnabled),
                 analysisPrefs: src.analysisPrefs ? normalizeAnalysisPrefs(src.analysisPrefs) : null,
             };
-            // Only include viewExtras when present so older v2.14.0 backups keep matching hashes
+            // Only include viewExtras/activeModels when present so older backups keep matching hashes
             const extras = normalizeViewExtras(src.viewExtras);
             if (Object.keys(extras).length) normalized.viewExtras = extras;
+            const normActive = normalizeActiveModels(src.activeModels);
+            if (normActive.length > 0) normalized.activeModels = normActive;
+            if (src.activeEnabled === false) normalized.activeEnabled = false;
             return JSON.stringify(normalized);
         }
 
@@ -1500,6 +1651,9 @@
                 }
                 if (JSON.stringify(localCfg?.priorityModels || []) !== JSON.stringify(remoteCfg?.priorityModels || [])) {
                     parts.push('Priority models');
+                }
+                if (JSON.stringify(localCfg?.activeModels || []) !== JSON.stringify(remoteCfg?.activeModels || [])) {
+                    parts.push('Active models');
                 }
                 if (JSON.stringify(localCfg?.analysisPrefs || {}) !== JSON.stringify(remoteCfg?.analysisPrefs || {})) {
                     parts.push('Analysis/Layout prefs');
@@ -2801,6 +2955,152 @@
                 }
                 table[data-aa-helper-target] tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
                     box-shadow: inset 3px 0 0 #d97706;
+                }
+                table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td {
+                    background-color: #f0fdf4 !important;
+                }
+                table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td:first-child {
+                    box-shadow: inset 3px 0 0 #059669;
+                    background-color: #ecfdf5 !important;
+                }
+                table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"]:last-of-type td {
+                    border-bottom: 2px solid #a7f3d0;
+                }
+                table[data-aa-helper-target] tbody tr.aa-table-dnd-over-top td {
+                    box-shadow: inset 0 2px 0 0 #4f46e5 !important;
+                }
+                table[data-aa-helper-target] tbody tr.aa-table-dnd-over-bottom td {
+                    box-shadow: inset 0 -2px 0 0 #4f46e5 !important;
+                }
+                table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}].aa-col-dnd-over-left {
+                    box-shadow: inset 3px 0 0 0 #4f46e5 !important;
+                }
+                table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}].aa-col-dnd-over-right {
+                    box-shadow: inset -3px 0 0 0 #4f46e5 !important;
+                }
+                table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}][draggable="true"] {
+                    cursor: grab;
+                }
+                .aa-active-cell {
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                    min-width: 0;
+                    padding-right: 48px;
+                }
+                .aa-active-jump {
+                    display: inline-flex;
+                    flex-direction: column;
+                    align-items: flex-start;
+                    gap: 1px;
+                    background: none;
+                    border: none;
+                    padding: 0;
+                    margin: 0;
+                    text-align: left;
+                    cursor: pointer;
+                    color: #064e3b;
+                    font-weight: 600;
+                    font-size: 12.5px;
+                    line-height: 1.25;
+                    min-width: 0;
+                }
+                .aa-active-jump:hover {
+                    text-decoration: underline;
+                }
+                .aa-active-variant-tag {
+                    display: inline-block;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    color: #047857;
+                    background: #d1fae5;
+                    border: 1px solid #a7f3d0;
+                    border-radius: 4px;
+                    padding: 0 5px;
+                    line-height: 1.35;
+                    max-width: 100%;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
+                .aa-row-actions {
+                    position: absolute;
+                    right: 4px;
+                    top: 50%;
+                    transform: translateY(-50%);
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 2px;
+                    padding: 2px 3px;
+                    border-radius: 6px;
+                    background: rgba(255, 255, 255, 0.94);
+                    border: 1px solid #e2e8f0;
+                    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+                    opacity: 0;
+                    pointer-events: none;
+                    transition: opacity 0.12s ease;
+                    z-index: 5;
+                }
+                table[data-aa-helper-target] tbody tr:hover .aa-row-actions,
+                table[data-aa-helper-target] tbody tr:focus-within .aa-row-actions,
+                table[data-aa-helper-target] tbody tr.aa-has-pinned-action .aa-row-actions {
+                    opacity: 1;
+                    pointer-events: auto;
+                }
+                .aa-row-act-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    width: 20px;
+                    height: 20px;
+                    padding: 0;
+                    border: 1px solid transparent;
+                    border-radius: 4px;
+                    background: transparent;
+                    color: #64748b;
+                    font-size: 11px;
+                    line-height: 1;
+                    cursor: pointer;
+                    transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+                }
+                .aa-row-act-btn:hover:not(:disabled) {
+                    background: #f1f5f9;
+                    color: #0f172a;
+                    border-color: #cbd5e1;
+                }
+                .aa-row-act-btn:disabled {
+                    opacity: 0.35;
+                    cursor: not-allowed;
+                }
+                .aa-row-act-btn.is-active-on {
+                    background: #d1fae5;
+                    color: #047857;
+                    border-color: #6ee7b7;
+                }
+                .aa-row-act-btn.is-prio-on {
+                    background: #fef3c7;
+                    color: #b45309;
+                    border-color: #fcd34d;
+                }
+                .aa-row-drag-handle {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    width: 16px;
+                    height: 20px;
+                    color: #94a3b8;
+                    font-size: 11px;
+                    cursor: grab;
+                    user-select: none;
+                }
+                .aa-row-drag-handle:hover {
+                    color: #334155;
+                }
+                .aa-chip-count--active {
+                    background: var(--zk-success-soft);
+                    color: var(--zk-success);
+                    border-color: #a7f3d0;
+                    cursor: pointer;
                 }
 
                 /* Shared Controls */
@@ -4250,7 +4550,7 @@
 
         function getRealBodyRows(tbody) {
             if (!tbody) return [];
-            return Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}]):not([${ATTRS.snapCollapsed}="1"])`));
+            return Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}]):not([${ATTRS.activeRow}]):not([${ATTRS.snapCollapsed}="1"])`));
         }
 
         function isChildRow(tr) {
@@ -4313,14 +4613,23 @@
         }
 
         function getRowModelAndVariant(tr, currentParentName = '') {
+            if (tr && tr.hasAttribute(ATTRS.activeRow)) {
+                return {
+                    modelName: tr.getAttribute(ATTRS.activeModel) || '',
+                    variantName: tr.getAttribute(ATTRS.activeVariant) || '__default__',
+                    isChild: false,
+                };
+            }
             const firstTd = tr.querySelector('td:first-child');
             if (!firstTd) return { modelName: '', variantName: '', isChild: false };
 
             if (isChildRow(tr)) {
-                const div = firstTd.querySelector('div');
+                const div = firstTd.querySelector('div') || firstTd;
+                const clone = div.cloneNode(true);
+                clone.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
                 return {
                     modelName: currentParentName,
-                    variantName: cleanText(div ? div.textContent : firstTd.textContent),
+                    variantName: cleanText(clone.textContent),
                     isChild: true,
                 };
             }
@@ -4330,7 +4639,7 @@
                 const variantSpan = btn.querySelector('span.text-neutral-500');
                 const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__default__';
                 const clone = btn.cloneNode(true);
-                clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
+                clone.querySelectorAll(`svg, img, span.text-neutral-500, [${ATTRS.rowActions}]`).forEach((el) => el.remove());
                 return { modelName: cleanText(clone.textContent), variantName, isChild: false };
             }
 
@@ -4338,7 +4647,7 @@
             const variantSpan = div.querySelector('span.text-neutral-500');
             const variantName = variantSpan ? cleanText(variantSpan.textContent) : '__standalone__';
             const clone = div.cloneNode(true);
-            clone.querySelectorAll('svg, img, span.text-neutral-500').forEach((el) => el.remove());
+            clone.querySelectorAll(`svg, img, span.text-neutral-500, [${ATTRS.rowActions}]`).forEach((el) => el.remove());
             return { modelName: cleanText(clone.textContent), variantName, isChild: false };
         }
 
@@ -6760,9 +7069,47 @@
                 btn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (tableDragJustEnded) return;
                     cycleCustomSort(table, fieldMeta.id, e.shiftKey);
                 });
             }
+            th.setAttribute('draggable', 'true');
+            th.addEventListener('dragstart', (e) => {
+                draggedTableColId = fieldMeta.id;
+                e.dataTransfer.effectAllowed = 'move';
+                try { e.dataTransfer.setData('text/plain', fieldMeta.id); } catch { /* ignore */ }
+            });
+            th.addEventListener('dragover', (e) => {
+                if (!draggedTableColId || draggedTableColId === fieldMeta.id) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = th.getBoundingClientRect();
+                const before = e.clientX < rect.left + rect.width / 2;
+                th.classList.toggle('aa-col-dnd-over-left', before);
+                th.classList.toggle('aa-col-dnd-over-right', !before);
+            });
+            th.addEventListener('dragleave', () => {
+                th.classList.remove('aa-col-dnd-over-left', 'aa-col-dnd-over-right');
+            });
+            th.addEventListener('drop', (e) => {
+                if (!draggedTableColId || draggedTableColId === fieldMeta.id) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = th.getBoundingClientRect();
+                const before = e.clientX < rect.left + rect.width / 2;
+                const src = draggedTableColId;
+                draggedTableColId = null;
+                th.classList.remove('aa-col-dnd-over-left', 'aa-col-dnd-over-right');
+                tableDragJustEnded = true;
+                setTimeout(() => { tableDragJustEnded = false; }, 120);
+                moveZakkiFieldOrder(src, fieldMeta.id, before);
+            });
+            th.addEventListener('dragend', () => {
+                draggedTableColId = null;
+                table.querySelectorAll(`thead th[${ATTRS.zakkiCol}]`).forEach((el) => {
+                    el.classList.remove('aa-col-dnd-over-left', 'aa-col-dnd-over-right');
+                });
+            });
             updateHeaderSortButton(th);
             return th;
         }
@@ -7299,7 +7646,7 @@
 
         function getExpandButtons(table) {
             if (!table) return [];
-            return Array.from(table.querySelectorAll(`tbody tr:not([${ATTRS.subRow}]) td:first-child button[aria-expanded]`));
+            return Array.from(table.querySelectorAll(`tbody tr:not([${ATTRS.subRow}]):not([${ATTRS.activeRow}]) td:first-child button[aria-expanded]`));
         }
 
         function getExpandState(table) {
@@ -7758,6 +8105,440 @@
             });
         }
 
+        let draggedTableColId = null;
+        let draggedTableRowKind = null; // 'active' | 'priority' | null
+        let draggedTableRowKey = null;
+        let tableDragJustEnded = false;
+
+        function removeAllActiveRows(table) {
+            if (!table) return;
+            runWithoutObserving(() => {
+                table.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`).forEach((tr) => tr.remove());
+            });
+        }
+
+        function findVariantSnapshotForModel(modelName, variantName) {
+            if (!modelName) return null;
+            let snap = variantSnapshotCache.get(modelName);
+            if (!snap) {
+                const lower = modelName.toLowerCase();
+                for (const [k, v] of variantSnapshotCache.entries()) {
+                    if (k.toLowerCase() === lower) {
+                        snap = v;
+                        break;
+                    }
+                }
+            }
+            if (!snap || !Array.isArray(snap.variants)) return null;
+            const targetLower = (cleanText(variantName) || '__default__').toLowerCase();
+            return snap.variants.find((v) => (cleanText(v.variantName) || '__default__').toLowerCase() === targetLower) || null;
+        }
+
+        function resolveActiveRowVariantForParent(group) {
+            if (!group) return '__default__';
+            if (group.subTr && group.subTr.style.display !== 'none') {
+                return group.subTr.getAttribute(ATTRS.subVariant) || '__default__';
+            }
+            const info = getRowModelAndVariant(group.parentTr);
+            if (isExpandedParentRow(group.parentTr) && group.childTrs && group.childTrs.length > 0) {
+                const visibleChild = group.childTrs.find((c) => c.style.display !== 'none') || group.childTrs[0];
+                if (visibleChild) {
+                    const cInfo = getRowModelAndVariant(visibleChild, info.modelName);
+                    if (cInfo.variantName) return cInfo.variantName;
+                }
+            }
+            return info.variantName || '__default__';
+        }
+
+        function syncActiveRows(table) {
+            if (!table) return;
+            removeAllActiveRows(table);
+            if (!activeEnabled || activeModels.length === 0) return;
+
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return;
+            const groups = buildRowGroups(tbody);
+            if (groups.length === 0) return;
+
+            const groupByModelLower = new Map();
+            for (const g of groups) {
+                const info = getRowModelAndVariant(g.parentTr);
+                if (info.modelName && !groupByModelLower.has(info.modelName.toLowerCase())) {
+                    groupByModelLower.set(info.modelName.toLowerCase(), { group: g, info });
+                }
+            }
+
+            const nativeColNames = getNativeColNames(table);
+            const nativeHeaders = getNativeMetricHeaders(table);
+            const nativeColIds = nativeHeaders.map((th, idx) =>
+                idx === 0 ? 'release' : findColIdFromThFiber(th) || inferColIdFromHeaderName(cleanText(th.textContent))
+            );
+            const activeFields = showZakki ? getActiveZakkiFields() : [];
+            const fallbackTemplate = groups[0].parentTr;
+
+            runWithoutObserving(() => {
+                const frag = document.createDocumentFragment();
+                for (const entry of activeModels) {
+                    const hit = groupByModelLower.get(entry.model.toLowerCase()) || null;
+                    const modelName = hit ? hit.info.modelName : entry.model;
+                    const variantName = entry.variant || '__default__';
+                    const templateTr = hit ? hit.group.parentTr : fallbackTemplate;
+                    if (!templateTr) continue;
+
+                    const activeTr = templateTr.cloneNode(true);
+                    activeTr.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
+                    activeTr.removeAttribute(ATTRS.origIdx);
+                    activeTr.removeAttribute(ATTRS.subRow);
+                    activeTr.removeAttribute(ATTRS.subVariant);
+                    activeTr.removeAttribute(ATTRS.priorityRow);
+                    activeTr.removeAttribute(ATTRS.snapCollapsed);
+                    activeTr.classList.remove('animate-in', 'fade-in-0', 'aa-has-pinned-action');
+                    activeTr.style.display = '';
+                    activeTr.setAttribute(ATTRS.activeRow, '1');
+                    activeTr.setAttribute(ATTRS.activeModel, modelName);
+                    activeTr.setAttribute(ATTRS.activeVariant, variantName);
+
+                    // Populate first cell (creator logo + model name + specific reasoning tag)
+                    const firstTd = activeTr.querySelector('td:first-child');
+                    if (firstTd) {
+                        const srcImg = hit ? hit.group.parentTr.querySelector('td:first-child img') : null;
+                        const vLbl = formatActiveVariantLabel(variantName);
+                        firstTd.innerHTML = '';
+                        const wrap = document.createElement('div');
+                        wrap.className = 'aa-active-cell';
+                        if (srcImg) {
+                            const imgClone = srcImg.cloneNode(true);
+                            imgClone.style.flexShrink = '0';
+                            wrap.appendChild(imgClone);
+                        }
+                        const jumpBtn = document.createElement('button');
+                        jumpBtn.type = 'button';
+                        jumpBtn.className = 'aa-active-jump';
+                        jumpBtn.title = `Active: ${modelName}${vLbl ? ` (${vLbl})` : ''} — click to jump to model below`;
+                        const nameSpan = document.createElement('span');
+                        nameSpan.textContent = modelName;
+                        jumpBtn.appendChild(nameSpan);
+                        if (vLbl) {
+                            const vSpan = document.createElement('span');
+                            vSpan.className = 'aa-active-variant-tag';
+                            vSpan.textContent = vLbl;
+                            jumpBtn.appendChild(vSpan);
+                        }
+                        jumpBtn.addEventListener('click', (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (tableDragJustEnded) return;
+                            scrollToRowByKey(modelName);
+                        });
+                        wrap.appendChild(jumpBtn);
+                        firstTd.appendChild(wrap);
+                    }
+
+                    // Populate native cells from matching child row, variant snapshot, or cache
+                    const nativeTds = Array.from(activeTr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+                    const targetVarLower = variantName.toLowerCase();
+                    let matchedChildTr = null;
+                    if (hit && hit.group.childTrs && hit.group.childTrs.length > 0) {
+                        matchedChildTr = hit.group.childTrs.find((c) => {
+                            const cInfo = getRowModelAndVariant(c, modelName);
+                            return (cInfo.variantName || '__default__').toLowerCase() === targetVarLower;
+                        }) || null;
+                    }
+                    const variantSnap = findVariantSnapshotForModel(modelName, variantName);
+                    const cachedRow = rowDataCache.get(`${modelName}|||${variantName}`) || rowDataCache.get(`${entry.model}|||${variantName}`) || null;
+                    const parentMatchesVariant =
+                        hit &&
+                        !isExpandedParentRow(hit.group.parentTr) &&
+                        ((hit.info.variantName || '__default__').toLowerCase() === targetVarLower ||
+                            variantName === '__default__' ||
+                            variantName === '__standalone__');
+
+                    if (matchedChildTr) {
+                        const childNativeTds = Array.from(matchedChildTr.querySelectorAll(`td:not([${ATTRS.zakkiCol}])`));
+                        for (let i = 1; i < nativeTds.length; i++) {
+                            if (childNativeTds[i]) nativeTds[i].innerHTML = childNativeTds[i].innerHTML;
+                            else nativeTds[i].textContent = '--';
+                        }
+                    } else if (variantSnap && variantSnap.byColName) {
+                        for (let i = 1; i < nativeTds.length && i < nativeColNames.length; i++) {
+                            const colName = nativeColNames[i];
+                            if (variantSnap.byColName.has(colName)) {
+                                nativeTds[i].innerHTML = variantSnap.byColName.get(colName);
+                            } else if (!parentMatchesVariant) {
+                                nativeTds[i].textContent = '--';
+                            }
+                        }
+                    } else if (!parentMatchesVariant) {
+                        for (let i = 1; i < nativeTds.length; i++) {
+                            const colId = nativeColIds[i];
+                            const cell = cachedRow && cachedRow.nativeCells && colId ? cachedRow.nativeCells.get(colId) : null;
+                            if (cell && cell.html) nativeTds[i].innerHTML = cell.html;
+                            else if (cell && cell.text) nativeTds[i].textContent = cell.text;
+                            else nativeTds[i].textContent = '--';
+                        }
+                    }
+
+                    // Populate Zakki cells
+                    if (showZakki && activeFields.length > 0) {
+                        updateZakkiCellsInRow(activeTr, modelName, variantName, false, false, activeFields);
+                    } else {
+                        activeTr.querySelectorAll(`td[${ATTRS.zakkiCol}]`).forEach((td) => td.remove());
+                    }
+
+                    frag.appendChild(activeTr);
+                }
+                if (frag.childNodes.length > 0) {
+                    tbody.insertBefore(frag, tbody.firstChild);
+                }
+            });
+        }
+
+        function attachTableRowDragHandlers(tr, kind, key, table) {
+            tr.setAttribute('draggable', 'true');
+            tr.dataset.aaRowDndKind = kind;
+            tr.dataset.aaRowDndKey = key;
+            if (tr.dataset.aaRowDndBound === '1') return;
+            tr.dataset.aaRowDndBound = '1';
+            tr.addEventListener('dragstart', (e) => {
+                const curKind = tr.dataset.aaRowDndKind;
+                const curKey = tr.dataset.aaRowDndKey;
+                if (!curKind || !curKey) {
+                    e.preventDefault();
+                    return;
+                }
+                if (e.target && e.target.closest && e.target.closest('button, a, input')) {
+                    e.preventDefault();
+                    return;
+                }
+                draggedTableRowKind = curKind;
+                draggedTableRowKey = curKey;
+                e.dataTransfer.effectAllowed = 'move';
+                try { e.dataTransfer.setData('text/plain', curKey); } catch { /* ignore */ }
+            });
+            tr.addEventListener('dragover', (e) => {
+                const curKind = tr.dataset.aaRowDndKind;
+                const curKey = tr.dataset.aaRowDndKey;
+                if (!curKind || draggedTableRowKind !== curKind || !draggedTableRowKey || draggedTableRowKey === curKey) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = tr.getBoundingClientRect();
+                const before = e.clientY < rect.top + rect.height / 2;
+                tr.classList.toggle('aa-table-dnd-over-top', before);
+                tr.classList.toggle('aa-table-dnd-over-bottom', !before);
+            });
+            tr.addEventListener('dragleave', () => {
+                tr.classList.remove('aa-table-dnd-over-top', 'aa-table-dnd-over-bottom');
+            });
+            tr.addEventListener('drop', (e) => {
+                const curKind = tr.dataset.aaRowDndKind;
+                const curKey = tr.dataset.aaRowDndKey;
+                if (!curKind || draggedTableRowKind !== curKind || !draggedTableRowKey || draggedTableRowKey === curKey) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = tr.getBoundingClientRect();
+                const before = e.clientY < rect.top + rect.height / 2;
+                const srcKey = draggedTableRowKey;
+                draggedTableRowKind = null;
+                draggedTableRowKey = null;
+                tr.classList.remove('aa-table-dnd-over-top', 'aa-table-dnd-over-bottom');
+                tableDragJustEnded = true;
+                setTimeout(() => { tableDragJustEnded = false; }, 120);
+                if (curKind === 'active') moveActiveModelOrder(srcKey, curKey, before);
+                else if (curKind === 'priority') movePriorityModelOrder(srcKey, curKey, before);
+            });
+            tr.addEventListener('dragend', () => {
+                draggedTableRowKind = null;
+                draggedTableRowKey = null;
+                table.querySelectorAll('tbody tr.aa-table-dnd-over-top, tbody tr.aa-table-dnd-over-bottom').forEach((el) => {
+                    el.classList.remove('aa-table-dnd-over-top', 'aa-table-dnd-over-bottom');
+                });
+            });
+        }
+
+        function createRowActionBtn(label, title, className, onClick, disabled = false) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `aa-row-act-btn ${className || ''}`.trim();
+            btn.textContent = label;
+            btn.title = title;
+            btn.setAttribute('aria-label', title);
+            btn.disabled = disabled;
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!isBusy) onClick(e);
+            });
+            return btn;
+        }
+
+        function syncRowControls(table) {
+            if (!table) return;
+            const tbody = table.querySelector('tbody');
+            if (!tbody) return;
+
+            const prioLowerMap = new Map();
+            priorityModels.forEach((name, idx) => prioLowerMap.set(name.toLowerCase(), { name, idx }));
+
+            runWithoutObserving(() => {
+                // Remove stale action bars before re-attaching cleanly
+                tbody.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
+
+                // 1. Active rows at the top of tbody
+                const activeTrs = Array.from(tbody.querySelectorAll(`tr[${ATTRS.activeRow}]`));
+                activeTrs.forEach((tr, idx) => {
+                    const firstTd = tr.querySelector('td:first-child');
+                    if (!firstTd) return;
+                    const model = tr.getAttribute(ATTRS.activeModel) || '';
+                    const variant = tr.getAttribute(ATTRS.activeVariant) || '__default__';
+                    const activeKey = getActiveModelKey(model, variant);
+                    const vLbl = formatActiveVariantLabel(variant);
+
+                    tr.classList.add('aa-has-pinned-action');
+                    attachTableRowDragHandlers(tr, 'active', activeKey, table);
+
+                    const bar = document.createElement('span');
+                    bar.className = 'aa-row-actions';
+                    bar.setAttribute(ATTRS.rowActions, '1');
+
+                    const handle = document.createElement('span');
+                    handle.className = 'aa-row-drag-handle';
+                    handle.textContent = '⋮⋮';
+                    handle.title = 'Drag row to reorder Active';
+                    bar.appendChild(handle);
+
+                    bar.appendChild(
+                        createRowActionBtn('↑', 'Move Active row up', '', () => moveActiveModelByIndex(idx, idx - 1), idx === 0)
+                    );
+                    bar.appendChild(
+                        createRowActionBtn(
+                            '↓',
+                            'Move Active row down',
+                            '',
+                            () => moveActiveModelByIndex(idx, idx + 1),
+                            idx >= activeModels.length - 1
+                        )
+                    );
+                    bar.appendChild(
+                        createRowActionBtn(
+                            '⚡',
+                            `Remove ${model}${vLbl ? ` (${vLbl})` : ''} from Active`,
+                            'is-active-on',
+                            () => toggleActiveModel(model, variant)
+                        )
+                    );
+                    firstTd.appendChild(bar);
+                });
+
+                // 2. Real model groups (parent, substitute, and child rows)
+                const groups = buildRowGroups(tbody);
+                for (const g of groups) {
+                    const info = getRowModelAndVariant(g.parentTr);
+                    const modelName = info.modelName;
+                    if (!modelName) continue;
+
+                    const prioInfo = prioLowerMap.get(modelName.toLowerCase()) || null;
+                    const isPrio = Boolean(prioInfo);
+                    const isPrioActive = Boolean(priorityEnabled && isPrio);
+                    const displayTr = g.subTr && g.subTr.style.display !== 'none' ? g.subTr : g.parentTr;
+                    const displayVariant = resolveActiveRowVariantForParent(g);
+                    const isRowActive = isActiveModel(modelName, displayVariant);
+                    const vLbl = formatActiveVariantLabel(displayVariant);
+
+                    // Attach controls to visible parent/sub row
+                    if (displayTr && displayTr.style.display !== 'none') {
+                        const firstTd = displayTr.querySelector('td:first-child');
+                        if (firstTd) {
+                            displayTr.classList.toggle('aa-has-pinned-action', isPrioActive || isRowActive);
+                            const bar = document.createElement('span');
+                            bar.className = 'aa-row-actions';
+                            bar.setAttribute(ATTRS.rowActions, '1');
+
+                            if (isPrioActive) {
+                                attachTableRowDragHandlers(displayTr, 'priority', prioInfo.name, table);
+                                const handle = document.createElement('span');
+                                handle.className = 'aa-row-drag-handle';
+                                handle.textContent = '⋮⋮';
+                                handle.title = 'Drag row to reorder Priority';
+                                bar.appendChild(handle);
+
+                                bar.appendChild(
+                                    createRowActionBtn(
+                                        '↑',
+                                        `Move ${modelName} up in Priority`,
+                                        '',
+                                        () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx - 1),
+                                        prioInfo.idx === 0
+                                    )
+                                );
+                                bar.appendChild(
+                                    createRowActionBtn(
+                                        '↓',
+                                        `Move ${modelName} down in Priority`,
+                                        '',
+                                        () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx + 1),
+                                        prioInfo.idx >= priorityModels.length - 1
+                                    )
+                                );
+                            } else {
+                                delete displayTr.dataset.aaRowDndKind;
+                                delete displayTr.dataset.aaRowDndKey;
+                                if (displayTr.getAttribute('draggable') === 'true') {
+                                    displayTr.removeAttribute('draggable');
+                                }
+                            }
+
+                            bar.appendChild(
+                                createRowActionBtn(
+                                    '⚡',
+                                    isRowActive
+                                        ? `Remove ${modelName}${vLbl ? ` (${vLbl})` : ''} from Active`
+                                        : `Add ${modelName}${vLbl ? ` (${vLbl})` : ''} to Active`,
+                                    isRowActive ? 'is-active-on' : '',
+                                    () => toggleActiveModel(modelName, displayVariant)
+                                )
+                            );
+                            bar.appendChild(
+                                createRowActionBtn(
+                                    '★',
+                                    isPrio ? `Unpin ${modelName} from Priority` : `Pin ${modelName} to Priority`,
+                                    isPrio ? 'is-prio-on' : '',
+                                    () => togglePriorityModel(modelName)
+                                )
+                            );
+                            firstTd.appendChild(bar);
+                        }
+                    }
+
+                    // Attach specific-reasoning ⚡ Active shortcut to each visible child row
+                    for (const childTr of g.childTrs) {
+                        if (childTr.style.display === 'none') continue;
+                        const firstTd = childTr.querySelector('td:first-child');
+                        if (!firstTd) continue;
+                        const cInfo = getRowModelAndVariant(childTr, modelName);
+                        const cVar = cInfo.variantName || '__default__';
+                        const childIsActive = isActiveModel(modelName, cVar);
+                        const cvLbl = formatActiveVariantLabel(cVar);
+                        childTr.classList.toggle('aa-has-pinned-action', childIsActive);
+
+                        const bar = document.createElement('span');
+                        bar.className = 'aa-row-actions';
+                        bar.setAttribute(ATTRS.rowActions, '1');
+                        bar.appendChild(
+                            createRowActionBtn(
+                                '⚡',
+                                childIsActive
+                                    ? `Remove ${modelName}${cvLbl ? ` (${cvLbl})` : ''} from Active`
+                                    : `Add ${modelName}${cvLbl ? ` (${cvLbl})` : ''} to Active`,
+                                childIsActive ? 'is-active-on' : '',
+                                () => toggleActiveModel(modelName, cVar)
+                            )
+                        );
+                        firstTd.appendChild(bar);
+                    }
+                }
+            });
+        }
+
         function removeAllSubstituteRows(table) {
             if (!table) return;
             runWithoutObserving(() => {
@@ -7819,6 +8600,7 @@
                         e.stopPropagation();
                         if (isBusy) return;
                         markManualExpanding(modelName);
+                        removeAllActiveRows(table);
                         removeAllSubstituteRows(table);
                         if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) {
                             restoreOriginalDomOrder(table, true);
@@ -8282,11 +9064,12 @@
             const tbody = table.querySelector('tbody');
             if (!metricRow || !tbody) return;
 
+            removeAllActiveRows(table);
             removeAllSubstituteRows(table);
             removeZakkiGroup(table);
 
             grp.expanded = !grp.expanded;
-            const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}])`));
+            const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}]):not([${ATTRS.activeRow}])`));
 
             for (let origColIdx = grp.startCol; origColIdx < grp.endCol; origColIdx++) {
                 if (grp.keepIndices.has(origColIdx)) continue;
@@ -8495,7 +9278,7 @@
                 if (meta && meta.hasToggle && !meta.initiallyExpanded) {
                     const grp = snapshotColGroups[gIdx];
                     grp.expanded = false;
-                    const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}])`));
+                    const allBodyRows = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.subRow}]):not([${ATTRS.activeRow}])`));
                     for (let cIdx = grp.startCol; cIdx < grp.endCol; cIdx++) {
                         if (grp.keepIndices.has(cIdx)) continue;
                         const th = metricRow.querySelector(`th[${ATTRS.origColIdx}="${cIdx}"]`);
@@ -8937,10 +9720,15 @@
                 const tableClone = table.cloneNode(true);
                 delete tableClone.dataset.aaHelperAttached;
                 const fullColCount = finalNativeHeaders.length;
+                tableClone.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`).forEach((tr) => tr.remove());
+                tableClone.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
                 tableClone.querySelectorAll('tr').forEach((tr) => {
                     tr.style.display = '';
                     tr.removeAttribute(ATTRS.origIdx);
                     tr.removeAttribute(ATTRS.subRow);
+                    tr.removeAttribute(ATTRS.activeRow);
+                    tr.removeAttribute(ATTRS.activeModel);
+                    tr.removeAttribute(ATTRS.activeVariant);
                     tr.classList.remove('animate-in', 'fade-in-0');
                 });
                 const cloneTbody = tableClone.querySelector('tbody');
@@ -9009,8 +9797,10 @@
                     initialPresets: includeConfig ? loadPresets() : {},
                     initialActivePreset: includeConfig ? activePresetName : '',
                     initialPriorityModels: includeConfig ? [...priorityModels].filter((name) => !allowedModels || allowedModels.has(name)) : [],
+                    initialActiveModels: includeConfig ? activeModels.filter((it) => !allowedModels || allowedModels.has(it.model)).map((it) => ({ ...it })) : [],
                     initialFilterEnabled: includeConfig ? filterEnabled : true,
                     initialPriorityEnabled: includeConfig ? priorityEnabled : true,
+                    initialActiveEnabled: includeConfig ? activeEnabled : true,
                     initialAnalysisPrefs: includeConfig ? analysisPrefs : normalizeAnalysisPrefs(null),
                     initialCustomSort: includeConfig ? getCustomSortFields() : [],
                     initialAgentStatus: codingAgentsStatus,
@@ -9114,7 +9904,7 @@ ${'<'}/script>
         const DRAWER_TABS = [
             { id: 'filters', label: 'Filters', title: 'Filters & Views' },
             { id: 'fields', label: 'Fields', title: 'Zakki Fields' },
-            { id: 'priority', label: 'Priority', title: 'Priority Models' },
+            { id: 'priority', label: 'Priority', title: 'Active & Priority Models' },
             { id: 'analysis', label: 'Analysis', title: 'Model Analysis' },
             { id: 'config', label: 'Config', title: 'Config & Updates' },
         ];
@@ -11001,8 +11791,10 @@ ${'<'}/script>
                 filterPresets: loadPresets(),
                 activePreset: activePresetName || '',
                 priorityModels: [...priorityModels],
+                activeModels: activeModels.map((it) => ({ model: it.model, variant: it.variant })),
                 filterEnabled: Boolean(filterEnabled),
                 priorityEnabled: Boolean(priorityEnabled),
+                activeEnabled: Boolean(activeEnabled),
                 analysisPrefs: normalizeAnalysisPrefs(analysisPrefs),
             };
         }
@@ -11013,14 +11805,15 @@ ${'<'}/script>
             const own = (key) => Object.prototype.hasOwnProperty.call(parsed, key);
             if (own('schema') && parsed.schema !== 'aa-leaderboard-helper-config') throw new Error('Unknown config schema');
             if (own('version') && ![1, 2].includes(parsed.version)) throw new Error('Unsupported config version');
-            const booleanKeys = ['showZakki', 'hideNative', 'compactHeaders', 'filterEnabled', 'priorityEnabled'];
+            const booleanKeys = ['showZakki', 'hideNative', 'compactHeaders', 'filterEnabled', 'priorityEnabled', 'activeEnabled'];
             const objectKeys = ['viewExtras', 'zakkiFields', 'filterState', 'filterPresets', 'analysisPrefs'];
-            const keys = [...booleanKeys, ...objectKeys, 'activePreset', 'priorityModels'];
+            const keys = [...booleanKeys, ...objectKeys, 'activePreset', 'priorityModels', 'activeModels'];
             if (!keys.some(own)) throw new Error('JSON file does not contain an AA Leaderboard Helper configuration.');
             for (const key of booleanKeys) if (own(key) && typeof parsed[key] !== 'boolean') throw new Error('Invalid config field: ' + key);
             for (const key of objectKeys) if (own(key) && !record(parsed[key])) throw new Error('Invalid config field: ' + key);
             if (own('activePreset') && typeof parsed.activePreset !== 'string') throw new Error('Invalid config field: activePreset');
             if (own('priorityModels') && !Array.isArray(parsed.priorityModels)) throw new Error('Invalid config field: priorityModels');
+            if (own('activeModels') && !Array.isArray(parsed.activeModels)) throw new Error('Invalid config field: activeModels');
             // Preserve legacy partial configs and let the existing normalizers handle
             // optional nested fields/unknown metrics. Never import arbitrary properties.
             return Object.fromEntries(keys.filter(own).map((key) => [key, parsed[key]]));
@@ -11034,7 +11827,7 @@ ${'<'}/script>
                 next[key] = value;
                 writes.set(KEYS[key], serialized);
             };
-            for (const key of ['showZakki', 'hideNative', 'compactHeaders', 'filterEnabled', 'priorityEnabled']) {
+            for (const key of ['showZakki', 'hideNative', 'compactHeaders', 'filterEnabled', 'priorityEnabled', 'activeEnabled']) {
                 if (typeof parsed[key] === 'boolean') stage(key, parsed[key], String(parsed[key]));
             }
             if (parsed.viewExtras) stage('viewExtras', normalizeViewExtras({ ...(mergePresets ? viewExtras : {}), ...parsed.viewExtras }));
@@ -11059,6 +11852,7 @@ ${'<'}/script>
                 stage('activePreset', active, active);
             }
             if (parsed.priorityModels) stage('priorityModels', normalizePriorityModels(parsed.priorityModels));
+            if (parsed.activeModels) stage('activeModels', normalizeActiveModels(parsed.activeModels));
             if (parsed.analysisPrefs) stage('analysisPrefs', normalizeAnalysisPrefs(parsed.analysisPrefs));
 
             // Do not publish in-memory state or schedule cloud sync until all writes
@@ -11072,8 +11866,10 @@ ${'<'}/script>
             filterState = next.filterState ?? filterState;
             activePresetName = next.activePreset ?? activePresetName;
             priorityModels = next.priorityModels ?? priorityModels;
+            activeModels = next.activeModels ?? activeModels;
             filterEnabled = next.filterEnabled ?? filterEnabled;
             priorityEnabled = next.priorityEnabled ?? priorityEnabled;
+            activeEnabled = next.activeEnabled ?? activeEnabled;
             analysisPrefs = next.analysisPrefs ?? analysisPrefs;
 
             analysisDirty = false;
@@ -11118,10 +11914,18 @@ ${'<'}/script>
                     if (Array.isArray(parsed)) priorityModels = Array.from(new Set(parsed.map((x) => cleanText(x)).filter(Boolean)));
                 } catch { /* ignore */ }
             }
+            const rawActive = safeGetStorage(KEYS.activeModels);
+            if (rawActive) {
+                try {
+                    activeModels = normalizeActiveModels(JSON.parse(rawActive));
+                } catch { /* ignore */ }
+            }
             const rawFilterEnabled = safeGetStorage(KEYS.filterEnabled);
             if (rawFilterEnabled !== null) filterEnabled = rawFilterEnabled !== 'false';
             const rawPriorityEnabled = safeGetStorage(KEYS.priorityEnabled);
             if (rawPriorityEnabled !== null) priorityEnabled = rawPriorityEnabled !== 'false';
+            const rawActiveEnabled = safeGetStorage(KEYS.activeEnabled);
+            if (rawActiveEnabled !== null) activeEnabled = rawActiveEnabled !== 'false';
             const rawAnalysis = safeGetStorage(KEYS.analysisPrefs);
             if (rawAnalysis) {
                 try { analysisPrefs = normalizeAnalysisPrefs(JSON.parse(rawAnalysis)); } catch { /* ignore */ }
@@ -11396,7 +12200,8 @@ ${'<'}/script>
                             <strong>Hide Native</strong> (${hideNative ? 'ON' : 'OFF'}),
                             <strong>${activeFieldsCount}</strong> Zakki fields &amp; order,
                             <strong>Filter</strong> (${filterEnabled ? 'ON' : 'OFF'}, ${activeFiltersCount} active),
-                            <strong>${presetCount}</strong> presets, and
+                            <strong>${presetCount}</strong> presets,
+                            <strong>Active</strong> (${activeEnabled ? 'ON' : 'OFF'}, ${activeModels.length} models), and
                             <strong>Priority</strong> (${priorityEnabled ? 'ON' : 'OFF'}, ${priorityModels.length} models).
                         </div>
                         <div class="zk-row">
@@ -11734,6 +12539,36 @@ ${'<'}/script>
         }
 
         let draggedPriorityModel = null;
+        let draggedActiveKey = null;
+        let activePickerModel = '';
+
+        function getKnownVariantsForModel(modelName) {
+            const out = [];
+            const seen = new Set();
+            const push = (v) => {
+                const clean = cleanText(v);
+                if (!clean || clean === '__default__' || clean === '__standalone__') return;
+                const lower = clean.toLowerCase();
+                if (seen.has(lower)) return;
+                seen.add(lower);
+                out.push(clean);
+            };
+            if (modelName) {
+                const lower = modelName.toLowerCase();
+                for (const [k, snap] of variantSnapshotCache.entries()) {
+                    if (k.toLowerCase() === lower && snap && Array.isArray(snap.variants)) {
+                        snap.variants.forEach((v) => push(v.variantName));
+                    }
+                }
+                for (const key of rowDataCache.keys()) {
+                    const sepIdx = key.indexOf('|||');
+                    if (sepIdx > 0 && key.slice(0, sepIdx).toLowerCase() === lower) {
+                        push(key.slice(sepIdx + 3));
+                    }
+                }
+            }
+            return out;
+        }
 
         function movePriorityModelOrder(sourceName, targetName, insertBefore) {
             if (!sourceName || !targetName || sourceName === targetName) return;
@@ -11755,6 +12590,11 @@ ${'<'}/script>
 
             const table = getTable();
             const filteredModels = getFilteredVisibleModelNames(table);
+            const allKnownModels = Array.from(new Set([...filteredModels, ...Array.from(discoveredModels)])).sort((a, b) => a.localeCompare(b));
+            if (!activePickerModel || !allKnownModels.includes(activePickerModel)) {
+                activePickerModel = filteredModels[0] || allKnownModels[0] || '';
+            }
+            const pickerVariants = getKnownVariantsForModel(activePickerModel);
             const filteredLowerSet = new Set(filteredModels.map((m) => m.toLowerCase()));
             const prioLowerSet = new Set(priorityModels.map((m) => m.toLowerCase()));
 
@@ -11770,15 +12610,82 @@ ${'<'}/script>
             panel.innerHTML = `
                 <div class="zk-panel-head">
                     <div class="zk-panel-head__meta">
-                        <span class="zk-badge zk-badge--warning">${priorityModels.length} pinned</span>
+                        <span class="zk-badge zk-badge--success">⚡ ${activeModels.length} active</span>
+                        <span class="zk-badge zk-badge--warning">★ ${priorityModels.length} priority</span>
                     </div>
                     <div class="zk-card__actions">
                         <button type="button" id="aa-prio-clear-filtered" class="zk-btn zk-btn--sm" ${filteredOutCount === 0 ? 'disabled' : ''} title="Remove pinned models that are currently hidden by active filters">Remove filtered (${filteredOutCount})</button>
-                        <button type="button" id="aa-prio-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${priorityModels.length === 0 ? 'disabled' : ''}>Clear all</button>
+                        <button type="button" id="aa-prio-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${priorityModels.length === 0 ? 'disabled' : ''}>Clear priority</button>
                     </div>
                 </div>
 
                 <div class="aa-panel-scroll">
+                    <div class="zk-card" style="border-color:#a7f3d0;background:#f0fdf4;">
+                        <div class="zk-card__head">
+                            <span class="zk-card__title">⚡ Active (model + reasoning)</span>
+                            <div class="zk-card__actions">
+                                <button type="button" id="aa-active-panel-toggle" class="zk-switch" role="switch" aria-checked="${activeEnabled ? 'true' : 'false'}" title="Show or hide Active rows above Priority">
+                                    <span class="zk-switch__track"><span class="zk-switch__thumb"></span></span>
+                                    <span>${activeEnabled ? 'ON' : 'OFF'}</span>
+                                </button>
+                                <button type="button" id="aa-active-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${activeModels.length === 0 ? 'disabled' : ''}>Clear</button>
+                            </div>
+                        </div>
+                        <div class="zk-hint">Shown above Priority without removing models below. Tip: hover any table row to click ⚡ / ★ or drag rows &amp; Zakki headers directly in the table.</div>
+                        <div id="aa-active-order-list" class="zk-dnd-list">
+                            ${
+                                activeModels.length === 0
+                                    ? '<div class="zk-empty">No Active models yet. Click ⚡ on any model/reasoning row in the table or add one below.</div>'
+                                    : activeModels
+                                          .map((it, idx) => {
+                                              const key = getActiveModelKey(it.model, it.variant);
+                                              const vLbl = formatActiveVariantLabel(it.variant);
+                                              return `
+                                                <div class="zk-dnd-item aa-active-dnd-item" draggable="true" data-active-key="${escapeHtml(key)}">
+                                                    <div class="zk-dnd-item__main">
+                                                        <span class="zk-dnd-item__handle" aria-hidden="true">☰</span>
+                                                        <span class="zk-badge zk-badge--success">#${idx + 1}</span>
+                                                        <span class="zk-dnd-item__name" title="${escapeHtml(it.model)}${vLbl ? ` (${escapeHtml(vLbl)})` : ''}">${escapeHtml(it.model)}</span>
+                                                        ${vLbl ? `<span class="zk-badge zk-badge--neutral">${escapeHtml(vLbl)}</span>` : ''}
+                                                    </div>
+                                                    <div class="zk-dnd-item__actions">
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-active-up" data-idx="${idx}" aria-label="Move ${escapeHtml(it.model)} up" ${
+                                                            idx === 0 ? 'disabled' : ''
+                                                        }>↑</button>
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon aa-active-down" data-idx="${idx}" aria-label="Move ${escapeHtml(it.model)} down" ${
+                                                            idx === activeModels.length - 1 ? 'disabled' : ''
+                                                        }>↓</button>
+                                                        <button type="button" class="zk-btn zk-btn--sm zk-btn--icon zk-btn--danger zk-btn--ghost aa-active-rm" data-active-key="${escapeHtml(
+                                                            key
+                                                        )}" aria-label="Remove ${escapeHtml(it.model)}">×</button>
+                                                    </div>
+                                                </div>`;
+                                          })
+                                          .join('')
+                            }
+                        </div>
+                        ${
+                            allKnownModels.length > 0
+                                ? `<div class="zk-row" style="gap:6px;align-items:center;">
+                                    <select id="aa-active-add-model" class="zk-select" style="flex:2;min-width:130px;">
+                                        ${allKnownModels
+                                            .map((m) => `<option value="${escapeHtml(m)}" ${m === activePickerModel ? 'selected' : ''}>${escapeHtml(m)}</option>`)
+                                            .join('')}
+                                    </select>
+                                    <select id="aa-active-add-variant" class="zk-select" style="flex:1.2;min-width:105px;">
+                                        <option value="__default__">Default</option>
+                                        ${pickerVariants
+                                            .map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`)
+                                            .join('')}
+                                        ${BASE_VARIANT_ORDER.filter((v) => v !== 'No Variant (Standalone)' && !pickerVariants.some((pv) => pv.toLowerCase() === v.toLowerCase()))
+                                            .map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`)
+                                            .join('')}
+                                    </select>
+                                    <button type="button" id="aa-active-add-btn" class="zk-btn zk-btn--sm zk-btn--primary">+ Add</button>
+                                </div>`
+                                : ''
+                        }
+                    </div>
                     ${
                         prioMissingInCurrent.length > 0
                             ? `<div class="zk-card zk-card--warning" style="padding:8px 10px;">
@@ -11791,8 +12698,13 @@ ${'<'}/script>
                     }
                     <div class="zk-card zk-card--warning">
                         <div class="zk-card__head">
-                            <span class="zk-card__title">Pinned order (top → bottom)</span>
-                            <span class="zk-hint">Drag or use arrows</span>
+                            <span class="zk-card__title">★ Priority order (top → bottom)</span>
+                            <div class="zk-card__actions">
+                                <button type="button" id="aa-prio-panel-toggle" class="zk-switch" role="switch" aria-checked="${priorityEnabled ? 'true' : 'false'}" title="Enable or disable pinning Priority models">
+                                    <span class="zk-switch__track"><span class="zk-switch__thumb"></span></span>
+                                    <span>${priorityEnabled ? 'ON' : 'OFF'}</span>
+                                </button>
+                            </div>
                         </div>
                         <div id="aa-prio-order-list" class="zk-dnd-list">
                             ${
@@ -11859,6 +12771,117 @@ ${'<'}/script>
             if (nextBody && prevBodyTop > 0) nextBody.scrollTop = prevBodyTop;
             const nextList = panel.querySelector('.aa-prio-filtered-list');
             if (nextList && prevListTop > 0) nextList.scrollTop = prevListTop;
+
+            panel.querySelector('#aa-active-panel-toggle')?.addEventListener('click', () => {
+                activeEnabled = !activeEnabled;
+                safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
+                fullSync();
+            });
+
+            panel.querySelector('#aa-prio-panel-toggle')?.addEventListener('click', () => {
+                priorityEnabled = !priorityEnabled;
+                safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
+                fullSync();
+            });
+
+            panel.querySelector('#aa-active-clear')?.addEventListener('click', () => {
+                const prev = JSON.stringify(activeModels);
+                activeModels = [];
+                saveActiveModels();
+                fullSync();
+                showToast('Cleared all Active models.', 'info', 6500, {
+                    label: 'Undo',
+                    onClick: () => {
+                        try {
+                            activeModels = normalizeActiveModels(JSON.parse(prev));
+                            saveActiveModels();
+                            fullSync();
+                        } catch {
+                            // ignore
+                        }
+                    },
+                });
+            });
+
+            panel.querySelector('#aa-active-add-model')?.addEventListener('change', (e) => {
+                activePickerModel = e.target.value || '';
+                withPreservedFocus(panel, () => renderPriorityPanel(panel));
+            });
+
+            panel.querySelector('#aa-active-add-btn')?.addEventListener('click', () => {
+                const mSel = panel.querySelector('#aa-active-add-model');
+                const vSel = panel.querySelector('#aa-active-add-variant');
+                const model = cleanText(mSel ? mSel.value : '');
+                const variant = cleanText(vSel ? vSel.value : '') || '__default__';
+                if (!model) return;
+                if (isActiveModel(model, variant)) {
+                    showToast('Already in Active list.', 'info', 2500);
+                    return;
+                }
+                toggleActiveModel(model, variant);
+            });
+
+            panel.querySelectorAll('.aa-active-rm').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const key = btn.dataset.activeKey || '';
+                    activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
+                    saveActiveModels();
+                    fullSync();
+                });
+            });
+
+            panel.querySelectorAll('.aa-active-up').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx > 0 && idx < activeModels.length) moveActiveModelByIndex(idx, idx - 1);
+                });
+            });
+
+            panel.querySelectorAll('.aa-active-down').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const idx = parseInt(btn.dataset.idx, 10);
+                    if (idx >= 0 && idx + 1 < activeModels.length) moveActiveModelByIndex(idx, idx + 1);
+                });
+            });
+
+            panel.querySelectorAll('.aa-active-dnd-item').forEach((item) => {
+                item.addEventListener('dragstart', (e) => {
+                    draggedActiveKey = item.dataset.activeKey || '';
+                    item.classList.add('aa-dnd-dragging');
+                    e.dataTransfer.effectAllowed = 'move';
+                    try { e.dataTransfer.setData('text/plain', draggedActiveKey); } catch { /* ignore */ }
+                });
+                item.addEventListener('dragover', (e) => {
+                    if (!draggedActiveKey || draggedActiveKey === item.dataset.activeKey) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const rect = item.getBoundingClientRect();
+                    const before = e.clientY < rect.top + rect.height / 2;
+                    item.classList.toggle('aa-dnd-over-top', before);
+                    item.classList.toggle('aa-dnd-over-bottom', !before);
+                });
+                item.addEventListener('dragleave', () => {
+                    item.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                });
+                item.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    const targetKey = item.dataset.activeKey || '';
+                    const srcKey = draggedActiveKey;
+                    draggedActiveKey = null;
+                    item.classList.remove('aa-dnd-over-top', 'aa-dnd-over-bottom');
+                    if (srcKey && targetKey && srcKey !== targetKey) {
+                        const rect = item.getBoundingClientRect();
+                        const before = e.clientY < rect.top + rect.height / 2;
+                        moveActiveModelOrder(srcKey, targetKey, before);
+                    }
+                });
+                item.addEventListener('dragend', () => {
+                    draggedActiveKey = null;
+                    panel.querySelectorAll('.aa-active-dnd-item').forEach((el) => {
+                        el.classList.remove('aa-dnd-dragging', 'aa-dnd-over-top', 'aa-dnd-over-bottom');
+                    });
+                });
+            });
 
             panel.querySelector('#aa-prio-clear-filtered').addEventListener('click', () => {
                 const prev = JSON.stringify(priorityModels);
@@ -13234,6 +14257,8 @@ ${'<'}/script>
                     sortChipHtml = `<span class="aa-filter-chip aa-filter-chip--sort" title="Custom Zakki sort active (Shift-click Zakki headers for multi-key sort)">${escapeHtml(sortLabel)}<button type="button" data-aa-sort-clear="true" aria-label="Clear custom sort">×</button></span>`;
                 }
 
+                const activeCount = activeEnabled ? activeModels.length : 0;
+                const activeHtml = activeCount > 0 ? `<button type="button" id="aa-chip-active-open" class="aa-chip-count aa-chip-count--active" title="Manage Active models">⚡ ${activeCount} active</button>` : '';
                 const prioCount = priorityEnabled ? priorityModels.length : 0;
                 const prioHtml = prioCount > 0 ? `<span class="aa-chip-count aa-chip-count--pinned">★ ${prioCount} pinned</span>` : '';
                 const resetBtnHtml = filterEnabled && activeFilterChipCount > 0 ? '<button type="button" id="aa-chip-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset filters</button>' : '';
@@ -13241,6 +14266,7 @@ ${'<'}/script>
 
                 const nextHtml = `
                     <span class="aa-chip-count">${filterCounts.visible}/${filterCounts.total} rows</span>
+                    ${activeHtml}
                     ${prioHtml}
                     ${sortChipHtml}
                     ${chips.join('')}
@@ -13250,6 +14276,13 @@ ${'<'}/script>
 
                 withPreservedFocus(chipsBar, () => {
                     chipsBar.innerHTML = nextHtml;
+
+                    const activeOpenBtn = chipsBar.querySelector('#aa-chip-active-open');
+                    if (activeOpenBtn) {
+                        activeOpenBtn.addEventListener('click', () => {
+                            openPanel('priority', activeOpenBtn, { toggle: false });
+                        });
+                    }
 
                     const enableBtn = chipsBar.querySelector('#aa-chip-enable-filter');
                     if (enableBtn) {
@@ -13381,6 +14414,11 @@ ${'<'}/script>
                 compactHeaders = !compactHeaders;
                 safeSetStorage(KEYS.compactHeaders, String(compactHeaders));
                 applyBodyStateClasses();
+                await fullSync();
+            });
+            add('Actions', 'Toggle Active models', onOff(activeEnabled), async () => {
+                activeEnabled = !activeEnabled;
+                safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
                 await fullSync();
             });
             add('Actions', 'Toggle Priority pinned models', onOff(priorityEnabled), async () => {
@@ -13830,6 +14868,13 @@ ${'<'}/script>
                     await fullSync();
                 });
 
+                const activeToggleBtn = mkMenuSwitch('aa-helper-active-toggle-btn', 'Active models', 'Show or hide Active (model + reasoning) rows above Priority', async () => {
+                    if (isBusy) return;
+                    activeEnabled = !activeEnabled;
+                    safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
+                    await fullSync();
+                });
+
                 const priorityToggleBtn = mkMenuSwitch('aa-helper-priority-toggle-btn', 'Pin priority models', 'Enable or disable pinning priority models to top', async () => {
                     if (isBusy) return;
                     priorityEnabled = !priorityEnabled;
@@ -13866,7 +14911,7 @@ ${'<'}/script>
                     if (!isBusy) openPanel('priority', btn, { toggle: false });
                 });
 
-                vmenu.append(secToggles, zakkiToggleBtn, hideNativeBtn, compactBtn, priorityToggleBtn, sepRows, expandBtn, fieldsBtn, priorityBtn);
+                vmenu.append(secToggles, zakkiToggleBtn, hideNativeBtn, compactBtn, activeToggleBtn, priorityToggleBtn, sepRows, expandBtn, fieldsBtn, priorityBtn);
 
                 if (!IS_EXPORTED_SNAPSHOT) {
                     const sepAgent = document.createElement('div');
@@ -14097,6 +15142,7 @@ ${'<'}/script>
             const fieldsBtn = document.getElementById('aa-helper-fields-btn');
             const filterToggleBtn = document.getElementById('aa-helper-filter-toggle-btn');
             const filterBtn = document.getElementById('aa-helper-filter-btn');
+            const activeToggleBtn = document.getElementById('aa-helper-active-toggle-btn');
             const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
             const exportMenuBtn = document.getElementById('aa-helper-export-menu-btn');
@@ -14126,6 +15172,7 @@ ${'<'}/script>
                     `Artificial Analysis Leaderboard Helper v${SCRIPT_VERSION}`,
                     `Visible rows: ${filterCounts.visible} / ${filterCounts.total}`,
                     `Active filters: ${activeFilters}${filterEnabled ? '' : ' (paused)'}`,
+                    `Active models: ${activeModels.length}${activeEnabled ? '' : ' (paused)'}`,
                     `Pinned priority models: ${priorityModels.length}${priorityEnabled ? '' : ' (paused)'}`,
                     !IS_EXPORTED_SNAPSHOT ? `Coding Agents data: ${codingAgentsStatus}` : '',
                 ].filter(Boolean).join('\n');
@@ -14146,7 +15193,7 @@ ${'<'}/script>
                 }
             }
 
-            [viewMenuBtn, cmdkBtn, expandBtn, zakkiBtn, nativeBtn, compactBtn, fieldsBtn, filterToggleBtn, filterBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, syncMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
+            [viewMenuBtn, cmdkBtn, expandBtn, zakkiBtn, nativeBtn, compactBtn, fieldsBtn, filterToggleBtn, filterBtn, activeToggleBtn, priorityToggleBtn, priorityBtn, exportMenuBtn, syncMenuBtn, exportBtn, exportViewBtn, exportWebBtn, agentStatusBtn, analysisBtn, configBtn].forEach((b) => {
                 if (b) b.disabled = busy;
             });
 
@@ -14264,11 +15311,15 @@ ${'<'}/script>
             setBtnWithBadge(filterBtn, 'Filters', activeFilters > 0 ? activeFilters : null);
             filterBtn.classList.toggle('is-active', activePanel === 'filters');
 
+            if (activeToggleBtn) {
+                activeToggleBtn.setAttribute('aria-checked', String(activeEnabled));
+            }
             if (priorityToggleBtn) {
                 priorityToggleBtn.setAttribute('aria-checked', String(priorityEnabled));
             }
             if (priorityBtn) {
-                setBtnWithBadge(priorityBtn, 'Manage priority…', priorityModels.length > 0 ? priorityModels.length : null);
+                const totalPinned = activeModels.length + priorityModels.length;
+                setBtnWithBadge(priorityBtn, 'Manage Active & Priority…', totalPinned > 0 ? totalPinned : null);
             }
 
             exportBtn.disabled = state.total === 0 && !table;
@@ -14315,6 +15366,7 @@ ${'<'}/script>
             if (!table || !isReactHydrated(table)) return;
 
             try {
+                removeAllActiveRows(table);
                 removeAllSubstituteRows(table);
                 if (!customSortCol || !customSortDir) stampOriginalOrder(table);
 
@@ -14325,7 +15377,13 @@ ${'<'}/script>
                 if (releaseDateDataNeeded()) requestReleaseDateData();
                 if (creatorCountryDataNeeded()) requestCreatorCountryData();
 
-                if (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled))) {
+                const activeNeedsVariants =
+                    activeEnabled &&
+                    activeModels.some((it) => it.variant && !it.variant.startsWith('__') && !findVariantSnapshotForModel(it.model, it.variant));
+                if (
+                    activeNeedsVariants ||
+                    (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled)))
+                ) {
                     await ensureVariantSnapshots(table);
                 } else {
                     harvestVariantSnapshotsFromVisibleDom(table);
@@ -14344,6 +15402,8 @@ ${'<'}/script>
                     restoreOriginalDomOrder(table, false);
                 }
 
+                syncActiveRows(table);
+                syncRowControls(table);
                 applyConditionalFormatting(table);
                 if (activePanel) {
                     const panel = document.getElementById('aa-helper-panel');
@@ -14500,6 +15560,7 @@ ${'<'}/script>
 
                     const th = e.target.closest('thead tr:nth-child(2) th');
                     if (th && !th.hasAttribute(ATTRS.zakkiCol) && e.target.closest('button')) {
+                        removeAllActiveRows(table);
                         removeAllSubstituteRows(table);
                         if (IS_EXPORTED_SNAPSHOT) {
                             e.preventDefault();
@@ -14527,7 +15588,7 @@ ${'<'}/script>
                     const groupToggleBtn = e.target.closest('thead tr:nth-child(1) th button');
                     if (rowExpandBtn) {
                         const parentTr = rowExpandBtn.closest('tr');
-                        if (parentTr && parentTr.hasAttribute(ATTRS.subRow)) return;
+                        if (parentTr && (parentTr.hasAttribute(ATTRS.subRow) || parentTr.hasAttribute(ATTRS.activeRow))) return;
                         if (IS_EXPORTED_SNAPSHOT && parentTr) {
                             e.preventDefault();
                             e.stopPropagation();
@@ -14538,6 +15599,7 @@ ${'<'}/script>
                             bypassExpandCaptureOnce = false;
                             return;
                         }
+                        removeAllActiveRows(table);
                         if ((customSortCol !== null && customSortDir !== null) || (priorityEnabled && priorityModels.length > 0)) {
                             const moved = restoreOriginalDomOrder(table, true);
                             if (moved) {
@@ -14555,6 +15617,7 @@ ${'<'}/script>
                             }
                         }
                     } else if (groupToggleBtn) {
+                        removeAllActiveRows(table);
                         removeAllSubstituteRows(table);
                         if (IS_EXPORTED_SNAPSHOT) {
                             e.preventDefault();

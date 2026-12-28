@@ -1334,7 +1334,7 @@ test('2.17: fetch rate limit and ordinary permission failures remain distinct', 
 
 test('2.17: update check reuses ETag on 304 without losing version status', async () => {
     const requests = [];
-    const content = Buffer.from('// @version 2.18.0\n', 'utf8').toString('base64');
+    const content = Buffer.from('// @version 9.9.9\n', 'utf8').toString('base64');
     const { api } = loadHelperV217({ fetchFn: async (_url, opts) => {
         requests.push(opts);
         return requests.length === 1
@@ -1342,7 +1342,7 @@ test('2.17: update check reuses ETag on 304 without losing version status', asyn
             : mockGitHubResponse(304, null);
     } });
     const first = await api.checkScriptUpdateFromGitHub({ silent: true });
-    assert.equal(first?.remoteVersion, '2.18.0');
+    assert.equal(first?.remoteVersion, '9.9.9');
     assert.equal(first.hasUpdate, true);
     const cached = await api.checkScriptUpdateFromGitHub({ silent: true });
     assert.equal(requests[1].headers['If-None-Match'], '"test-etag"');
@@ -1362,4 +1362,107 @@ test('2.17: CSV export neutralizes formula prefixes but keeps signed numeric dat
     assert.match(csv, /'@SUM\(A1\),0/);
     assert.match(csv, /,-20\.5\r\n/);
     assert.match(csv, /,\+42\r\n/);
+});
+
+test('2.18.0: Active (model + reasoning) normalization, ordering, config roundtrip & hash compatibility', () => {
+    const anchor = '        init();';
+    const exportSnippet = `
+        globalThis.__v218Api = {
+            normalizeActiveModels,
+            getActiveModelKey,
+            isActiveModel,
+            toggleActiveModel,
+            togglePriorityModel,
+            moveActiveModelOrder,
+            moveActiveModelByIndex,
+            movePriorityModelByIndex,
+            exportUserConfigObject,
+            importUserConfigObject,
+            validateConfigForImport,
+            computeConfigHash,
+            getState: () => ({ activeModels, activeEnabled, priorityModels, priorityEnabled }),
+            setActiveEnabled: (v) => { activeEnabled = Boolean(v); },
+        };
+    `;
+    const vmMod = require('node:vm');
+    const scriptPath = path.join(__dirname, '..', 'aa-leaderboard-helper.user.js');
+    const instrumented = fs.readFileSync(scriptPath, 'utf8').replace(anchor, exportSnippet);
+    const store = new Map();
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout, clearTimeout,
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    vmMod.runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v218Api;
+
+    // Legacy hash compatibility when activeModels is empty and activeEnabled is true
+    const baseCfg = api.exportUserConfigObject();
+    const legacyCfg = { ...baseCfg };
+    delete legacyCfg.activeModels;
+    delete legacyCfg.activeEnabled;
+    assert.equal(api.computeConfigHash(baseCfg), api.computeConfigHash(legacyCfg));
+
+    // Distinct reasoning variants of the same model are preserved, case-insensitive duplicates collapsed
+    const norm = api.normalizeActiveModels([
+        { model: 'Claude 3.7 Sonnet', variant: 'High' },
+        { model: 'claude 3.7 sonnet', variant: 'high' },
+        { model: 'Claude 3.7 Sonnet', variant: 'Medium' },
+        { model: 'GPT-5', variant: '' },
+        { model: '', variant: 'High' },
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(norm)), [
+        { model: 'Claude 3.7 Sonnet', variant: 'High' },
+        { model: 'Claude 3.7 Sonnet', variant: 'Medium' },
+        { model: 'GPT-5', variant: '__default__' },
+    ]);
+
+    // Toggle Active & Priority shortcuts and reorder
+    assert.equal(api.toggleActiveModel('Claude 3.7 Sonnet', 'High'), true);
+    assert.equal(api.toggleActiveModel('Claude 3.7 Sonnet', 'Medium'), true);
+    assert.equal(api.toggleActiveModel('GPT-5', 'Xhigh'), true);
+    assert.equal(api.isActiveModel('Claude 3.7 Sonnet', 'High'), true);
+    assert.equal(api.isActiveModel('Claude 3.7 Sonnet', 'Low'), false);
+
+    api.moveActiveModelByIndex(2, 0);
+    assert.deepEqual(Array.from(api.getState().activeModels.map((x) => `${x.model}|${x.variant}`)), [
+        'GPT-5|Xhigh',
+        'Claude 3.7 Sonnet|High',
+        'Claude 3.7 Sonnet|Medium',
+    ]);
+
+    api.moveActiveModelOrder(
+        api.getActiveModelKey('Claude 3.7 Sonnet', 'Medium'),
+        api.getActiveModelKey('Claude 3.7 Sonnet', 'High'),
+        true
+    );
+    assert.deepEqual(Array.from(api.getState().activeModels.map((x) => `${x.model}|${x.variant}`)), [
+        'GPT-5|Xhigh',
+        'Claude 3.7 Sonnet|Medium',
+        'Claude 3.7 Sonnet|High',
+    ]);
+
+    assert.equal(api.togglePriorityModel('GPT-5'), true);
+    assert.equal(api.togglePriorityModel('Claude 3.7 Sonnet'), true);
+    api.movePriorityModelByIndex(1, 0);
+    assert.deepEqual(Array.from(api.getState().priorityModels), ['Claude 3.7 Sonnet', 'GPT-5']);
+
+    // Config export/import roundtrip & validation
+    api.setActiveEnabled(false);
+    const exported = api.exportUserConfigObject();
+    assert.equal(exported.activeEnabled, false);
+    assert.equal(exported.activeModels.length, 3);
+    assert.throws(() => api.validateConfigForImport({ activeModels: 'bad' }), /Invalid config field: activeModels/);
+    assert.throws(() => api.validateConfigForImport({ activeEnabled: 'yes' }), /Invalid config field: activeEnabled/);
+
+    api.importUserConfigObject({ ...exported, activeEnabled: true });
+    assert.equal(api.getState().activeEnabled, true);
+    assert.equal(api.getState().activeModels.length, 3);
 });

@@ -1,4 +1,16 @@
-# Artificial Analysis Leaderboard Helper — 2.17.0
+# Artificial Analysis Leaderboard Helper — 2.18.0
+
+## 2.18.0 — Active (Model + Reasoning), 1-Click Table Shortcuts & Direct Table Reordering
+
+- **Active Models (`⚡ Active` — Model + Reasoning):**
+  - Pin specific `(model, reasoning/variant)` combinations (e.g. `Claude 3.7 Sonnet (High)`) to a dedicated **Active** section placed **above Priority**.
+  - **Non-destructive:** Active rows appear as cloned summary rows at the top of the table without removing or hiding the original models/variants below (click the model name to jump straight to its row below).
+  - Supports **ON/OFF** toggle (in `View ▾`, the `Priority` drawer, and Command Palette), custom ordering, full config export/import, GitHub Gist sync, and Interactive HTML snapshot export.
+- **1-Click Row Shortcuts on the Leaderboard Table:**
+  - Hover any row in the leaderboard table to reveal compact inline **`⚡` (Active)** and **`★` (Priority)** shortcut buttons right inside the Model cell — works on parent rows, substituted variant rows, and expanded child reasoning rows.
+- **Direct In-Table Reordering (No Config Drawer Needed):**
+  - Drag and drop **Active** rows or **Priority** rows directly in the table (or use the inline `↑` / `↓` buttons on pinned rows) to reorder them immediately.
+  - Drag and drop **Zakki column headers** directly in the table header to reorder columns on the fly.
 
 ## 2.17.0 — Reliability, safe exports & release checks
 
