@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.23.0
+// @version      2.24.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.23.0';
+        const SCRIPT_VERSION = '2.24.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1247,6 +1247,50 @@
             lastRenderedPanelKey = getActivePanelRenderKey();
         }
 
+        // Put one removed item back at its old position; later changes to the list are kept.
+        function showRemovedToast(message, restore) {
+            showToast(message, 'info', 6500, { label: 'Undo', onClick: restore });
+        }
+
+        function removeActiveModel(model, variant, { silentToast = false } = {}) {
+            const key = getActiveModelKey(model, variant);
+            const idx = activeModels.findIndex((it) => getActiveModelKey(it.model, it.variant) === key);
+            if (idx < 0) return false;
+            const removed = activeModels[idx];
+            activeModels = activeModels.filter((_, i) => i !== idx);
+            saveActiveModels();
+            renderPriorityPanelNow();
+            fullSync();
+            if (!silentToast) {
+                const vLbl = formatActiveVariantLabel(removed.variant);
+                showRemovedToast(`Removed ${removed.model}${vLbl ? ` (${vLbl})` : ''} from Active.`, () => {
+                    if (isActiveModel(removed.model, removed.variant)) return;
+                    activeModels = [...activeModels.slice(0, idx), removed, ...activeModels.slice(idx)];
+                    saveActiveModels();
+                    renderPriorityPanelNow();
+                    fullSync();
+                });
+            }
+            return true;
+        }
+
+        function removePriorityModel(model) {
+            const lower = cleanText(model).toLowerCase();
+            const idx = priorityModels.findIndex((m) => m.toLowerCase() === lower);
+            if (idx < 0) return false;
+            const removed = priorityModels[idx];
+            priorityModels = priorityModels.filter((_, i) => i !== idx);
+            savePriorityModels();
+            fullSync();
+            showRemovedToast(`Unpinned ${removed} from Priority.`, () => {
+                if (priorityModels.some((m) => m.toLowerCase() === lower)) return;
+                priorityModels = [...priorityModels.slice(0, idx), removed, ...priorityModels.slice(idx)];
+                savePriorityModels();
+                fullSync();
+            });
+            return true;
+        }
+
         function toggleActiveModel(model, variant, { silentToast = false } = {}) {
             const cleanModel = cleanText(model);
             if (!cleanModel) return false;
@@ -1254,14 +1298,7 @@
             const key = getActiveModelKey(cleanModel, cleanVariant);
             const exists = activeModels.some((it) => getActiveModelKey(it.model, it.variant) === key);
             if (exists) {
-                activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
-                saveActiveModels();
-                renderPriorityPanelNow();
-                fullSync();
-                if (!silentToast) {
-                    const vLbl = formatActiveVariantLabel(cleanVariant);
-                    showToast(`Removed ${cleanModel}${vLbl ? ` (${vLbl})` : ''} from Active.`, 'info', 3000);
-                }
+                removeActiveModel(cleanModel, cleanVariant, { silentToast });
                 return false;
             }
             activeModels = [...activeModels, { model: cleanModel, variant: cleanVariant }];
@@ -1322,10 +1359,7 @@
             const lower = cleanModel.toLowerCase();
             const exists = priorityModels.some((m) => m.toLowerCase() === lower);
             if (exists) {
-                priorityModels = priorityModels.filter((m) => m.toLowerCase() !== lower);
-                savePriorityModels();
-                fullSync();
-                showToast(`Unpinned ${cleanModel} from Priority.`, 'info', 3000);
+                removePriorityModel(cleanModel);
                 return false;
             }
             priorityModels = [...priorityModels, cleanModel];
@@ -3029,13 +3063,13 @@
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
-                    width: 16px;
-                    height: 16px;
+                    width: 24px;
+                    height: 24px;
                     padding: 0;
                     border: none;
                     border-radius: 4px;
-                    background: rgba(255, 255, 255, 0.82);
-                    color: #94a3b8;
+                    background: transparent;
+                    color: #64748b;
                     cursor: pointer;
                     opacity: 0;
                     transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
@@ -3051,8 +3085,11 @@
                     color: #d97706;
                 }
                 .zk-th-imp-btn.is-important {
-                    background: #fef3c7;
                     color: #b45309;
+                }
+                /* Keep the sort arrows clear of the 24px ★ button. */
+                th[${ATTRS.zakkiCol}]:not(.zk-th-one-word) .zk-th-btn {
+                    padding-right: 24px;
                 }
                 .zk-th-imp-btn:focus-visible,
                 .aa-row-act-btn:focus-visible,
@@ -3210,14 +3247,15 @@
                     white-space: nowrap;
                 }
                 .aa-row-actions {
+                    user-select: none;
                     position: absolute;
                     right: 4px;
                     top: 50%;
                     transform: translateY(-50%);
                     display: inline-flex;
                     align-items: center;
-                    gap: 2px;
-                    padding: 2px 3px;
+                    gap: 0;
+                    padding: 1px;
                     border-radius: 6px;
                     background: rgba(255, 255, 255, 0.94);
                     border: 1px solid #e2e8f0;
@@ -3237,14 +3275,14 @@
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
-                    width: 20px;
-                    height: 20px;
+                    width: 24px;
+                    height: 24px;
                     padding: 0;
                     border: 1px solid transparent;
                     border-radius: 4px;
                     background: transparent;
                     color: #64748b;
-                    font-size: 11px;
+                    font-size: 12px;
                     line-height: 1;
                     cursor: pointer;
                     transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
@@ -3276,8 +3314,8 @@
                     align-items: center;
                     justify-content: center;
                     width: 16px;
-                    height: 20px;
-                    color: #94a3b8;
+                    height: 24px;
+                    color: #64748b;
                     font-size: 11px;
                     cursor: grab;
                     user-select: none;
@@ -4356,6 +4394,8 @@
                     position: fixed;
                     z-index: 10002;
                     min-width: 230px;
+                    max-height: calc(100vh - 90px);
+                    overflow-y: auto;
                     padding: 5px;
                     border-radius: var(--zk-radius);
                     background: var(--zk-bg);
@@ -8796,27 +8836,35 @@
             });
         }
 
+        // Rows are dragged by their ⋮⋮ handle only, so the text in the row stays selectable.
+        function createRowDragHandle(title) {
+            const handle = document.createElement('span');
+            handle.className = 'aa-row-drag-handle aa-row-act-hover-only';
+            handle.textContent = '⋮⋮';
+            handle.title = title;
+            handle.setAttribute('draggable', 'true');
+            return handle;
+        }
+
+        // Not a data attribute: Active rows are clones, and a copied marker would skip their listeners.
+        const dndBoundRows = new WeakSet();
+
         function attachTableRowDragHandlers(tr, kind, key, table) {
-            tr.setAttribute('draggable', 'true');
             tr.dataset.aaRowDndKind = kind;
             tr.dataset.aaRowDndKey = key;
-            if (tr.dataset.aaRowDndBound === '1') return;
-            tr.dataset.aaRowDndBound = '1';
+            if (dndBoundRows.has(tr)) return;
+            dndBoundRows.add(tr);
             tr.addEventListener('dragstart', (e) => {
                 const curKind = tr.dataset.aaRowDndKind;
                 const curKey = tr.dataset.aaRowDndKey;
-                if (!curKind || !curKey) {
-                    e.preventDefault();
-                    return;
-                }
-                if (e.target && e.target.closest && e.target.closest('button, a, input')) {
-                    e.preventDefault();
-                    return;
-                }
+                if (!curKind || !curKey || !e.target?.closest?.('.aa-row-drag-handle')) return;
                 draggedTableRowKind = curKind;
                 draggedTableRowKey = curKey;
                 e.dataTransfer.effectAllowed = 'move';
-                try { e.dataTransfer.setData('text/plain', curKey); } catch { /* ignore */ }
+                try {
+                    e.dataTransfer.setData('text/plain', curKey);
+                    e.dataTransfer.setDragImage(tr, 12, tr.offsetHeight / 2);
+                } catch { /* ignore */ }
             });
             tr.addEventListener('dragover', (e) => {
                 const curKind = tr.dataset.aaRowDndKind;
@@ -8903,11 +8951,7 @@
                     bar.className = 'aa-row-actions';
                     bar.setAttribute(ATTRS.rowActions, '1');
 
-                    const handle = document.createElement('span');
-                    handle.className = 'aa-row-drag-handle aa-row-act-hover-only';
-                    handle.textContent = '⋮⋮';
-                    handle.title = 'Drag row to reorder Active';
-                    bar.appendChild(handle);
+                    bar.appendChild(createRowDragHandle('Drag to reorder Active'));
 
                     bar.appendChild(
                         createRowActionBtn('↑', 'Move Active row up', 'aa-row-act-hover-only', () => moveActiveModelByIndex(idx, idx - 1), idx === 0)
@@ -8958,11 +9002,7 @@
 
                             if (isPrioActive) {
                                 attachTableRowDragHandlers(displayTr, 'priority', prioInfo.name, table);
-                                const handle = document.createElement('span');
-                                handle.className = 'aa-row-drag-handle aa-row-act-hover-only';
-                                handle.textContent = '⋮⋮';
-                                handle.title = 'Drag row to reorder Priority';
-                                bar.appendChild(handle);
+                                bar.appendChild(createRowDragHandle('Drag to reorder Priority'));
 
                                 bar.appendChild(
                                     createRowActionBtn(
@@ -8985,9 +9025,6 @@
                             } else {
                                 delete displayTr.dataset.aaRowDndKind;
                                 delete displayTr.dataset.aaRowDndKey;
-                                if (displayTr.getAttribute('draggable') === 'true') {
-                                    displayTr.removeAttribute('draggable');
-                                }
                             }
 
                             bar.appendChild(
@@ -13439,7 +13476,7 @@ ${'<'}/script>
                                 <button type="button" id="aa-active-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${activeModels.length === 0 ? 'disabled' : ''}>Clear</button>
                             </div>
                         </div>
-                        <div class="zk-hint">Shown above Priority without removing models below. Tip: hover any table row to click ⚡ / 📌 or drag rows &amp; Zakki headers directly in the table.</div>
+                        <div class="zk-hint">Shown above Priority without removing models below. Tip: hover any table row to click ⚡ / 📌 or drag ⋮⋮ &amp; Zakki headers directly in the table.</div>
                         <div id="aa-active-order-list" class="zk-dnd-list">
                             ${
                                 activeModels.length === 0
@@ -13740,10 +13777,8 @@ ${'<'}/script>
             panel.querySelectorAll('.aa-active-rm').forEach((btn) => {
                 btn.addEventListener('click', () => {
                     const key = btn.dataset.activeKey || '';
-                    activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
-                    saveActiveModels();
-                    withPreservedFocus(panel, () => renderPriorityPanel(panel));
-                    fullSync();
+                    const item = activeModels.find((it) => getActiveModelKey(it.model, it.variant) === key);
+                    if (item) removeActiveModel(item.model, item.variant);
                 });
             });
 
@@ -13894,10 +13929,7 @@ ${'<'}/script>
 
             panel.querySelectorAll('.aa-prio-rm').forEach((btn) => {
                 btn.addEventListener('click', () => {
-                    const lower = (btn.dataset.model || '').toLowerCase();
-                    priorityModels = priorityModels.filter((m) => m.toLowerCase() !== lower);
-                    savePriorityModels();
-                    fullSync();
+                    removePriorityModel(btn.dataset.model || '');
                 });
             });
 
@@ -15521,16 +15553,15 @@ ${'<'}/script>
                 } else if (item.model && e.altKey) {
                     const exists = priorityModels.some((m) => m.toLowerCase() === item.model.toLowerCase());
                     if (exists) {
-                        priorityModels = priorityModels.filter((m) => m.toLowerCase() !== item.model.toLowerCase());
-                        showToast(`Unpinned ${item.model} from Priority.`, 'info');
+                        removePriorityModel(item.model);
                     } else {
                         priorityModels = normalizePriorityModels([item.model, ...priorityModels]);
                         priorityEnabled = true;
                         safeSetStorage(KEYS.priorityEnabled, 'true');
                         showToast(`Pinned ${item.model} to Priority.`, 'success');
+                        savePriorityModels();
+                        fullSync();
                     }
-                    savePriorityModels();
-                    fullSync();
                 } else {
                     item.run();
                 }
