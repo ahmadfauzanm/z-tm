@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.22.0
+// @version      2.23.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.22.0';
+        const SCRIPT_VERSION = '2.23.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -2977,7 +2977,7 @@
                  *   Important ★   = amber column edges + bold values; faint amber fill only without heatmap
                  *   Heatmap       = the cell fill (inline style, set by applyConditionalFormatting)
                  *   Active ⚡      = green row bar + Model cell; faint green fill only without heatmap
-                 *   Priority      = amber row bar on the Model cell
+                 *   Priority 📌    = amber row bar on the Model cell
                  * Body fills must NOT use !important: it would hide the inline heatmap and the jump flash.
                  */
                 table[data-aa-helper-target] {
@@ -3257,6 +3257,9 @@
                 .aa-row-act-btn:disabled {
                     opacity: 0.35;
                     cursor: not-allowed;
+                }
+                .aa-row-act-btn:not(.is-active-on):not(.is-prio-on):not(:hover) {
+                    filter: grayscale(1);
                 }
                 .aa-row-act-btn.is-active-on {
                     background: #d1fae5;
@@ -4085,6 +4088,38 @@
                     text-transform: uppercase;
                     letter-spacing: 0.04em;
                     color: var(--zk-muted);
+                }
+                .zk-legend {
+                    padding-bottom: 4px;
+                }
+                .zk-legend__row {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    padding: 2px 10px;
+                    font-size: 11.5px;
+                    color: var(--zk-muted);
+                }
+                .zk-legend__swatch {
+                    flex: none;
+                    width: 22px;
+                    height: 12px;
+                    border-radius: 2px;
+                }
+                .zk-legend__swatch.is-heat {
+                    background: linear-gradient(90deg, rgba(79, 70, 229, 0.05), rgba(79, 70, 229, 0.4));
+                }
+                .zk-legend__swatch.is-important {
+                    background: #fffbeb;
+                    box-shadow: inset 2px 0 0 #fcd34d, inset -2px 0 0 #fcd34d;
+                }
+                .zk-legend__swatch.is-active {
+                    background: #ecfdf5;
+                    box-shadow: inset 3px 0 0 #059669;
+                }
+                .zk-legend__swatch.is-priority {
+                    background: #ffffff;
+                    box-shadow: inset 3px 0 0 #d97706, inset 0 0 0 1px #e2e8f0;
                 }
                 .zk-subtabs {
                     display: flex;
@@ -8967,7 +9002,7 @@
                             );
                             bar.appendChild(
                                 createRowActionBtn(
-                                    '★',
+                                    '📌',
                                     isPrio ? `Unpin ${modelName} from Priority` : `Pin ${modelName} to Priority`,
                                     isPrio ? 'is-prio-on' : '',
                                     () => togglePriorityModel(modelName)
@@ -13384,7 +13419,7 @@ ${'<'}/script>
                 <div class="zk-panel-head">
                     <div class="zk-panel-head__meta">
                         <span class="zk-badge zk-badge--success">⚡ ${activeModels.length} active</span>
-                        <span class="zk-badge zk-badge--warning">★ ${priorityModels.length} priority</span>
+                        <span class="zk-badge zk-badge--warning">📌 ${priorityModels.length} priority</span>
                     </div>
                     <div class="zk-card__actions">
                         <button type="button" id="aa-prio-clear-filtered" class="zk-btn zk-btn--sm" ${filteredOutCount === 0 ? 'disabled' : ''} title="Remove pinned models that are currently hidden by active filters">Remove filtered (${filteredOutCount})</button>
@@ -13404,7 +13439,7 @@ ${'<'}/script>
                                 <button type="button" id="aa-active-clear" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" ${activeModels.length === 0 ? 'disabled' : ''}>Clear</button>
                             </div>
                         </div>
-                        <div class="zk-hint">Shown above Priority without removing models below. Tip: hover any table row to click ⚡ / ★ or drag rows &amp; Zakki headers directly in the table.</div>
+                        <div class="zk-hint">Shown above Priority without removing models below. Tip: hover any table row to click ⚡ / 📌 or drag rows &amp; Zakki headers directly in the table.</div>
                         <div id="aa-active-order-list" class="zk-dnd-list">
                             ${
                                 activeModels.length === 0
@@ -13536,7 +13571,7 @@ ${'<'}/script>
                     }
                     <div class="zk-card zk-card--warning">
                         <div class="zk-card__head">
-                            <span class="zk-card__title">★ Priority order (top → bottom)</span>
+                            <span class="zk-card__title">📌 Priority order (top → bottom)</span>
                             <div class="zk-card__actions">
                                 <button type="button" id="aa-prio-panel-toggle" class="zk-switch" role="switch" aria-checked="${priorityEnabled ? 'true' : 'false'}" title="Enable or disable pinning Priority models">
                                     <span class="zk-switch__track"><span class="zk-switch__thumb"></span></span>
@@ -14012,6 +14047,24 @@ ${'<'}/script>
             };
         }
 
+        // Facts, not scores: a higher or lower value is neither better nor worse, so the heatmap skips them.
+        const HEATMAP_NEUTRAL_FIELDS = new Set([
+            'custom:release-date',
+            'custom:creator-country',
+            'custom:total-parameters',
+            'custom:active-parameters',
+            'custom:agent-count',
+            'custom:total-tok-out',
+            'native:actions',
+            'native:isOpenWeights',
+        ]);
+
+        function setHeatmapEnabled(enabled) {
+            analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, heatmap: Boolean(enabled) });
+            saveAnalysisPrefs();
+            return fullSync();
+        }
+
         function applyConditionalFormatting(table) {
             if (!table) return;
             const byField = new Map();
@@ -14022,7 +14075,7 @@ ${'<'}/script>
             }
             for (const [id, cells] of byField.entries()) {
                 for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
-                if (!analysisPrefs.heatmap || id === 'custom:release-date' || id === 'custom:creator-country' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
+                if (!analysisPrefs.heatmap || HEATMAP_NEUTRAL_FIELDS.has(id)) continue;
                 const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
                 // Active rows are copies of rows below: color them, but do not count them twice in the scale.
                 const source = valid.filter((cell) => !cell.td.closest(`tr[${ATTRS.activeRow}]`));
@@ -15173,7 +15226,7 @@ ${'<'}/script>
                 const activeCount = activeEnabled ? activeModels.length : 0;
                 const activeHtml = activeCount > 0 ? `<button type="button" id="aa-chip-active-open" class="aa-chip-count aa-chip-count--active" title="Manage Active models">⚡ ${activeCount} active</button>` : '';
                 const prioCount = priorityEnabled ? priorityModels.length : 0;
-                const prioHtml = prioCount > 0 ? `<span class="aa-chip-count aa-chip-count--pinned">★ ${prioCount} pinned</span>` : '';
+                const prioHtml = prioCount > 0 ? `<span class="aa-chip-count aa-chip-count--pinned">📌 ${prioCount} pinned</span>` : '';
                 const resetBtnHtml = filterEnabled && activeFilterChipCount > 0 ? '<button type="button" id="aa-chip-reset-all" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost">Reset filters</button>' : '';
                 const editBtnHtml = '<button type="button" id="aa-chip-edit-filters" class="zk-btn zk-btn--sm zk-btn--ghost">Edit filters</button>';
 
@@ -15339,11 +15392,7 @@ ${'<'}/script>
                 safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
                 await fullSync();
             });
-            add('Actions', 'Toggle Relative-value heatmap', onOff(analysisPrefs.heatmap), () => {
-                analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, heatmap: !analysisPrefs.heatmap });
-                saveAnalysisPrefs();
-                fullSync();
-            });
+            add('Actions', 'Toggle Relative-value heatmap', onOff(analysisPrefs.heatmap), () => setHeatmapEnabled(!analysisPrefs.heatmap));
             add('Actions', 'Expand or collapse all models', 'Alt+Shift+E', () => toggleExpandAll());
             add('Actions', 'Export Excel — current view', '', () => exportToXlsx({ allVariants: false }));
             add('Actions', 'Export Excel — all matching variants', '', () => exportToXlsx({ allVariants: true }));
@@ -15795,6 +15844,21 @@ ${'<'}/script>
                     await fullSync();
                 });
 
+                const heatmapBtn = mkMenuSwitch('aa-helper-heatmap-toggle-btn', 'Heatmap', 'Shade Zakki cells by relative value (darker = better)', async () => {
+                    if (isBusy) return;
+                    await setHeatmapEnabled(!analysisPrefs.heatmap);
+                });
+
+                const legend = document.createElement('div');
+                legend.className = 'zk-legend';
+                legend.setAttribute('role', 'presentation');
+                legend.innerHTML = `
+                    <div class="zk-menu__section-title">Table colors</div>
+                    <div class="zk-legend__row"><i class="zk-legend__swatch is-heat"></i>Heatmap: darker = better</div>
+                    <div class="zk-legend__row"><i class="zk-legend__swatch is-important"></i>★ Important column</div>
+                    <div class="zk-legend__row"><i class="zk-legend__swatch is-active"></i>⚡ Active model</div>
+                    <div class="zk-legend__row"><i class="zk-legend__swatch is-priority"></i>📌 Priority model</div>`;
+
                 const sepRows = document.createElement('div');
                 sepRows.className = 'zk-menu__sep';
 
@@ -15824,7 +15888,7 @@ ${'<'}/script>
                     if (!isBusy) openPanel('priority', btn, { toggle: false });
                 });
 
-                vmenu.append(secToggles, zakkiToggleBtn, hideNativeBtn, compactBtn, activeToggleBtn, priorityToggleBtn, sepRows, expandBtn, fieldsBtn, priorityBtn);
+                vmenu.append(secToggles, zakkiToggleBtn, hideNativeBtn, compactBtn, activeToggleBtn, priorityToggleBtn, heatmapBtn, legend, sepRows, expandBtn, fieldsBtn, priorityBtn);
 
                 if (!IS_EXPORTED_SNAPSHOT) {
                     const sepAgent = document.createElement('div');
@@ -16056,6 +16120,7 @@ ${'<'}/script>
             const filterToggleBtn = document.getElementById('aa-helper-filter-toggle-btn');
             const filterBtn = document.getElementById('aa-helper-filter-btn');
             const activeToggleBtn = document.getElementById('aa-helper-active-toggle-btn');
+            const heatmapToggleBtn = document.getElementById('aa-helper-heatmap-toggle-btn');
             const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
             const exportMenuBtn = document.getElementById('aa-helper-export-menu-btn');
@@ -16229,6 +16294,10 @@ ${'<'}/script>
             }
             if (priorityToggleBtn) {
                 priorityToggleBtn.setAttribute('aria-checked', String(priorityEnabled));
+            }
+            if (heatmapToggleBtn) {
+                heatmapToggleBtn.disabled = busy;
+                heatmapToggleBtn.setAttribute('aria-checked', String(analysisPrefs.heatmap));
             }
             if (priorityBtn) {
                 const totalPinned = activeModels.length + priorityModels.length;

@@ -1843,3 +1843,28 @@ test('2.22.0: native sort helpers, heatmap scale and table color roles', () => {
     assert.ok(bodyFills.length >= 3);
     for (const rule of bodyFills) assert.doesNotMatch(rule, /background[^;]*!important/);
 });
+
+function loadHelperApi(names, extra = '') {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const store = new Map();
+    const sandbox = {
+        console: { ...console, error() {}, warn() {} }, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout: () => 0, clearTimeout() {},
+        localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+    };
+    sandbox.globalThis = sandbox;
+    require('node:vm').runInNewContext(source.replace('        init();', `globalThis.__api = { ${names.join(', ')}, ${extra} };`), sandbox);
+    return sandbox.__api;
+}
+
+test('2.23.0: heatmap toggle is persisted and neutral fields are skipped', () => {
+    const api = loadHelperApi(['HEATMAP_NEUTRAL_FIELDS', 'setHeatmapEnabled'], 'heat: () => analysisPrefs.heatmap');
+    api.setHeatmapEnabled(true);
+    assert.equal(api.heat(), true);
+    api.setHeatmapEnabled(false);
+    assert.equal(api.heat(), false);
+    assert.equal(api.HEATMAP_NEUTRAL_FIELDS.has('custom:total-parameters'), true);
+    assert.equal(api.HEATMAP_NEUTRAL_FIELDS.has('custom:cai'), false);
+});
