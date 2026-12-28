@@ -1868,3 +1868,19 @@ test('2.23.0: heatmap toggle is persisted and neutral fields are skipped', () =>
     assert.equal(api.HEATMAP_NEUTRAL_FIELDS.has('custom:total-parameters'), true);
     assert.equal(api.HEATMAP_NEUTRAL_FIELDS.has('custom:cai'), false);
 });
+
+test('2.24.0: a removed Active or Priority model can be restored at its old position', () => {
+    const api = loadHelperApi(['removeActiveModel', 'removePriorityModel'], `
+        set: (a, p) => { activeModels = a; priorityModels = p; },
+        get: () => JSON.stringify([activeModels.map((it) => it.model), priorityModels]),
+        captureUndo: () => { const out = []; showToast = (msg, type, ms, action) => out.push(action); return out; }`);
+    const undo = api.captureUndo();
+    api.set([{ model: 'A', variant: 'High' }, { model: 'B', variant: 'Max' }, { model: 'C', variant: 'Low' }], ['X', 'Y', 'Z']);
+    assert.equal(api.removeActiveModel('b', 'max'), true);
+    assert.equal(api.removePriorityModel('y'), true);
+    assert.equal(api.removePriorityModel('missing'), false);
+    assert.equal(api.get(), '[["A","C"],["X","Z"]]');
+    undo.forEach((action) => action.onClick());
+    undo.forEach((action) => action.onClick());
+    assert.equal(api.get(), '[["A","B","C"],["X","Y","Z"]]');
+});

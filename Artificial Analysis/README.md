@@ -1,4 +1,11 @@
-# Artificial Analysis Leaderboard Helper — 2.23.0
+# Artificial Analysis Leaderboard Helper — 2.24.0
+
+## 2.24.0 — Easier Clicking, Undo & Selectable Text
+
+- Row shortcut buttons and the header `★` are now 24 px.
+- Removing one Active or Priority model shows an **Undo** button that puts it back in its old position.
+- Active and Priority rows are dragged by the `⋮⋮` handle only, so table text can be selected and copied.
+- Fixed Active rows that could not be reordered by dragging when the same model was also a Priority model.
 
 ## 2.23.0 — Clearer Icons, Heatmap Toggle & Color Legend
 
