@@ -1,6 +1,6 @@
-# Artificial Analysis Leaderboard Helper — 2.16.1
+# Artificial Analysis Leaderboard Helper — 2.16.2
 
-This release adds **1-Click Device Pairing** for effortless multi-device config sync and streamlines the **Script updates** UI for public-repo native Tampermonkey updates, building on the compact single-row floating dock, tabbed Analysis drawer, Views, and Quick Command Palette (`Alt+Shift+K`).
+This release adds **1-Click Device Pairing** for effortless multi-device config sync, removes the redundant Tampermonkey Cloud Sync card from `Config` (keeping `GM_setValue` quietly as reliable local & multi-tab storage), and streamlines the **Script updates** UI for public-repo native Tampermonkey updates.
 
 ## 2.16.0 — 1-Click Device Pairing & Streamlined Public-Repo Updates
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.16.1
+// @version      2.16.2
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Priority Models, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -24,7 +24,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.16.1';
+        const SCRIPT_VERSION = '2.16.2';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -11246,34 +11246,6 @@ ${'<'}/script>
                               </div>`
                             : ''
                     }
-                    <div class="zk-card ${syncInfo.cloudSyncReady ? 'zk-card--accent' : ''}">
-                        <div class="zk-card__head">
-                            <span class="zk-card__title">Tampermonkey Cloud Sync</span>
-                            <span class="zk-badge ${syncInfo.cloudSyncReady ? 'zk-badge--success' : 'zk-badge--neutral'}">${syncInfo.cloudSyncReady ? 'GM Storage' : 'localStorage'}</span>
-                        </div>
-                        <div class="zk-hint">
-                            ${
-                                syncInfo.cloudSyncReady
-                                    ? `Settings are saved in Tampermonkey <code>GM_setValue</code> (${syncInfo.storedCount}/${syncInfo.totalKeys} keys stored${syncInfo.migratedCount > 0 ? `; migrated ${syncInfo.migratedCount} from localStorage` : ''}). Both this script and all settings sync automatically across devices when Tampermonkey Script Sync is enabled (works with private repos, no GitHub token needed).`
-                                    : 'Running in standalone / fallback mode using browser <code>localStorage</code>. Install via Tampermonkey to enable automatic GM Storage Cloud Sync.'
-                            }
-                        </div>
-                        ${
-                            syncInfo.cloudSyncReady
-                                ? `<div class="zk-row">
-                                    <button type="button" id="aa-cfg-gm-reload" class="zk-btn zk-btn--sm zk-btn--primary" title="Re-read settings from Tampermonkey GM storage without reloading the page">Reload from GM Storage</button>
-                                </div>
-                                <details>
-                                    <summary class="zk-hint" style="cursor:pointer;">How to enable cross-device sync in Tampermonkey</summary>
-                                    <ol class="zk-hint" style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px;">
-                                        <li>Open <strong>Tampermonkey Dashboard → Settings</strong> and set <strong>Config mode</strong> to <strong>Advanced</strong>.</li>
-                                        <li>Scroll to <strong>Script Sync</strong>, enable <strong>Enable Script Sync</strong>, and choose <strong>Google Drive</strong>, <strong>Dropbox</strong>, <strong>OneDrive</strong>, <strong>WebDAV</strong>, or <strong>Browser Sync</strong>.</li>
-                                        <li>Sign in with the same cloud account on your other devices — both the script and your config will stay synced automatically.</li>
-                                    </ol>
-                                </details>`
-                                : ''
-                        }
-                    </div>
                     <div class="zk-card">
                         <span class="zk-card__title">1. Export config</span>
                         <div class="zk-hint">
@@ -11466,27 +11438,6 @@ ${'<'}/script>
             });
             panel.querySelector('#aa-gh-download-script')?.addEventListener('click', () => {
                 installScriptUpdateFromGitHub({ downloadFile: true });
-            });
-
-            panel.querySelector('#aa-cfg-gm-reload')?.addEventListener('click', () => {
-                const prevConfig = exportUserConfigObject();
-                reloadStateFromStorage();
-                configPanelStatus = { ok: true, text: 'Reloaded settings from Tampermonkey GM Storage.' };
-                fullSync();
-                renderActivePanel();
-                showToast('Reloaded settings from GM Storage.', 'success', 8000, {
-                    label: 'Undo',
-                    onClick: () => {
-                        try {
-                            importUserConfigObject(prevConfig);
-                            configPanelStatus = { ok: true, text: 'Restored previous settings.' };
-                            fullSync();
-                            renderActivePanel();
-                        } catch {
-                            // ignore
-                        }
-                    },
-                });
             });
 
             panel.querySelector('#aa-cfg-download').addEventListener('click', () => {
