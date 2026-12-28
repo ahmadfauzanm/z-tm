@@ -1772,3 +1772,74 @@ test('2.21.2: Drawer render-key deduplication avoids redundant re-renders and de
     const k3 = api.getActivePanelRenderKey();
     assert.notEqual(k3, k1);
 });
+
+test('2.22.0: native sort helpers, heatmap scale and table color roles', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'aa-leaderboard-helper.user.js'), 'utf8');
+    const instrumented = source.replace('        init();', `
+        globalThis.__v2220Api = {
+            getActiveLiveNativeSort, updateAllNativeSortButtons, createHeatScale, refreshActivePanelIfStale,
+            setNativeSort: (idx, dir) => { nativeSortOrigColIdx = idx; nativeSortDir = dir; },
+            markPanelStaleWhileScrolling: () => { activePanel = 'priority'; lastRenderedPanelKey = 'old'; lastPanelScrollAt = Date.now(); },
+            hasPendingPanelRefresh: () => panelRefreshTimer !== null,
+        };
+    `);
+    const store = new Map();
+    const timers = [];
+    const sandbox = {
+        console, URL, URLSearchParams, TextEncoder, TextDecoder, btoa, atob,
+        setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout: () => {},
+        localStorage: {
+            getItem: (k) => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: (k) => store.delete(k),
+        },
+        location: { origin: 'https://artificialanalysis.ai', pathname: '/leaderboards/models', search: '', href: 'https://artificialanalysis.ai/leaderboards/models' },
+        window: {},
+        document: { createElement: () => ({ content: { firstElementChild: null }, set innerHTML(html) { this.content.firstElementChild = html; } }) },
+    };
+    sandbox.globalThis = sandbox;
+    require('node:vm').runInNewContext(instrumented, sandbox, { filename: 'aa-leaderboard-helper.user.js' });
+    const api = sandbox.__v2220Api;
+
+    // Both helpers crashed with a ReferenceError (use before declaration) since 2.19.0.
+    const makeTh = (label, svgClass, idx) => {
+        const svg = { getAttribute: () => svgClass, replaced: null, replaceWith(next) { this.replaced = next; } };
+        const btn = { querySelectorAll: () => [svg] };
+        return { svg, textContent: label, getAttribute: () => String(idx), querySelector: (sel) => (sel === 'button' ? btn : null) };
+    };
+    const ths = [
+        makeTh('Model', 'lucide lucide-arrow-up-down opacity-50', 0),
+        makeTh('Some metric', 'lucide lucide-arrow-down opacity-100', 1),
+    ];
+    const metricRow = { querySelectorAll: () => ths };
+    const table = { querySelector: (sel) => (sel === 'thead' ? { querySelectorAll: () => [{}, metricRow] } : null) };
+    const live = api.getActiveLiveNativeSort(table);
+    assert.equal(live.domIdx, 1);
+    assert.equal(live.dir, 'desc');
+    api.setNativeSort(1, 'asc');
+    api.updateAllNativeSortButtons(table);
+    assert.match(ths[0].svg.replaced, /lucide-arrow-up-down/);
+    assert.match(ths[1].svg.replaced, /lucide-arrow-up /);
+
+    // Heatmap scale: 0..1 where 1 is best; one outlier must not flatten the other values.
+    assert.equal(api.createHeatScale([5]), null);
+    assert.equal(api.createHeatScale([5, 5, 5]), null);
+    const up = api.createHeatScale([0, 50, 100]);
+    assert.deepEqual([up(0), up(50), up(100)], [0, 0.5, 1]);
+    const down = api.createHeatScale([0, 50, 100], true);
+    assert.deepEqual([down(0), down(100)], [1, 0]);
+    const skewed = api.createHeatScale([...Array.from({ length: 40 }, (_, i) => i), 100000]);
+    assert.ok(skewed(30) - skewed(10) > 0.4);
+    assert.equal(skewed(100000), 1);
+
+    // A refresh skipped while the user scrolls must be retried, otherwise the drawer stays stale.
+    api.markPanelStaleWhileScrolling();
+    api.refreshActivePanelIfStale();
+    assert.equal(api.hasPendingPanelRefresh(), true);
+    assert.equal(timers.at(-1).fn, api.refreshActivePanelIfStale);
+
+    // Body-cell fills with !important would hide the inline heatmap color.
+    const bodyFills = source.match(/table\[data-aa-helper-target\] tbody tr[^\r\n]*(?:zk-col-important|ATTRS\.activeRow\}="1"\] td) \{[^}]*\}/g) || [];
+    assert.ok(bodyFills.length >= 3);
+    for (const rule of bodyFills) assert.doesNotMatch(rule, /background[^;]*!important/);
+});
