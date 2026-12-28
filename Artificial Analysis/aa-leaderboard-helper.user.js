@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.21.2
+// @version      2.22.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.21.2';
+        const SCRIPT_VERSION = '2.22.0';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1239,6 +1239,14 @@
             return activeModels.some((it) => getActiveModelKey(it.model, it.variant) === key);
         }
 
+        function renderPriorityPanelNow() {
+            if (activePanel !== 'priority') return;
+            const content = document.getElementById('aa-helper-panel-content');
+            if (!content) return;
+            withPreservedFocus(content, () => renderPriorityPanel(content));
+            lastRenderedPanelKey = getActivePanelRenderKey();
+        }
+
         function toggleActiveModel(model, variant, { silentToast = false } = {}) {
             const cleanModel = cleanText(model);
             if (!cleanModel) return false;
@@ -1248,13 +1256,7 @@
             if (exists) {
                 activeModels = activeModels.filter((it) => getActiveModelKey(it.model, it.variant) !== key);
                 saveActiveModels();
-                if (activePanel === 'priority') {
-                    const content = document.getElementById('aa-helper-panel-content');
-                    if (content) {
-                        withPreservedFocus(content, () => renderPriorityPanel(content));
-                        lastRenderedPanelKey = getActivePanelRenderKey();
-                    }
-                }
+                renderPriorityPanelNow();
                 fullSync();
                 if (!silentToast) {
                     const vLbl = formatActiveVariantLabel(cleanVariant);
@@ -1268,10 +1270,7 @@
                 safeSetStorage(KEYS.activeEnabled, 'true');
             }
             saveActiveModels();
-            if (activePanel === 'priority') {
-                const content = document.getElementById('aa-helper-panel-content');
-                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
-            }
+            renderPriorityPanelNow();
             fullSync();
             if (!silentToast) {
                 const vLbl = formatActiveVariantLabel(cleanVariant);
@@ -1300,10 +1299,7 @@
                 safeSetStorage(KEYS.activeEnabled, 'true');
             }
             saveActiveModels();
-            if (activePanel === 'priority') {
-                const content = document.getElementById('aa-helper-panel-content');
-                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
-            }
+            renderPriorityPanelNow();
             fullSync();
             return { addedCount: toAdd.length, totalCount: activeModels.length };
         }
@@ -1354,10 +1350,7 @@
             next.splice(idx, 0, srcItem);
             activeModels = next;
             saveActiveModels();
-            if (activePanel === 'priority') {
-                const content = document.getElementById('aa-helper-panel-content');
-                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
-            }
+            renderPriorityPanelNow();
             fullSync();
         }
 
@@ -1368,10 +1361,7 @@
             next.splice(toIdx, 0, item);
             activeModels = next;
             saveActiveModels();
-            if (activePanel === 'priority') {
-                const content = document.getElementById('aa-helper-panel-content');
-                if (content) withPreservedFocus(content, () => renderPriorityPanel(content));
-            }
+            renderPriorityPanelNow();
             fullSync();
         }
 
@@ -2981,39 +2971,61 @@
                 body.aa-helper-hide-native table[data-aa-helper-target] tbody tr td:not(:first-child):not([${ATTRS.zakkiCol}]) {
                     display: none !important;
                 }
+                /*
+                 * Table color roles. Each meaning owns one channel, so they can be combined:
+                 *   Zakki group   = indigo header (never the body cells)
+                 *   Important ★   = amber column edges + bold values; faint amber fill only without heatmap
+                 *   Heatmap       = the cell fill (inline style, set by applyConditionalFormatting)
+                 *   Active ⚡      = green row bar + Model cell; faint green fill only without heatmap
+                 *   Priority      = amber row bar on the Model cell
+                 * Body fills must NOT use !important: it would hide the inline heatmap and the jump flash.
+                 */
+                table[data-aa-helper-target] {
+                    --zkt-group-bg: #eef2ff;
+                    --zkt-group-head: #f5f7ff;
+                    --zkt-group-line: #c7d2fe;
+                    --zkt-group-text: #312e81;
+                    --zkt-imp-fill: #fffbeb;
+                    --zkt-imp-fill-hover: #fef3c7;
+                    --zkt-imp-line: #fcd34d;
+                    --zkt-imp-strong: #d97706;
+                    --zkt-imp-text: #92400e;
+                    --zkt-active-fill: #f6fef9;
+                    --zkt-active-model: #ecfdf5;
+                    --zkt-active-line: #6ee7b7;
+                    --zkt-active-strong: #059669;
+                    --zkt-drop: #4f46e5;
+                }
                 th[${ATTRS.zakkiSuper}] {
-                    background: linear-gradient(180deg, #e0e7ff 0%, #eef2ff 100%) !important;
-                    color: #312e81 !important;
+                    background: var(--zkt-group-bg) !important;
+                    color: var(--zkt-group-text) !important;
                     font-weight: 700 !important;
-                    border-right: 1px solid #c7d2fe !important;
+                    border-right: 1px solid var(--zkt-group-line) !important;
                 }
                 th[${ATTRS.zakkiCol}] {
-                    background-color: #f5f7ff !important;
+                    background-color: var(--zkt-group-head) !important;
                     color: #1e293b !important;
                     border-right: 1px solid #e0e7ff !important;
                     position: relative;
                 }
                 th[${ATTRS.zakkiCol}].zk-col-important {
-                    background: linear-gradient(180deg, #fef3c7 0%, #fffbeb 100%) !important;
-                    color: #92400e !important;
-                    border-right: 1px solid #fde68a !important;
-                    border-bottom: 2px solid #f59e0b !important;
+                    background: var(--zkt-imp-fill-hover) !important;
+                    color: var(--zkt-imp-text) !important;
+                    border-right: 1px solid var(--zkt-imp-line) !important;
+                    border-bottom: 2px solid var(--zkt-imp-strong) !important;
                 }
                 table[data-aa-helper-target] tbody tr td[${ATTRS.zakkiCol}].zk-col-important {
-                    background-color: #fffbeb !important;
-                    box-shadow: inset 1px 0 0 #fde68a, inset -1px 0 0 #fde68a;
+                    background-color: var(--zkt-imp-fill);
+                    box-shadow: inset 1px 0 0 var(--zkt-imp-line), inset -1px 0 0 var(--zkt-imp-line);
+                    font-weight: 600;
                 }
                 table[data-aa-helper-target] tbody tr:hover td[${ATTRS.zakkiCol}].zk-col-important {
-                    background-color: #fef3c7 !important;
-                }
-                table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td[${ATTRS.zakkiCol}].zk-col-important {
-                    background-color: #ecfccb !important;
-                    box-shadow: inset 1px 0 0 #bef264, inset -1px 0 0 #bef264;
+                    background-color: var(--zkt-imp-fill-hover);
                 }
                 .zk-th-imp-btn {
                     position: absolute;
-                    top: 2px;
-                    right: 2px;
+                    top: 0;
+                    right: 0;
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
@@ -3040,7 +3052,13 @@
                 }
                 .zk-th-imp-btn.is-important {
                     background: #fef3c7;
-                    color: #d97706;
+                    color: #b45309;
+                }
+                .zk-th-imp-btn:focus-visible,
+                .aa-row-act-btn:focus-visible,
+                .aa-active-jump:focus-visible {
+                    outline: 2px solid #4f46e5;
+                    outline-offset: 1px;
                 }
                 .aa-zf-important.is-active {
                     background: #fef3c7 !important;
@@ -3112,29 +3130,29 @@
                     box-shadow: inset 0 -2px 0 0 #4f46e5;
                 }
                 table[data-aa-helper-target] tbody tr[${ATTRS.priorityRow}="1"] td:first-child {
-                    box-shadow: inset 3px 0 0 #d97706;
+                    box-shadow: inset 3px 0 0 var(--zkt-imp-strong);
                 }
                 table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td {
-                    background-color: #f0fdf4 !important;
+                    background-color: var(--zkt-active-fill);
                 }
                 table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"] td:first-child {
-                    box-shadow: inset 3px 0 0 #059669;
-                    background-color: #ecfdf5 !important;
+                    box-shadow: inset 3px 0 0 var(--zkt-active-strong);
+                    background-color: var(--zkt-active-model);
                 }
-                table[data-aa-helper-target] tbody tr[${ATTRS.activeRow}="1"]:last-of-type td {
-                    border-bottom: 2px solid #a7f3d0;
+                table[data-aa-helper-target] tbody tr.aa-active-last td {
+                    border-bottom: 2px solid var(--zkt-active-line);
                 }
                 table[data-aa-helper-target] tbody tr.aa-table-dnd-over-top td {
-                    box-shadow: inset 0 2px 0 0 #4f46e5 !important;
+                    box-shadow: inset 0 2px 0 0 var(--zkt-drop) !important;
                 }
                 table[data-aa-helper-target] tbody tr.aa-table-dnd-over-bottom td {
-                    box-shadow: inset 0 -2px 0 0 #4f46e5 !important;
+                    box-shadow: inset 0 -2px 0 0 var(--zkt-drop) !important;
                 }
                 table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}].aa-col-dnd-over-left {
-                    box-shadow: inset 3px 0 0 0 #4f46e5 !important;
+                    box-shadow: inset 3px 0 0 0 var(--zkt-drop) !important;
                 }
                 table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}].aa-col-dnd-over-right {
-                    box-shadow: inset -3px 0 0 0 #4f46e5 !important;
+                    box-shadow: inset -3px 0 0 0 var(--zkt-drop) !important;
                 }
                 table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}][draggable="true"] {
                     cursor: grab;
@@ -7470,8 +7488,8 @@
                 } else if (anchorAfter.nextElementSibling !== td) {
                     tr.insertBefore(td, anchorAfter.nextElementSibling);
                 }
-                if (td.className !== desiredClass) td.className = desiredClass;
-                td.classList.toggle('zk-col-important', isFieldImportant(f.id));
+                const cellClass = isFieldImportant(f.id) ? `${desiredClass} zk-col-important` : desiredClass;
+                if (td.className !== cellClass) td.className = cellClass;
                 applyFieldWidth(td, f);
 
                 if (expParent) {
@@ -7661,17 +7679,7 @@
             const nativeThs = Array.from(metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`));
             for (let idx = 0; idx < nativeThs.length; idx++) {
                 const th = nativeThs[idx];
-                const isImp = isFieldImportant(colId);
-            th.classList.toggle('zk-col-important', isImp);
-            const impBtn = th.querySelector('.zk-th-imp-btn');
-            if (impBtn) {
-                impBtn.classList.toggle('is-important', isImp);
-                impBtn.setAttribute('aria-pressed', isImp ? 'true' : 'false');
-                impBtn.title = isImp ? 'Remove important highlight' : 'Highlight column data as important';
-                const impSvg = impBtn.querySelector('svg');
-                if (impSvg) impSvg.setAttribute('fill', isImp ? 'currentColor' : 'none');
-            }
-            const btn = th.querySelector('.zk-th-btn') || th.querySelector('button');
+                const btn = th.querySelector('button');
                 if (!btn) continue;
                 const svgs = Array.from(btn.querySelectorAll('svg'));
                 const activeSvg = svgs.find((s) => {
@@ -8674,7 +8682,7 @@
                             e.preventDefault();
                             e.stopPropagation();
                             if (tableDragJustEnded) return;
-                            scrollToRowByKey(modelName);
+                            if (!scrollToRowByKey(JSON.stringify([modelName, effectiveVariant]))) scrollToRowByKey(modelName);
                         });
                         wrap.appendChild(jumpBtn);
                         firstTd.appendChild(wrap);
@@ -8747,6 +8755,7 @@
                     frag.appendChild(activeTr);
                 }
                 if (frag.childNodes.length > 0) {
+                    frag.lastElementChild.classList.add('aa-active-last');
                     tbody.insertBefore(frag, tbody.firstChild);
                 }
             });
@@ -9586,17 +9595,7 @@
             if (!metricRow) return;
             metricRow.querySelectorAll(`th:not([${ATTRS.zakkiCol}])`).forEach((th) => {
                 const origIdx = parseInt(th.getAttribute(ATTRS.origColIdx) || '-1', 10);
-                const isImp = isFieldImportant(colId);
-            th.classList.toggle('zk-col-important', isImp);
-            const impBtn = th.querySelector('.zk-th-imp-btn');
-            if (impBtn) {
-                impBtn.classList.toggle('is-important', isImp);
-                impBtn.setAttribute('aria-pressed', isImp ? 'true' : 'false');
-                impBtn.title = isImp ? 'Remove important highlight' : 'Highlight column data as important';
-                const impSvg = impBtn.querySelector('svg');
-                if (impSvg) impSvg.setAttribute('fill', isImp ? 'currentColor' : 'none');
-            }
-            const btn = th.querySelector('.zk-th-btn') || th.querySelector('button');
+                const btn = th.querySelector('button');
                 if (!btn) return;
                 const dir = origIdx === nativeSortOrigColIdx ? nativeSortDir : null;
                 const svgs = btn.querySelectorAll('svg');
@@ -10464,7 +10463,9 @@ ${'<'}/script>
                         analysisPrefs,
                         filterCounts.visible,
                         filterCounts.total,
-                        comparisonKeys.size,
+                        Array.from(comparisonKeys),
+                        rowDataCache.size,
+                        parameterStore.size,
                         codingAgentsStatus,
                         chartSelectedKey,
                         selectedHistorySnapshotId,
@@ -13993,6 +13994,24 @@ ${'<'}/script>
             return false;
         }
 
+        // Returns 0..1 per value (1 = best). With enough data the scale spans the 5th–95th percentile,
+        // so one extreme outlier cannot flatten every other cell to the same shade.
+        function createHeatScale(values, lowerBetter = false) {
+            const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+            if (sorted.length < 2 || sorted[0] === sorted[sorted.length - 1]) return null;
+            let lo = sorted[0];
+            let hi = sorted[sorted.length - 1];
+            if (sorted.length >= 20) {
+                const pLo = sorted[Math.floor((sorted.length - 1) * 0.05)];
+                const pHi = sorted[Math.ceil((sorted.length - 1) * 0.95)];
+                if (pHi > pLo) { lo = pLo; hi = pHi; }
+            }
+            return (value) => {
+                const ratio = Math.max(0, Math.min(1, (value - lo) / (hi - lo)));
+                return lowerBetter ? 1 - ratio : ratio;
+            };
+        }
+
         function applyConditionalFormatting(table) {
             if (!table) return;
             const byField = new Map();
@@ -14005,15 +14024,12 @@ ${'<'}/script>
                 for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
                 if (!analysisPrefs.heatmap || id === 'custom:release-date' || id === 'custom:creator-country' || id === 'native:actions' || id === 'native:isOpenWeights') continue;
                 const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
-                if (!valid.length) continue;
-                const min = valid.reduce((a,c) => Math.min(a,c.value), Infinity);
-                const max = valid.reduce((a,c) => Math.max(a,c.value), -Infinity);
-                if (max === min) continue;
-                const lowerBetter = isLowerBetterField(id);
+                // Active rows are copies of rows below: color them, but do not count them twice in the scale.
+                const source = valid.filter((cell) => !cell.td.closest(`tr[${ATTRS.activeRow}]`));
+                const heat = createHeatScale((source.length ? source : valid).map((cell) => cell.value), isLowerBetterField(id));
+                if (!heat) continue;
                 for (const cell of valid) {
-                    const ratio = (cell.value - min) / (max - min);
-                    const intensity = lowerBetter ? 1 - ratio : ratio;
-                    cell.td.style.backgroundColor = 'rgba(79,70,229,' + (0.05 + 0.21 * intensity).toFixed(3) + ')';
+                    cell.td.style.backgroundColor = 'rgba(79,70,229,' + (0.05 + 0.21 * heat(cell.value)).toFixed(3) + ')';
                 }
             }
         }
@@ -16258,6 +16274,36 @@ ${'<'}/script>
             });
         }
 
+        let panelRefreshTimer = null;
+
+        function refreshActivePanelIfStale() {
+            clearTimeout(panelRefreshTimer);
+            panelRefreshTimer = null;
+            if (!activePanel || activePanel === 'snapshot-export' || getActivePanelRenderKey() === lastRenderedPanelKey) return;
+            if (
+                draggedZakkiFieldId ||
+                draggedPriorityModel ||
+                draggedActiveKey ||
+                isPointerDownInPanel ||
+                Date.now() - lastPanelScrollAt < 600
+            ) {
+                // Do not rebuild under the user's hand, but retry afterwards so the drawer never stays stale.
+                panelRefreshTimer = setTimeout(refreshActivePanelIfStale, 650);
+                return;
+            }
+            const panel = document.getElementById('aa-helper-panel');
+            const activeEl = document.activeElement;
+            const tag = activeEl ? activeEl.tagName : '';
+            const isInteractingInPanel =
+                panel &&
+                activeEl &&
+                panel.contains(activeEl) &&
+                (tag === 'TEXTAREA' ||
+                    tag === 'SELECT' ||
+                    (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase())));
+            if (!isInteractingInPanel) renderActivePanel();
+        }
+
         async function syncOnce() {
             const table = getTable();
             if (!table || !isReactHydrated(table)) return;
@@ -16302,29 +16348,7 @@ ${'<'}/script>
                 syncActiveRows(table);
                 syncRowControls(table);
                 applyConditionalFormatting(table);
-                if (
-                    activePanel &&
-                    !draggedZakkiFieldId &&
-                    !draggedPriorityModel &&
-                    !draggedActiveKey &&
-                    !isPointerDownInPanel &&
-                    Date.now() - lastPanelScrollAt >= 600
-                ) {
-                    const panel = document.getElementById('aa-helper-panel');
-                    const activeEl = document.activeElement;
-                    const tag = activeEl ? activeEl.tagName : '';
-                    const isInteractingInPanel =
-                        panel &&
-                        activeEl &&
-                        panel.contains(activeEl) &&
-                        (tag === 'TEXTAREA' ||
-                            tag === 'SELECT' ||
-                            (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((activeEl.type || '').toLowerCase())));
-                    const nextKey = getActivePanelRenderKey();
-                    if (!isInteractingInPanel && activePanel !== 'snapshot-export' && nextKey !== lastRenderedPanelKey) {
-                        renderActivePanel();
-                    }
-                }
+                refreshActivePanelIfStale();
                 updateFloatingUI();
             } catch (err) {
                 console.error('[AA Helper v2] fullSync error:', err);
@@ -16863,7 +16887,7 @@ ${'<'}/script>
                 tableListenerController?.abort();
                 stopBootPolling();
                 stopActivation();
-                for (const timer of [bodyObsTimer, updateCheckTimer, remoteTabSyncTimer, syncTimer, autoPushDebounceTimer]) clearTimeout(timer);
+                for (const timer of [bodyObsTimer, updateCheckTimer, remoteTabSyncTimer, syncTimer, autoPushDebounceTimer, panelRefreshTimer]) clearTimeout(timer);
                 if (typeof GM_removeValueChangeListener === 'function') {
                     for (const id of gmListenerIds) {
                         try { GM_removeValueChangeListener(id); } catch { /* manager already detached */ }

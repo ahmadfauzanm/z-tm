@@ -1,4 +1,15 @@
-# Artificial Analysis Leaderboard Helper — 2.21.2
+# Artificial Analysis Leaderboard Helper — 2.22.0
+
+## 2.22.0 — Sync Crash Fix, Readable Table Colors & No More Stale Drawer
+
+- **Fixed a sync crash when a model is expanded (since 2.19.0):** the sync stopped with `Cannot access 'colId' before initialization`, so Active rows disappeared. The same faulty code also broke header sorting in exported interactive HTML files.
+- **Table colors now have one role each and can be combined:**
+  - `★ Important` = amber column edges and bold values, `Heatmap` = cell fill, `⚡ Active` = green row bar and Model cell, `Priority` = amber row bar.
+  - The heatmap is no longer hidden on Important columns and Active rows, and the extra lime color for Active + Important cells is gone.
+  - With 20 or more values the heatmap uses the 5th–95th percentile range, so one outlier no longer flattens the column. Active rows are not counted twice.
+  - The divider below the Active rows is visible again.
+- **Fixed a stale open drawer (since 2.21.2):** a refresh that is skipped while you scroll or drag is now retried afterwards.
+- Jumping from an Active row goes to the exact reasoning variant when that row is visible, and the table shortcut buttons show a keyboard focus outline.
 
 ## 2.21.2 — Root Fix for Drawer Random Scroll-to-Top Bugs
 
