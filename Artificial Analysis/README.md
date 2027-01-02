@@ -1,4 +1,10 @@
-# Artificial Analysis Leaderboard Helper — 2.25.1
+# Artificial Analysis Leaderboard Helper — 2.26.0
+
+## 2.26.0 — External Leaderboards (Intelligence.ai & Arena.ai)
+
+- **Intelligence.ai (DesignArena) columns (`@connect intelligence.ai`):** Added lazy-fetched Code & Office leaderboards (Human Intelligence Index, DesignArena Agentic/HTML, Website, Frontend, Fullstack, Game & Mobile Dev, 3D & Art/SVG, Office Slides/Spreadsheet/PDF) plus Website, SVG, and Slides micro subcategories in **Fields → Intelligence.ai (DesignArena)** with 6-hour local caching and manual refresh.
+- **Arena.ai (LMArena) cross-tab sync (`@match https://arena.ai/leaderboard*`, `@connect arena.ai`):** Added a lightweight floating sync bridge on `arena.ai/leaderboard*` that captures visible leaderboard tables (and sweeps visible subcategory tabs on demand) into shared GM Storage, automatically updating WebDev Frontend, Text, Code, Vision, Search, and dynamically discovered boards on Artificial Analysis.
+- **Full integration across helper features:** External columns support smart model/variant matching (rejecting effort and reasoning/non-reasoning mismatches), sorting, numeric filtering, relative-value heatmap, Command Palette (`Alt+Shift+K`), Excel (`.xlsx`) numeric formatting, and Interactive HTML snapshot serialization.
 
 ## 2.25.1 — Scrollable Active Rows by Default & Bug Fixes
 

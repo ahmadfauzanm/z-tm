@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.25.1
-// @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
+// @version      2.26.0
+// @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset, Intelligence.ai / DesignArena Code & Office boards + micro subcategories, Arena.ai WebDev Frontend & LLM boards via cross-tab sync), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
+// @match        https://arena.ai/leaderboard*
 // @updateURL    https://raw.githubusercontent.com/ahmadfauzanm/z-tm/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ahmadfauzanm/z-tm/main/Artificial%20Analysis/aa-leaderboard-helper.user.js
 // @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
@@ -18,6 +19,8 @@
 // @grant        unsafeWindow
 // @connect      api.github.com
 // @connect      raw.githubusercontent.com
+// @connect      intelligence.ai
+// @connect      arena.ai
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -25,7 +28,8 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.25.1';
+        const SCRIPT_VERSION = '2.26.0';
+        const ARENA_SHARED_STORE_KEY = 'aa_helper_v2_arena_store_v1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -497,9 +501,231 @@
             });
         });
 
+        // ---------------------------------------------------------------------
+        // External Leaderboard Field Catalogs (Intelligence.ai & Arena.ai)
+        // ---------------------------------------------------------------------
+
+        const INTEL_WEBSITE_SUBS = [
+            ['general-purpose', 'General Purpose'],
+            ['landing-page', 'Landing Page'],
+            ['portfolio', 'Portfolio'],
+            ['social-media', 'Social Media'],
+            ['productivity', 'Productivity'],
+            ['blog', 'Blog'],
+            ['corporate', 'Corporate'],
+            ['dashboard', 'Dashboard'],
+            ['e-commerce', 'E-Commerce'],
+            ['education', 'Education'],
+        ];
+
+        const INTEL_SVG_SUBS = [
+            ['symbol', 'Symbol'],
+            ['wordmark', 'Wordmark'],
+            ['monogram', 'Monogram'],
+            ['badge', 'Badge'],
+            ['icons', 'Icons'],
+            ['illustrations', 'Illustrations'],
+            ['marketing', 'Marketing'],
+            ['brand-systems', 'Brand Systems'],
+            ['other', 'Other'],
+        ];
+
+        const INTEL_SLIDES_SUBS = [
+            ['corporate', 'Corporate'],
+            ['educational', 'Educational'],
+            ['portfolio', 'Portfolio'],
+            ['technical', 'Technical'],
+            ['social-media', 'Social Media'],
+            ['medical', 'Medical'],
+            ['marketing', 'Marketing'],
+            ['general-purpose', 'General Purpose'],
+        ];
+
+        const INTEL_FIELDS = [
+            // Overall
+            { id: 'intel:hii', kind: 'intel', group: 'Overall', label: 'Intel: Human Intelligence (HII)', subLabel: '', arenaType: 'models', category: 'human-intelligence-index', isScore100: true, tooltip: 'Intelligence.ai Human Intelligence Index (HII, 0–100 scale anchored at 50)', minWidth: '140px', bold: true },
+            { id: 'intel:overall-agentic', kind: 'intel', group: 'Overall', label: 'Intel: DesignArena (Agentic)', subLabel: 'Elo', arenaType: 'agents', category: 'overall-agentic', tooltip: 'Intelligence.ai DesignArena Overall Agentic composite Elo', minWidth: '140px', bold: true },
+            { id: 'intel:overall-html', kind: 'intel', group: 'Overall', label: 'Intel: DesignArena (HTML)', subLabel: 'Elo', arenaType: 'models', category: 'allcategories', tooltip: 'Intelligence.ai DesignArena Overall HTML (Non-Agentic) composite Elo', minWidth: '140px', bold: true },
+
+            // Website & Code Web
+            { id: 'intel:website', kind: 'intel', group: 'Website', label: 'Intel Website: HTML', subLabel: 'Elo', arenaType: 'models', category: 'website', tooltip: 'Intelligence.ai Website (HTML, Non-Agentic) Elo', minWidth: '130px', bold: false },
+            { id: 'intel:webapps', kind: 'intel', group: 'Website', label: 'Intel Website: Frontend', subLabel: 'Elo', arenaType: 'agents', category: 'agon_webapps', tooltip: 'Intelligence.ai Website (Frontend, Agentic) Elo', minWidth: '130px', bold: false },
+            { id: 'intel:fullstack', kind: 'intel', group: 'Website', label: 'Intel Website: Fullstack', subLabel: 'Elo', arenaType: 'agents', category: 'fullstack', tooltip: 'Intelligence.ai Website (Fullstack, Agentic) Elo', minWidth: '130px', bold: false },
+            { id: 'intel:image-to-html', kind: 'intel', group: 'Website', label: 'Intel Website: Image to HTML', subLabel: 'Elo', arenaType: 'models', category: 'website', inputModality: 'image', tooltip: 'Intelligence.ai Image to HTML (Website, Image input) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:video-to-website', kind: 'intel', group: 'Website', label: 'Intel Website: Video to Web', subLabel: 'Elo', arenaType: 'models', category: 'website', inputModality: 'video', tooltip: 'Intelligence.ai Video to Website (Website, Video input) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:image-to-frontend', kind: 'intel', group: 'Website', label: 'Intel Website: Image to FE', subLabel: 'Elo', arenaType: 'agents', category: 'agon_webapps', inputModality: 'image', tooltip: 'Intelligence.ai Image to Frontend (Agentic, Image input) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:uicomponent', kind: 'intel', group: 'Website', label: 'Intel Website: UI Component', subLabel: 'Elo', arenaType: 'models', category: 'uicomponent', tooltip: 'Intelligence.ai UI Component (HTML, Non-Agentic) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:dataviz', kind: 'intel', group: 'Website', label: 'Intel Website: Data Viz', subLabel: 'Elo', arenaType: 'models', category: 'dataviz', tooltip: 'Intelligence.ai Data Visualization (HTML, Non-Agentic) Elo', minWidth: '130px', bold: false },
+
+            // Website Micro Subcategories
+            ...INTEL_WEBSITE_SUBS.map(([slug, title]) => ({
+                id: `intel:website:${slug}`,
+                kind: 'intel',
+                group: 'Website Sub',
+                label: `Intel Web: ${title}`,
+                subLabel: 'Elo',
+                arenaType: 'models',
+                category: 'website',
+                subcategory: slug,
+                tooltip: `Intelligence.ai Website (HTML) subcategory: ${title} Elo`,
+                minWidth: '130px',
+                bold: false,
+            })),
+
+            // Game & Mobile Dev
+            { id: 'intel:gamedev', kind: 'intel', group: 'Game & Mobile', label: 'Intel Game: HTML', subLabel: 'Elo', arenaType: 'models', category: 'gamedev', tooltip: 'Intelligence.ai Game Dev (HTML, Non-Agentic) Elo', minWidth: '125px', bold: false },
+            { id: 'intel:agentic-gamedev', kind: 'intel', group: 'Game & Mobile', label: 'Intel Game: Three.js', subLabel: 'Elo', arenaType: 'agents', category: 'agentic_gamedev', tooltip: 'Intelligence.ai Game Dev (Three.js, Agentic) Elo', minWidth: '130px', bold: false },
+            { id: 'intel:godot', kind: 'intel', group: 'Game & Mobile', label: 'Intel Game: Godot', subLabel: 'Elo', arenaType: 'agents', category: 'agon_godot', tooltip: 'Intelligence.ai Game Dev (Godot, Agentic) Elo', minWidth: '125px', bold: false },
+            { id: 'intel:mobileapps', kind: 'intel', group: 'Game & Mobile', label: 'Intel Mobile: React Native', subLabel: 'Elo', arenaType: 'agents', category: 'mobileapps', tooltip: 'Intelligence.ai Mobile Dev (React Native) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:nativeapps', kind: 'intel', group: 'Game & Mobile', label: 'Intel Mobile: Android Kotlin', subLabel: 'Elo', arenaType: 'agents', category: 'nativeapps', tooltip: 'Intelligence.ai Mobile Dev (Android Kotlin) Elo', minWidth: '140px', bold: false },
+
+            // 3D & Art/SVG
+            { id: 'intel:3d', kind: 'intel', group: '3D & Art', label: 'Intel 3D: HTML', subLabel: 'Elo', arenaType: 'models', category: '3d', tooltip: 'Intelligence.ai 3D Design (HTML, Non-Agentic) Elo', minWidth: '120px', bold: false },
+            { id: 'intel:blender', kind: 'intel', group: '3D & Art', label: 'Intel 3D: Blender', subLabel: 'Elo', arenaType: 'agents', category: 'agon_blender', tooltip: 'Intelligence.ai 3D Design (Blender) Elo', minWidth: '125px', bold: false },
+            { id: 'intel:svg', kind: 'intel', group: '3D & Art', label: 'Intel Art: SVG', subLabel: 'Elo', arenaType: 'models', category: 'svg', tooltip: 'Intelligence.ai SVG Overall Elo', minWidth: '120px', bold: false },
+            { id: 'intel:ascii', kind: 'intel', group: '3D & Art', label: 'Intel Art: ASCII', subLabel: 'Elo', arenaType: 'models', category: 'ascii', tooltip: 'Intelligence.ai ASCII Art Elo', minWidth: '120px', bold: false },
+            { id: 'intel:code-video', kind: 'intel', group: '3D & Art', label: 'Intel Art: Code to Video', subLabel: 'Elo', arenaType: 'agents', category: 'agon_code_video', tooltip: 'Intelligence.ai Code to Video Elo', minWidth: '135px', bold: false },
+
+            // SVG Micro Subcategories
+            ...INTEL_SVG_SUBS.map(([slug, title]) => ({
+                id: `intel:svg:${slug}`,
+                kind: 'intel',
+                group: 'SVG Sub',
+                label: `Intel SVG: ${title}`,
+                subLabel: 'Elo',
+                arenaType: 'models',
+                category: 'svg',
+                subcategory: slug,
+                tooltip: `Intelligence.ai SVG subcategory: ${title} Elo`,
+                minWidth: '125px',
+                bold: false,
+            })),
+
+            // Office
+            { id: 'intel:slides-pptx', kind: 'intel', group: 'Office', label: 'Intel Office: Slides (PPTX)', subLabel: 'Elo', arenaType: 'agents', category: 'agon_slides', tooltip: 'Intelligence.ai Slides (Python-PPTX) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:slides-html', kind: 'intel', group: 'Office', label: 'Intel Office: Slides (HTML)', subLabel: 'Elo', arenaType: 'agents', category: 'agon_slides_html', tooltip: 'Intelligence.ai Slides (HTML) Elo', minWidth: '135px', bold: false },
+            { id: 'intel:spreadsheet', kind: 'intel', group: 'Office', label: 'Intel Office: Spreadsheet', subLabel: 'Elo', arenaType: 'agents', category: 'spreadsheet', tooltip: 'Intelligence.ai Spreadsheet Elo', minWidth: '135px', bold: false },
+            { id: 'intel:pdf', kind: 'intel', group: 'Office', label: 'Intel Office: PDF', subLabel: 'Elo', arenaType: 'agents', category: 'agon_pdf', tooltip: 'Intelligence.ai PDF Elo', minWidth: '120px', bold: false },
+
+            // Slides Micro Subcategories (PPTX & HTML)
+            ...INTEL_SLIDES_SUBS.map(([slug, title]) => ({
+                id: `intel:slides-pptx:${slug}`,
+                kind: 'intel',
+                group: 'Slides Sub',
+                label: `Intel PPTX: ${title}`,
+                subLabel: 'Elo',
+                arenaType: 'agents',
+                category: 'agon_slides',
+                subcategory: slug,
+                tooltip: `Intelligence.ai Slides (Python-PPTX) subcategory: ${title} Elo`,
+                minWidth: '130px',
+                bold: false,
+            })),
+            ...INTEL_SLIDES_SUBS.map(([slug, title]) => ({
+                id: `intel:slides-html:${slug}`,
+                kind: 'intel',
+                group: 'Slides Sub',
+                label: `Intel Slides HTML: ${title}`,
+                subLabel: 'Elo',
+                arenaType: 'agents',
+                category: 'agon_slides_html',
+                subcategory: slug,
+                tooltip: `Intelligence.ai Slides (HTML) subcategory: ${title} Elo`,
+                minWidth: '135px',
+                bold: false,
+            })),
+        ];
+
+        const INTEL_FIELD_MAP = new Map(INTEL_FIELDS.map((f) => [f.id, f]));
+        const INTEL_GROUP_ORDER = ['Overall', 'Website', 'Website Sub', 'Game & Mobile', '3D & Art', 'SVG Sub', 'Office', 'Slides Sub'];
+
+        const BASE_ARENA_FIELDS = [
+            // WebDev Frontend (arena.ai/leaderboard/code/webdev/frontend)
+            { id: 'arena:code/webdev/frontend:overall', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'overall', label: 'Arena WebDev: Overall', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Overall Elo (synced via arena.ai tab)', minWidth: '135px', bold: true },
+            { id: 'arena:code/webdev/frontend:3d', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: '3d', label: 'Arena WebDev: 3D', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — 3D Elo', minWidth: '125px', bold: false },
+            { id: 'arena:code/webdev/frontend:fullstack', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'fullstack', label: 'Arena WebDev: Fullstack', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Fullstack Elo', minWidth: '135px', bold: false },
+            { id: 'arena:code/webdev/frontend:html', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'html', label: 'Arena WebDev: HTML', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — HTML Elo', minWidth: '125px', bold: false },
+            { id: 'arena:code/webdev/frontend:react', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'react', label: 'Arena WebDev: React', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — React Elo', minWidth: '125px', bold: false },
+            { id: 'arena:code/webdev/frontend:css', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'css', label: 'Arena WebDev: CSS', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — CSS Elo', minWidth: '120px', bold: false },
+            { id: 'arena:code/webdev/frontend:javascript', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'javascript', label: 'Arena WebDev: JavaScript', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — JavaScript Elo', minWidth: '135px', bold: false },
+            { id: 'arena:code/webdev/frontend:svg', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'svg', label: 'Arena WebDev: SVG', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — SVG Elo', minWidth: '120px', bold: false },
+            { id: 'arena:code/webdev/frontend:animation', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'animation', label: 'Arena WebDev: Animation', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Animation Elo', minWidth: '135px', bold: false },
+            { id: 'arena:code/webdev/frontend:dashboard', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'dashboard', label: 'Arena WebDev: Dashboard', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Dashboard Elo', minWidth: '135px', bold: false },
+            { id: 'arena:code/webdev/frontend:game', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'game', label: 'Arena WebDev: Game', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Game Elo', minWidth: '125px', bold: false },
+            { id: 'arena:code/webdev/frontend:landing-page', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'landing-page', label: 'Arena WebDev: Landing Page', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Landing Page Elo', minWidth: '140px', bold: false },
+            { id: 'arena:code/webdev/frontend:visualization', kind: 'arena', group: 'WebDev Frontend', boardSlug: 'code/webdev/frontend', subSlug: 'visualization', label: 'Arena WebDev: Visualization', subLabel: 'Elo', tooltip: 'Arena.ai WebDev Frontend — Visualization Elo', minWidth: '140px', bold: false },
+
+            // Other Arena LLM Boards
+            { id: 'arena:text:overall', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'overall', label: 'Arena Text: Overall', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Overall Elo', minWidth: '130px', bold: true },
+            { id: 'arena:text:hard-prompts', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'hard-prompts', label: 'Arena Text: Hard Prompts', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Hard Prompts Elo', minWidth: '135px', bold: false },
+            { id: 'arena:text:coding', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'coding', label: 'Arena Text: Coding', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Coding Elo', minWidth: '125px', bold: false },
+            { id: 'arena:text:math', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'math', label: 'Arena Text: Math', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Math Elo', minWidth: '120px', bold: false },
+            { id: 'arena:text:creative-writing', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'creative-writing', label: 'Arena Text: Creative Writing', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Creative Writing Elo', minWidth: '140px', bold: false },
+            { id: 'arena:text:instruction-following', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'instruction-following', label: 'Arena Text: Instr. Following', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Instruction Following Elo', minWidth: '140px', bold: false },
+            { id: 'arena:text:longer-query', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'longer-query', label: 'Arena Text: Longer Query', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Longer Query Elo', minWidth: '135px', bold: false },
+            { id: 'arena:text:multi-turn', kind: 'arena', group: 'LLM Arenas', boardSlug: 'text', subSlug: 'multi-turn', label: 'Arena Text: Multi-Turn', subLabel: 'Elo', tooltip: 'Arena.ai Text Leaderboard — Multi-Turn Elo', minWidth: '130px', bold: false },
+            { id: 'arena:code:overall', kind: 'arena', group: 'LLM Arenas', boardSlug: 'code', subSlug: 'overall', label: 'Arena Code: Overall', subLabel: 'Elo', tooltip: 'Arena.ai Code Leaderboard — Overall Elo', minWidth: '130px', bold: true },
+            { id: 'arena:code/webdev:overall', kind: 'arena', group: 'LLM Arenas', boardSlug: 'code/webdev', subSlug: 'overall', label: 'Arena WebDev (Root)', subLabel: 'Elo', tooltip: 'Arena.ai Code/WebDev Root Leaderboard Elo', minWidth: '135px', bold: false },
+            { id: 'arena:vision:overall', kind: 'arena', group: 'LLM Arenas', boardSlug: 'vision', subSlug: 'overall', label: 'Arena Vision: Overall', subLabel: 'Elo', tooltip: 'Arena.ai Vision Leaderboard — Overall Elo', minWidth: '130px', bold: false },
+            { id: 'arena:search:overall', kind: 'arena', group: 'LLM Arenas', boardSlug: 'search', subSlug: 'overall', label: 'Arena Search: Overall', subLabel: 'Elo', tooltip: 'Arena.ai Search Leaderboard — Overall Elo', minWidth: '130px', bold: false },
+        ];
+
+        const arenaFieldCatalog = new Map();
+        BASE_ARENA_FIELDS.forEach((af) => arenaFieldCatalog.set(af.id, af));
+
+        function formatArenaBoardTitle(boardSlug, subSlug, rawBoardTitle = '', rawSubTitle = '') {
+            const niceBoard = rawBoardTitle || boardSlug.split('/').map((s) => s.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())).join(' / ');
+            const niceSub = rawSubTitle || subSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+            if (/^code\/webdev\/frontend$/i.test(boardSlug)) return `Arena WebDev: ${niceSub}`;
+            return `Arena ${niceBoard}: ${niceSub}`;
+        }
+
+        function registerDynamicArenaField(fieldId, meta = {}) {
+            if (!fieldId || !fieldId.startsWith('arena:')) return null;
+            if (arenaFieldCatalog.has(fieldId)) return arenaFieldCatalog.get(fieldId);
+            const rest = fieldId.slice(6);
+            const sep = rest.lastIndexOf(':');
+            const boardSlug = meta.boardSlug || (sep >= 0 ? rest.slice(0, sep) : rest) || 'general';
+            const subSlug = meta.subSlug || (sep >= 0 ? rest.slice(sep + 1) : 'overall') || 'overall';
+            const group =
+                meta.group ||
+                (/^code\/webdev\/frontend/i.test(boardSlug)
+                    ? 'WebDev Frontend'
+                    : /^(text|code|vision|search)\b/i.test(boardSlug)
+                      ? 'LLM Arenas'
+                      : 'Discovered');
+            const label = meta.label || formatArenaBoardTitle(boardSlug, subSlug, meta.boardTitle, meta.subTitle);
+            const entry = {
+                id: fieldId,
+                kind: 'arena',
+                group,
+                boardSlug,
+                subSlug,
+                label,
+                subLabel: 'Elo',
+                tooltip: `Arena.ai ${boardSlug} — ${subSlug} Elo (auto-synced from arena.ai)`,
+                minWidth: '130px',
+                bold: subSlug === 'overall',
+                dynamic: true,
+            };
+            arenaFieldCatalog.set(fieldId, entry);
+            if (typeof zakkiFieldsConfig !== 'undefined' && zakkiFieldsConfig && Array.isArray(zakkiFieldsConfig.order) && !zakkiFieldsConfig.order.includes(fieldId)) {
+                zakkiFieldsConfig.order.push(fieldId);
+            }
+            return entry;
+        }
+
+        function getAllArenaFields() {
+            return Array.from(arenaFieldCatalog.values());
+        }
+
         function getFieldMeta(fieldId) {
+            if (!fieldId || typeof fieldId !== 'string') return null;
             const customHit = CUSTOM_FIELDS.find((f) => f.id === fieldId);
             if (customHit) return customHit;
+            if (INTEL_FIELD_MAP.has(fieldId)) return INTEL_FIELD_MAP.get(fieldId);
+            if (arenaFieldCatalog.has(fieldId)) return arenaFieldCatalog.get(fieldId);
+            if (fieldId.startsWith('arena:')) return registerDynamicArenaField(fieldId);
             if (nativeFieldCatalog.has(fieldId)) return nativeFieldCatalog.get(fieldId);
             if (fieldId.startsWith('native:')) {
                 const colId = fieldId.slice(7);
@@ -532,7 +758,12 @@
         }
 
         function createDefaultZakkiFieldsConfig() {
-            const allIds = [...CUSTOM_FIELDS.map((f) => f.id), ...getAllAvailableNativeFields().map((f) => f.id)];
+            const allIds = [
+                ...CUSTOM_FIELDS.map((f) => f.id),
+                ...getAllAvailableNativeFields().map((f) => f.id),
+                ...INTEL_FIELDS.map((f) => f.id),
+                ...getAllArenaFields().map((f) => f.id),
+            ];
             const enabledSet = new Set(DEFAULT_ENABLED_ZAKKI_IDS);
             const ordered = [
                 ...DEFAULT_ENABLED_ZAKKI_IDS,
@@ -1442,6 +1673,10 @@
         let manualSelectedOnly = false;
         let nativeFieldSearchTerm = '';
         let nativeFieldGroupFilter = 'All';
+        let intelFieldSearchTerm = '';
+        let intelFieldGroupFilter = 'All';
+        let arenaFieldSearchTerm = '';
+        let arenaFieldGroupFilter = 'All';
         let prioritySearchTerm = '';
         let compareSearchTerm = '';
         let analysisSubTab = 'pareto'; // 'pareto' | 'compare' | 'history' | 'formulas'
@@ -6741,6 +6976,524 @@
         }
 
         // ---------------------------------------------------------------------
+        // External Leaderboards Engine (Intelligence.ai + Arena.ai)
+        // ---------------------------------------------------------------------
+
+        const INTEL_REGISTRY_CACHE_KEY = 'aa_helper_v2_intel_registry_v1';
+        const INTEL_BOARDS_CACHE_KEY = 'aa_helper_v2_intel_boards_v1';
+        const INTEL_BOARD_TTL_MS = 6 * 3600000;
+        const INTEL_REGISTRY_TTL_MS = 24 * 3600000;
+
+        let intelModelRegistry = Object.create(null); // modelId -> { name, modeOf? }
+        let intelRegistryFetchedAt = 0;
+        let intelRegistryPromise = null;
+        let intelRegistryRetryAt = 0;
+
+        const intelBoardStore = new Map(); // fieldId -> { fetchedAt, lastUpdateTime, totalVotes, rows: [...] }
+        const intelBoardPromises = new Map(); // fieldId -> Promise
+        const intelBoardRetryAt = new Map(); // fieldId -> timestamp
+        const intelBoardErrors = new Map(); // fieldId -> string
+
+        const arenaBoardStore = new Map(); // fieldId -> { syncedAt, boardSlug, subSlug, boardTitle, subTitle, sourceUrl, rows: [...] }
+        const externalBoardIndexCache = new Map(); // `${kind}:${fieldId}` -> { stamp, exact, base, stripped }
+
+        const VARIANT_QUALIFIER_TOKENS = new Set([
+            'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none', 'persistent',
+            'thinking', 'reasoning', 'nonreasoning', 'adaptive', 'direct', 'fast', 'highspeed',
+        ]);
+
+        const STRIP_NOISE_TOKENS = new Set([
+            'preview', 'latest', 'instruct', 'beta', 'experimental', 'exp', 'stable', 'default', 'fallback',
+        ]);
+
+        function normalizeExternalText(raw) {
+            let s = String(raw || '').toLowerCase().trim();
+            if (!s) return '';
+            // Strip provider prefix like "openai/" or "anthropic/"
+            s = s.replace(/^[a-z0-9._-]+\//i, '');
+            // Normalize "non-reasoning" / "non reasoning" to single token "nonreasoning"
+            s = s.replace(/\bnon[\s-]+reasoning\b/g, 'nonreasoning');
+            // Normalize "v3p1" / "v3p2" -> "v3.1" / "v3.2"
+            s = s.replace(/\bv(\d+)p(\d+)\b/g, 'v$1.$2');
+            // Normalize version hyphens between digits: "4-6" -> "4.6", "5-2" -> "5.2"
+            s = s.replace(/(\d)-(\d)(?!\d{2,})/g, '$1.$2');
+            s = s.replace(/(\d)-(\d)(?!\d{2,})/g, '$1.$2');
+            // Normalize "(xhigh)" / "[xhigh]" / punctuation -> spaces
+            s = s.replace(/[()[\]{},:_/]+/g, ' ');
+            s = s.replace(/[-+]+/g, ' ');
+            s = s.replace(/\s+/g, ' ').trim();
+            return s;
+        }
+
+        function splitModelTokens(raw) {
+            const norm = normalizeExternalText(raw);
+            if (!norm) return { full: '', base: '', stripped: '', qualifiers: new Set() };
+            const tokens = norm.split(' ').filter(Boolean);
+            const qualifiers = new Set();
+            const baseTokens = [];
+            const strippedTokens = [];
+            for (const tok of tokens) {
+                if (VARIANT_QUALIFIER_TOKENS.has(tok)) {
+                    qualifiers.add(tok);
+                    continue;
+                }
+                baseTokens.push(tok);
+                // Strip date stamps like 20250805, 2025, 0805, 2512, 1214 and preview/instruct noise
+                if (STRIP_NOISE_TOKENS.has(tok) || /^(?:20\d{6}|20\d{2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|2[4-9](?:0[1-9]|1[0-2]))$/.test(tok)) {
+                    continue;
+                }
+                strippedTokens.push(tok);
+            }
+            return {
+                full: norm,
+                base: baseTokens.join(' '),
+                stripped: strippedTokens.join(' ') || baseTokens.join(' '),
+                qualifiers,
+            };
+        }
+
+        function buildExternalBoardIndex(cacheKey, stamp, rows) {
+            const cached = externalBoardIndexCache.get(cacheKey);
+            if (cached && cached.stamp === stamp) return cached;
+            const exact = new Map();
+            const base = new Map();
+            const stripped = new Map();
+            const pushTo = (map, key, item) => {
+                if (!key) return;
+                if (!map.has(key)) map.set(key, []);
+                map.get(key).push(item);
+            };
+            for (const row of Array.isArray(rows) ? rows : []) {
+                if (!row || !Number.isFinite(row.score)) continue;
+                const names = new Set();
+                if (row.name) names.add(row.name);
+                if (row.id) names.add(row.id);
+                if (row.id && intelModelRegistry[row.id]?.name) names.add(intelModelRegistry[row.id].name);
+                for (const rawName of names) {
+                    const parsed = splitModelTokens(rawName);
+                    const rec = { row, parsed, matchedName: row.name || (row.id && intelModelRegistry[row.id]?.name) || row.id || rawName };
+                    pushTo(exact, parsed.full, rec);
+                    pushTo(base, parsed.base, rec);
+                    pushTo(stripped, parsed.stripped, rec);
+                }
+            }
+            const idx = { stamp, exact, base, stripped };
+            externalBoardIndexCache.set(cacheKey, idx);
+            return idx;
+        }
+
+        function qualifiersCompatible(aaQuals, extQuals) {
+            if (aaQuals.size === 0 && extQuals.size === 0) return { ok: true, exact: true };
+            // Direct conflict check between reasoning vs nonreasoning
+            if (aaQuals.has('nonreasoning') && (extQuals.has('thinking') || extQuals.has('reasoning'))) return { ok: false, exact: false };
+            if ((aaQuals.has('thinking') || aaQuals.has('reasoning')) && extQuals.has('nonreasoning')) return { ok: false, exact: false };
+            // Effort tier conflict check
+            const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none'];
+            const aaEff = EFFORTS.filter((e) => aaQuals.has(e));
+            const extEff = EFFORTS.filter((e) => extQuals.has(e));
+            if (aaEff.length > 0 && extEff.length > 0) {
+                const same = aaEff.some((e) => extEff.includes(e));
+                return { ok: same, exact: same };
+            }
+            if (aaQuals.size > 0 && extQuals.size > 0) {
+                const overlap = [...aaQuals].some((q) => extQuals.has(q));
+                if (overlap) return { ok: true, exact: true };
+            }
+            // One side unqualified -> base fallback compatible
+            if (extQuals.size === 0) return { ok: true, exact: aaQuals.size === 0 };
+            if (aaQuals.size === 0 && (extQuals.has('reasoning') || extQuals.has('thinking') || extQuals.has('adaptive'))) {
+                return { ok: true, exact: false };
+            }
+            return { ok: false, exact: false };
+        }
+
+        function pickBestExternalCandidate(candidates, aaQuals, preferUnqualified = false) {
+            if (!candidates || candidates.length === 0) return null;
+            let best = null;
+            let bestRank = -1;
+            for (const c of candidates) {
+                const compat = qualifiersCompatible(aaQuals, c.parsed.qualifiers);
+                if (!compat.ok) continue;
+                let rank = compat.exact ? 3 : 1;
+                if (preferUnqualified && c.parsed.qualifiers.size === 0) rank += 2;
+                if (rank > bestRank) {
+                    bestRank = rank;
+                    best = { ...c, isBaseFallback: !compat.exact };
+                }
+            }
+            return best;
+        }
+
+        function matchExternalModelRecord(kind, fieldId, boardData, modelName, variantName) {
+            if (!boardData || !Array.isArray(boardData.rows) || boardData.rows.length === 0 || !modelName) return null;
+            const stamp = boardData.fetchedAt || boardData.syncedAt || boardData.rows.length;
+            const index = buildExternalBoardIndex(`${kind}:${fieldId}`, stamp, boardData.rows);
+            const cleanModel = cleanText(modelName);
+            const cleanVar = cleanText(variantName);
+            const hasVariant = Boolean(cleanVar && !cleanVar.startsWith('__'));
+            const combinedStr = hasVariant ? `${cleanModel} ${cleanVar}` : cleanModel;
+            const aaCombined = splitModelTokens(combinedStr);
+            const aaBase = splitModelTokens(cleanModel);
+            const aaQuals = new Set([...aaCombined.qualifiers]);
+            if (hasVariant) {
+                for (const q of splitModelTokens(cleanVar).qualifiers) aaQuals.add(q);
+            }
+
+            // Tier 1: Exact full match (Model + Variant)
+            const exactCombined = index.exact.get(aaCombined.full);
+            if (exactCombined && exactCombined.length) {
+                return { ...exactCombined[0], matchType: 'exact' };
+            }
+
+            // Tier 2: Exact model match when standalone or matching qualifiers
+            if (!hasVariant) {
+                const exactModel = index.exact.get(aaBase.full);
+                if (exactModel && exactModel.length) {
+                    return { ...exactModel[0], matchType: 'exact' };
+                }
+            }
+
+            // Tier 3: Base token match with exact qualifier match
+            const baseCandidates = index.base.get(aaCombined.base) || index.base.get(aaBase.base);
+            if (baseCandidates && baseCandidates.length) {
+                const hit = pickBestExternalCandidate(baseCandidates, aaQuals, !hasVariant);
+                if (hit) return { ...hit, matchType: hit.isBaseFallback ? 'base' : 'exact' };
+            }
+
+            // Tier 4: Date/preview-stripped match with compatible qualifier
+            const strippedCandidates = index.stripped.get(aaCombined.stripped) || index.stripped.get(aaBase.stripped);
+            if (strippedCandidates && strippedCandidates.length) {
+                const hit = pickBestExternalCandidate(strippedCandidates, aaQuals, !hasVariant);
+                if (hit) return { ...hit, matchType: hit.isBaseFallback ? 'base' : 'normalized' };
+            }
+
+            return null;
+        }
+
+        function gmFetchText(url, timeoutMs = 20000) {
+            let parsed;
+            try {
+                parsed = new URL(url);
+            } catch {
+                return Promise.reject(new Error('Invalid external URL'));
+            }
+            if (parsed.protocol !== 'https:' || (parsed.hostname !== 'intelligence.ai' && !parsed.hostname.endsWith('.intelligence.ai'))) {
+                return Promise.reject(new Error('Disallowed external host'));
+            }
+            if (typeof GM_xmlhttpRequest === 'function') {
+                return new Promise((resolve, reject) => {
+                    GM_xmlhttpRequest({
+                        method: 'GET',
+                        url: parsed.href,
+                        timeout: timeoutMs,
+                        headers: { Accept: 'application/json, text/html;q=0.9, */*;q=0.8' },
+                        onload: (res) => {
+                            if (res.status >= 200 && res.status < 300) resolve(res.responseText || '');
+                            else reject(new Error(`HTTP ${res.status}`));
+                        },
+                        onerror: () => reject(new Error('Network error')),
+                        ontimeout: () => reject(new Error('Request timed out')),
+                    });
+                });
+            }
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            return fetch(parsed.href, { signal: controller.signal })
+                .then((res) => {
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    return res.text();
+                })
+                .finally(() => clearTimeout(timer));
+        }
+
+        function saveIntelBoardsCache() {
+            if (IS_EXPORTED_SNAPSHOT) return;
+            try {
+                const obj = Object.create(null);
+                for (const [fid, rec] of intelBoardStore.entries()) {
+                    if (rec && Array.isArray(rec.rows)) obj[fid] = rec;
+                }
+                safeSetStorage(INTEL_BOARDS_CACHE_KEY, JSON.stringify(obj));
+            } catch {
+                // ignore storage quota errors
+            }
+        }
+
+        function parseIntelModelRegistryFromHtml(htmlText) {
+            if (typeof htmlText !== 'string' || !htmlText) return 0;
+            const unesc = htmlText.replace(/\\"/g, '"');
+            const re = /"id":"([a-z0-9._-]+)","displayName":"([^"]+)"/gi;
+            let m;
+            let count = 0;
+            while ((m = re.exec(unesc)) !== null) {
+                const id = m[1].trim();
+                const name = cleanText(m[2]);
+                if (!id || !name) continue;
+                if (!intelModelRegistry[id] || intelModelRegistry[id].name !== name) count++;
+                intelModelRegistry[id] = { name };
+            }
+            return count;
+        }
+
+        function ensureIntelModelRegistry(forceRefresh = false) {
+            if (IS_EXPORTED_SNAPSHOT) return Promise.resolve(0);
+            const hasEntries = Object.keys(intelModelRegistry).length > 0;
+            if (!forceRefresh && hasEntries && Date.now() - intelRegistryFetchedAt < INTEL_REGISTRY_TTL_MS) {
+                return Promise.resolve(0);
+            }
+            if (!forceRefresh && Date.now() < intelRegistryRetryAt) return Promise.resolve(0);
+            if (intelRegistryPromise) return intelRegistryPromise;
+            intelRegistryPromise = gmFetchText('https://intelligence.ai/leaderboard/code/website', 20000)
+                .then((html) => {
+                    const added = parseIntelModelRegistryFromHtml(html);
+                    if (Object.keys(intelModelRegistry).length > 0) {
+                        intelRegistryFetchedAt = Date.now();
+                        safeSetStorage(INTEL_REGISTRY_CACHE_KEY, JSON.stringify({ fetchedAt: intelRegistryFetchedAt, models: intelModelRegistry }));
+                        externalBoardIndexCache.clear();
+                    }
+                    return added;
+                })
+                .catch((err) => {
+                    intelRegistryRetryAt = Date.now() + 5 * 60000;
+                    console.warn('[AA Helper] Intelligence.ai model registry fetch failed:', err);
+                    return 0;
+                })
+                .finally(() => {
+                    intelRegistryPromise = null;
+                });
+            return intelRegistryPromise;
+        }
+
+        function buildIntelApiUrl(fieldMeta) {
+            const params = new URLSearchParams();
+            params.set('arenaType', fieldMeta.arenaType || 'models');
+            params.set('category', fieldMeta.category);
+            if (fieldMeta.subcategory) params.set('subcategory', fieldMeta.subcategory);
+            if (fieldMeta.inputModality) params.set('inputModality', fieldMeta.inputModality);
+            return `https://intelligence.ai/api/leaderboard?${params.toString()}`;
+        }
+
+        function fetchIntelBoard(fieldId, forceRefresh = false) {
+            if (IS_EXPORTED_SNAPSHOT) return Promise.resolve(false);
+            const meta = INTEL_FIELD_MAP.get(fieldId);
+            if (!meta) return Promise.resolve(false);
+            const existing = intelBoardStore.get(fieldId);
+            if (!forceRefresh && existing && Date.now() - existing.fetchedAt < INTEL_BOARD_TTL_MS) {
+                return Promise.resolve(true);
+            }
+            if (!forceRefresh && (intelBoardRetryAt.get(fieldId) || 0) > Date.now()) {
+                return Promise.resolve(false);
+            }
+            if (intelBoardPromises.has(fieldId)) return intelBoardPromises.get(fieldId);
+
+            const url = buildIntelApiUrl(meta);
+            const p = gmFetchText(url, 20000)
+                .then((text) => {
+                    const json = JSON.parse(text);
+                    if (!json || json.success === false || !Array.isArray(json.data)) {
+                        throw new Error(json?.message || 'Unexpected Intelligence.ai response');
+                    }
+                    const rows = json.data
+                        .filter((r) => r && r.modelId && Number.isFinite(Number(r.elo)))
+                        .map((r, idx) => ({
+                            id: String(r.modelId),
+                            name: intelModelRegistry[r.modelId]?.name || String(r.modelId),
+                            score: Number(r.elo),
+                            rank: idx + 1,
+                            winRate: Number.isFinite(Number(r.winRate)) ? Number(r.winRate) : null,
+                            battles: Number.isFinite(Number(r.battles)) ? Number(r.battles) : null,
+                            moe: Number.isFinite(Number(r.btStdErr)) ? Number(r.btStdErr) : null,
+                            avgTimeMs: Number.isFinite(Number(r.avgGenerationTimeMs)) ? Number(r.avgGenerationTimeMs) : null,
+                            avgCostUsd: Number.isFinite(Number(r.avgCostUsd)) ? Number(r.avgCostUsd) : null,
+                        }));
+                    intelBoardStore.set(fieldId, {
+                        fetchedAt: Date.now(),
+                        lastUpdateTime: json.metadata?.lastUpdateTime || json.timestamp || '',
+                        totalVotes: json.metadata?.totalVotes ?? null,
+                        rows,
+                    });
+                    intelBoardErrors.delete(fieldId);
+                    externalBoardIndexCache.delete(`intel:${fieldId}`);
+                    return true;
+                })
+                .catch((err) => {
+                    intelBoardRetryAt.set(fieldId, Date.now() + 2 * 60000);
+                    intelBoardErrors.set(fieldId, String(err?.message || err));
+                    console.warn(`[AA Helper] Intelligence.ai fetch failed (${fieldId}):`, err);
+                    return false;
+                })
+                .finally(() => {
+                    intelBoardPromises.delete(fieldId);
+                });
+            intelBoardPromises.set(fieldId, p);
+            return p;
+        }
+
+        function getNeededExternalFieldIds(kind = null) {
+            const ids = new Set();
+            const addIf = (id) => {
+                if (!id || typeof id !== 'string') return;
+                if ((!kind || kind === 'intel') && id.startsWith('intel:')) ids.add(id);
+                if ((!kind || kind === 'arena') && id.startsWith('arena:')) ids.add(id);
+                if (id === 'custom:formula' && analysisPrefs?.formula) {
+                    addIf(analysisPrefs.formula.left);
+                    addIf(analysisPrefs.formula.right);
+                }
+            };
+            if (showZakki) {
+                for (const f of getActiveZakkiFields()) addIf(f.id);
+            }
+            if (filterEnabled && Array.isArray(filterState?.numericRules)) {
+                for (const r of filterState.numericRules) {
+                    if (r && r.enabled) addIf(r.fieldId);
+                }
+            }
+            if (analysisPrefs) {
+                addIf(analysisPrefs.qualityField);
+                addIf(analysisPrefs.costField);
+            }
+            return Array.from(ids);
+        }
+
+        let intelBatchPromise = null;
+        function ensureNeededIntelData(forceRefresh = false) {
+            if (IS_EXPORTED_SNAPSHOT) return Promise.resolve(0);
+            const needed = getNeededExternalFieldIds('intel');
+            if (needed.length === 0) return Promise.resolve(0);
+            const pending = needed.filter((fid) => {
+                if (forceRefresh) return true;
+                const rec = intelBoardStore.get(fid);
+                if (rec && Date.now() - rec.fetchedAt < INTEL_BOARD_TTL_MS) return false;
+                if ((intelBoardRetryAt.get(fid) || 0) > Date.now()) return false;
+                return !intelBoardPromises.has(fid);
+            });
+            const needsReg = forceRefresh || Object.keys(intelModelRegistry).length === 0 || Date.now() - intelRegistryFetchedAt >= INTEL_REGISTRY_TTL_MS;
+            if (!needsReg && pending.length === 0) return intelBatchPromise || Promise.resolve(0);
+
+            const run = (async () => {
+                if (needsReg) await ensureIntelModelRegistry(forceRefresh);
+                let okCount = 0;
+                const concurrency = 4;
+                for (let i = 0; i < pending.length; i += concurrency) {
+                    const batch = pending.slice(i, i + concurrency);
+                    const results = await Promise.all(batch.map((fid) => fetchIntelBoard(fid, forceRefresh)));
+                    okCount += results.filter(Boolean).length;
+                }
+                if (okCount > 0) saveIntelBoardsCache();
+                return okCount;
+            })();
+            intelBatchPromise = run.finally(() => {
+                if (intelBatchPromise === run) intelBatchPromise = null;
+            });
+            return run;
+        }
+
+        function requestNeededExternalData() {
+            if (IS_EXPORTED_SNAPSHOT) return;
+            const neededIntel = getNeededExternalFieldIds('intel');
+            if (neededIntel.length === 0) return;
+            const hasStale = neededIntel.some((fid) => {
+                const rec = intelBoardStore.get(fid);
+                return (!rec || Date.now() - rec.fetchedAt >= INTEL_BOARD_TTL_MS) && !intelBoardPromises.has(fid) && (intelBoardRetryAt.get(fid) || 0) <= Date.now();
+            });
+            if (!hasStale && Object.keys(intelModelRegistry).length > 0) return;
+            ensureNeededIntelData(false).then(() => {
+                if (!isBusy) fullSync();
+            });
+        }
+
+        function reloadArenaStoreFromStorage() {
+            if (IS_EXPORTED_SNAPSHOT) return 0;
+            try {
+                const raw = safeGetStorage(ARENA_SHARED_STORE_KEY);
+                if (!raw) {
+                    arenaBoardStore.clear();
+                    return 0;
+                }
+                const parsed = JSON.parse(raw);
+                const boards = parsed && typeof parsed === 'object' ? (parsed.boards || parsed) : {};
+                arenaBoardStore.clear();
+                let count = 0;
+                for (const [fid, rec] of Object.entries(boards)) {
+                    if (!fid.startsWith('arena:') || !rec || !Array.isArray(rec.rows)) continue;
+                    arenaBoardStore.set(fid, rec);
+                    registerDynamicArenaField(fid, {
+                        boardSlug: rec.boardSlug,
+                        subSlug: rec.subSlug,
+                        boardTitle: rec.boardTitle,
+                        subTitle: rec.subTitle,
+                    });
+                    externalBoardIndexCache.delete(`arena:${fid}`);
+                    count++;
+                }
+                return count;
+            } catch {
+                return 0;
+            }
+        }
+
+        function serializeExternalScoresForSnapshot() {
+            const intelBoards = Object.create(null);
+            const arenaBoards = Object.create(null);
+            const neededIntel = new Set(getNeededExternalFieldIds('intel'));
+            const neededArena = new Set(getNeededExternalFieldIds('arena'));
+            for (const fid of neededIntel) {
+                const rec = intelBoardStore.get(fid);
+                if (rec) intelBoards[fid] = rec;
+            }
+            for (const fid of neededArena) {
+                const rec = arenaBoardStore.get(fid);
+                if (rec) arenaBoards[fid] = rec;
+            }
+            return {
+                intelRegistry: neededIntel.size > 0 ? intelModelRegistry : {},
+                intelBoards,
+                arenaBoards,
+            };
+        }
+
+        // Hydrate cached Intelligence.ai & Arena.ai data on startup
+        if (IS_EXPORTED_SNAPSHOT) {
+            const ext = cfg.initialExternalScores;
+            if (ext && typeof ext === 'object') {
+                if (ext.intelRegistry && typeof ext.intelRegistry === 'object') {
+                    intelModelRegistry = Object.assign(Object.create(null), ext.intelRegistry);
+                    intelRegistryFetchedAt = Date.now();
+                }
+                if (ext.intelBoards && typeof ext.intelBoards === 'object') {
+                    for (const [fid, rec] of Object.entries(ext.intelBoards)) {
+                        if (rec && Array.isArray(rec.rows)) intelBoardStore.set(fid, rec);
+                    }
+                }
+                if (ext.arenaBoards && typeof ext.arenaBoards === 'object') {
+                    for (const [fid, rec] of Object.entries(ext.arenaBoards)) {
+                        if (fid.startsWith('arena:') && rec && Array.isArray(rec.rows)) {
+                            arenaBoardStore.set(fid, rec);
+                            registerDynamicArenaField(fid, rec);
+                        }
+                    }
+                }
+            }
+        } else {
+            try {
+                const savedReg = JSON.parse(safeGetStorage(INTEL_REGISTRY_CACHE_KEY) || '{}');
+                if (savedReg && typeof savedReg.models === 'object') {
+                    intelModelRegistry = Object.assign(Object.create(null), savedReg.models);
+                    intelRegistryFetchedAt = Number(savedReg.fetchedAt) || 0;
+                }
+            } catch { /* ignore */ }
+            try {
+                const savedIntel = JSON.parse(safeGetStorage(INTEL_BOARDS_CACHE_KEY) || '{}');
+                for (const [fid, rec] of Object.entries(savedIntel || {})) {
+                    if (INTEL_FIELD_MAP.has(fid) && rec && Array.isArray(rec.rows) && Number.isFinite(rec.fetchedAt)) {
+                        intelBoardStore.set(fid, rec);
+                    }
+                }
+            } catch { /* ignore */ }
+            reloadArenaStoreFromStorage();
+        }
+
+        // ---------------------------------------------------------------------
         // Direct React Fiber & DOM Data Harvesting
         // ---------------------------------------------------------------------
 
@@ -7390,6 +8143,73 @@
                 }
             }
 
+            if (fieldMeta.kind === 'intel') {
+                const board = intelBoardStore.get(fieldMeta.id);
+                if (!board) {
+                    const isLoading = intelBoardPromises.has(fieldMeta.id) || intelRegistryPromise;
+                    const err = intelBoardErrors.get(fieldMeta.id);
+                    return {
+                        text: isLoading ? '…' : '--',
+                        html: `<div class="text-center">${isLoading ? '…' : '--'}</div>`,
+                        num: null,
+                        title: isLoading ? 'Loading from Intelligence.ai…' : err ? `Intelligence.ai error: ${err}` : 'Not loaded yet',
+                    };
+                }
+                const hit = matchExternalModelRecord('intel', fieldMeta.id, board, modelName, variantName);
+                if (!hit) {
+                    return { text: '--', html: '<div class="text-center">--</div>', num: null, title: 'No model match on this Intelligence.ai board' };
+                }
+                const r = hit.row;
+                const scoreText = String(Math.round(r.score));
+                const lines = [
+                    `${fieldMeta.label}: ${scoreText}${fieldMeta.isScore100 ? ' / 100' : ' Elo'}`,
+                    `Matched${hit.matchType === 'base' ? ' (base model)' : ''}: ${hit.matchedName}${r.id && r.id !== hit.matchedName ? ` [${r.id}]` : ''}`,
+                    r.rank ? `Rank: #${r.rank} / ${board.rows.length}` : '',
+                    Number.isFinite(r.winRate) ? `Win Rate: ${r.winRate.toFixed(1)}%` : '',
+                    Number.isFinite(r.battles) ? `Battles: ${r.battles.toLocaleString('en-US')}` : '',
+                    Number.isFinite(r.moe) ? `MoE: ±${r.moe.toFixed(1)}` : '',
+                    board.lastUpdateTime ? `Updated: ${new Date(board.lastUpdateTime).toLocaleString()}` : '',
+                ].filter(Boolean);
+                return {
+                    text: scoreText,
+                    html: `<div class="text-center${fieldMeta.bold ? ' font-medium' : ''}">${escapeHtml(scoreText)}</div>`,
+                    num: r.score,
+                    title: lines.join('\n'),
+                };
+            }
+
+            if (fieldMeta.kind === 'arena') {
+                const board = arenaBoardStore.get(fieldMeta.id);
+                if (!board) {
+                    return {
+                        text: '--',
+                        html: '<div class="text-center">--</div>',
+                        num: null,
+                        title: `Not synced yet. Open https://arena.ai/leaderboard/${fieldMeta.boardSlug} in another tab to auto-sync.`,
+                    };
+                }
+                const hit = matchExternalModelRecord('arena', fieldMeta.id, board, modelName, variantName);
+                if (!hit) {
+                    return { text: '--', html: '<div class="text-center">--</div>', num: null, title: 'No model match in synced Arena.ai board' };
+                }
+                const r = hit.row;
+                const scoreText = String(Math.round(r.score));
+                const lines = [
+                    `${fieldMeta.label}: ${scoreText} Elo`,
+                    `Matched${hit.matchType === 'base' ? ' (base model)' : ''}: ${hit.matchedName}`,
+                    r.rank ? `Rank: #${r.rank} / ${board.rows.length}` : '',
+                    r.ci ? `95% CI: ${r.ci}` : '',
+                    r.votes !== null && r.votes !== undefined ? `Votes: ${Number(r.votes).toLocaleString('en-US')}` : '',
+                    board.syncedAt ? `Synced: ${new Date(board.syncedAt).toLocaleString()}` : '',
+                ].filter(Boolean);
+                return {
+                    text: scoreText,
+                    html: `<div class="text-center${fieldMeta.bold ? ' font-medium' : ''}">${escapeHtml(scoreText)}</div>`,
+                    num: r.score,
+                    title: lines.join('\n'),
+                };
+            }
+
             // Native website field
             let cell = cached && cached.nativeCells ? cached.nativeCells.get(fieldMeta.colId) : null;
             if (!cell && fieldMeta.aliasId && cached && cached.nativeCells) {
@@ -7615,7 +8435,7 @@
                     } else {
                         td.removeAttribute(ATTRS.sortVal);
                     }
-                    const source = f.id === 'custom:release-date' || f.id === 'custom:creator-country' ? 'AA /models catalog' : PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
+                    const source = f.kind === 'intel' ? 'Intelligence.ai (DesignArena)' : f.kind === 'arena' ? 'Arena.ai (LMArena synced)' : f.id === 'custom:release-date' || f.id === 'custom:creator-country' ? 'AA /models catalog' : PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
                     td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) && f.id !== 'custom:release-date' ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
                 }
                 anchorAfter = td;
@@ -9459,6 +10279,7 @@
             if (PARAMETER_FIELDS.has(zakkiCol)) fmt = '#,##0.######" B"';
             else if (zakkiCol === 'custom:cai-per-cost') fmt = '0.0" / $"';
             else if (zakkiCol === 'custom:cost-per-time') fmt = Math.abs(num) < 0.1 ? '$#,##0.0000" / min"' : '$#,##0.00" / min"';
+            else if (zakkiCol && (zakkiCol.startsWith('intel:') || zakkiCol.startsWith('arena:'))) fmt = '#,##0';
             else if (zakkiCol === 'custom:avg-tok-min' || zakkiCol === 'custom:total-tok-out' || zakkiCol === 'native:contextWindowTokens' || nativeColId === 'contextWindowTokens') fmt = '#,##0';
             else if (['timePerTask','intelligenceIndexTimePerTask','timeToFirstAnswerToken','timeToFirstToken'].includes(nativeColId || zakkiCol?.slice(7))) fmt = '0.00';
             else if (display.t === 's') return display;
@@ -9485,7 +10306,7 @@
                     await setAllRowsExpanded(table, true, { skipSync: true });
                 }
 
-                await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
+                await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData(), ensureNeededIntelData()]);
                 if (parameterDataNeeded()) await ensureParameterData();
                 if (releaseDateDataNeeded()) await ensureReleaseDateData();
                 if (creatorCountryDataNeeded()) await ensureCreatorCountryData();
@@ -10181,7 +11002,7 @@
                 }
                 const sheetJsTag = offline ? await getOfflineSheetJsScriptTag() : '<script async src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js">' + '<' + '/script>';
                 captureStarted = true;
-                await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData()]);
+                await Promise.all([ensureDataHarvested(table), ensureCodingAgentsData(), ensureNeededIntelData()]);
                 if (parameterDataNeeded()) await ensureParameterData();
                 if (releaseDateDataNeeded()) await ensureReleaseDateData();
                 if (creatorCountryDataNeeded()) await ensureCreatorCountryData();
@@ -10464,6 +11285,7 @@
                     initialCustomSort: includeConfig ? getCustomSortFields() : [],
                     initialAgentStatus: codingAgentsStatus,
                     initialAgentLastSuccessAt: codingAgentsLastSuccessAt,
+                    initialExternalScores: serializeExternalScoresForSnapshot(),
                 };
 
                 const sourceUrl = location.origin + location.pathname + (includeConfig ? location.search : '');
@@ -10590,6 +11412,14 @@ ${'<'}/script>
                         nativeFieldCatalog.size,
                         nativeFieldGroupFilter,
                         nativeFieldSearchTerm,
+                        intelBoardStore.size,
+                        intelBoardPromises.size,
+                        intelFieldGroupFilter,
+                        intelFieldSearchTerm,
+                        arenaBoardStore.size,
+                        arenaFieldCatalog.size,
+                        arenaFieldGroupFilter,
+                        arenaFieldSearchTerm,
                         lastMovedZakkiFieldId,
                     ]);
                 }
@@ -10899,6 +11729,7 @@ ${'<'}/script>
                 if (parameterDataNeeded()) requestParameterData();
                 if (releaseDateDataNeeded()) requestReleaseDateData();
                 if (creatorCountryDataNeeded()) requestCreatorCountryData();
+                requestNeededExternalData();
             } else if (name === 'config') {
                 configPanelStatus = null;
             }
@@ -11042,6 +11873,10 @@ ${'<'}/script>
             const prevOrderTop = prevOrderList ? prevOrderList.scrollTop : 0;
             const prevNativeList = panel.querySelector('.aa-native-field-list');
             const prevNativeTop = prevNativeList ? prevNativeList.scrollTop : 0;
+            const prevIntelList = panel.querySelector('.aa-intel-field-list');
+            const prevIntelTop = prevIntelList ? prevIntelList.scrollTop : 0;
+            const prevArenaList = panel.querySelector('.aa-arena-field-list');
+            const prevArenaTop = prevArenaList ? prevArenaList.scrollTop : 0;
 
             const enabledSet = new Set(zakkiFieldsConfig.enabled);
             const activeFields = getActiveZakkiFields();
@@ -11057,6 +11892,50 @@ ${'<'}/script>
 
             const customEnabledCount = CUSTOM_FIELDS.filter((f) => enabledSet.has(f.id)).length;
             const nativeEnabledCount = allNative.filter((f) => enabledSet.has(f.id)).length;
+
+            const allArena = getAllArenaFields();
+            const intelEnabledCount = INTEL_FIELDS.filter((f) => enabledSet.has(f.id)).length;
+            const arenaEnabledCount = allArena.filter((f) => enabledSet.has(f.id)).length;
+            const intelCachedCount = intelBoardStore.size;
+            const arenaSyncedCount = arenaBoardStore.size;
+
+            const intelAvailableGroups = ['All', ...INTEL_GROUP_ORDER];
+            if (!intelAvailableGroups.includes(intelFieldGroupFilter)) intelFieldGroupFilter = 'All';
+            const filteredIntel = INTEL_FIELDS.filter((f) => {
+                if (intelFieldGroupFilter !== 'All' && f.group !== intelFieldGroupFilter) return false;
+                if (intelFieldSearchTerm && !f.label.toLowerCase().includes(intelFieldSearchTerm.toLowerCase()) && !(f.tooltip || '').toLowerCase().includes(intelFieldSearchTerm.toLowerCase())) return false;
+                return true;
+            });
+            const intelGroups = [];
+            const intelGroupMap = new Map();
+            for (const f of filteredIntel) {
+                const gName = f.group || 'Other';
+                if (!intelGroupMap.has(gName)) {
+                    const bucket = { name: gName, fields: [] };
+                    intelGroupMap.set(gName, bucket);
+                    intelGroups.push(bucket);
+                }
+                intelGroupMap.get(gName).fields.push(f);
+            }
+
+            const arenaAvailableGroups = ['All', ...Array.from(new Set(allArena.map((f) => f.group || 'Discovered')))];
+            if (!arenaAvailableGroups.includes(arenaFieldGroupFilter)) arenaFieldGroupFilter = 'All';
+            const filteredArena = allArena.filter((f) => {
+                if (arenaFieldGroupFilter !== 'All' && (f.group || 'Discovered') !== arenaFieldGroupFilter) return false;
+                if (arenaFieldSearchTerm && !f.label.toLowerCase().includes(arenaFieldSearchTerm.toLowerCase()) && !(f.boardSlug || '').toLowerCase().includes(arenaFieldSearchTerm.toLowerCase())) return false;
+                return true;
+            });
+            const arenaGroups = [];
+            const arenaGroupMap = new Map();
+            for (const f of filteredArena) {
+                const gName = f.group || 'Discovered';
+                if (!arenaGroupMap.has(gName)) {
+                    const bucket = { name: gName, fields: [] };
+                    arenaGroupMap.set(gName, bucket);
+                    arenaGroups.push(bucket);
+                }
+                arenaGroupMap.get(gName).fields.push(f);
+            }
 
             const nativeGroups = [];
             const groupMap = new Map();
@@ -11108,7 +11987,7 @@ ${'<'}/script>
                                         <div class="zk-dnd-item aa-zakki-dnd-item${isMoved ? ' is-just-moved' : ''}" draggable="true" data-field-id="${escapeHtml(f.id)}">
                                             <div class="zk-dnd-item__main">
                                                 <span class="zk-dnd-item__handle" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
-                                                <span class="zk-badge ${f.kind === 'custom' ? 'zk-badge--success' : 'zk-badge--accent'}" title="${f.kind === 'custom' ? 'Custom metric' : 'Native field'}">#${idx + 1}</span>
+                                                <span class="zk-badge ${f.kind === 'custom' || f.kind === 'intel' ? 'zk-badge--success' : f.kind === 'arena' ? 'zk-badge--warning' : 'zk-badge--accent'}" title="${f.kind === 'custom' ? 'Custom metric' : f.kind === 'intel' ? 'Intelligence.ai (DesignArena)' : f.kind === 'arena' ? 'Arena.ai (LMArena)' : 'Native field'}">#${idx + 1}</span>
                                                 <span class="zk-dnd-item__name" title="${escapeHtml(f.subLabel ? `${f.label} (${f.subLabel})` : f.label)}">${escapeHtml(
                                                     f.subLabel ? `${f.label} (${f.subLabel})` : f.label
                                                 )}</span>
@@ -11167,6 +12046,143 @@ ${'<'}/script>
                             }).join('')}
                         </div>
                     </div>
+
+                    <details class="zk-card" id="aa-zf-intel-card" ${intelEnabledCount > 0 || intelFieldSearchTerm || intelFieldGroupFilter !== 'All' ? 'open' : ''}>
+                        <summary>
+                            <span class="zk-summary-left">
+                                <span class="zk-summary-chevron" aria-hidden="true">▸</span>
+                                <span>Intelligence.ai (DesignArena)</span>
+                            </span>
+                            <span class="zk-row" style="gap:4px;">
+                                <span class="zk-badge ${intelEnabledCount > 0 ? 'zk-badge--success' : 'zk-badge--neutral'}">${intelEnabledCount}/${INTEL_FIELDS.length}</span>
+                                <span class="zk-badge zk-badge--neutral" title="Cached Intelligence.ai boards (lazy-fetched on demand, 6h TTL)">${intelCachedCount} cached</span>
+                            </span>
+                        </summary>
+                        <div class="zk-card__body">
+                            <div class="zk-card__head">
+                                <span class="zk-hint">Lazy-fetched only when enabled (Code &amp; Office + micro subcategories).</span>
+                                <div class="zk-card__actions">
+                                    ${!IS_EXPORTED_SNAPSHOT ? `<button type="button" id="aa-zf-intel-refresh" class="zk-btn zk-btn--sm" ${intelEnabledCount === 0 ? 'disabled' : ''} title="Force refresh currently enabled Intelligence.ai boards">Refresh</button>` : ''}
+                                    <button type="button" id="aa-zf-intel-none" class="zk-btn zk-btn--sm zk-btn--ghost" ${intelEnabledCount === 0 ? 'disabled' : ''}>Unselect all</button>
+                                </div>
+                            </div>
+                            <div class="zk-row" style="gap:4px;flex-wrap:wrap;" role="group" aria-label="Filter Intelligence.ai fields by group">
+                                ${intelAvailableGroups
+                                    .map(
+                                        (grpName) =>
+                                            `<button type="button" class="zk-btn zk-btn--sm ${intelFieldGroupFilter === grpName ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-zf-intel-group-filter" data-group="${escapeHtml(grpName)}">${escapeHtml(grpName)}</button>`
+                                    )
+                                    .join('')}
+                            </div>
+                            <input id="aa-zf-intel-search" class="zk-input" type="search" placeholder="Search Intelligence.ai boards &amp; subcategories..." value="${escapeHtml(intelFieldSearchTerm)}" />
+                            <div class="aa-intel-field-list" style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+                                ${
+                                    intelGroups.length === 0
+                                        ? '<div class="zk-empty">No Intelligence.ai fields match your search.</div>'
+                                        : intelGroups
+                                              .map((grp) => {
+                                                  const allGrpFields = INTEL_FIELDS.filter((f) => f.group === grp.name);
+                                                  const grpEnabledCount = allGrpFields.filter((f) => enabledSet.has(f.id)).length;
+                                                  return `<div>
+                                                      <div class="zk-card__head" style="padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--zk-border);">
+                                                          <span style="font-size:12px;font-weight:700;color:var(--zk-text-2);">${escapeHtml(grp.name)} (${grpEnabledCount}/${allGrpFields.length})</span>
+                                                          <div class="zk-card__actions">
+                                                              <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-zf-intel-group-all" data-group="${escapeHtml(grp.name)}">All</button>
+                                                              <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-zf-intel-group-none" data-group="${escapeHtml(grp.name)}">None</button>
+                                                          </div>
+                                                      </div>
+                                                      <div class="zk-check-grid" style="max-height:none;">
+                                                          ${grp.fields
+                                                              .map((f) => {
+                                                                  const rec = intelBoardStore.get(f.id);
+                                                                  const loading = intelBoardPromises.has(f.id);
+                                                                  const dotColor = loading ? '#4f46e5' : rec ? '#10b981' : '#cbd5e1';
+                                                                  const statusTip = loading ? 'Loading…' : rec ? `Cached (${rec.rows.length} models)` : 'Click checkbox to load';
+                                                                  return `<label class="zk-check" title="${escapeHtml(`${f.tooltip}\nStatus: ${statusTip}`)}">
+                                                                      <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${enabledSet.has(f.id) ? 'checked' : ''} />
+                                                                      <span style="width:7px;height:7px;border-radius:999px;background:${dotColor};flex-shrink:0;" aria-hidden="true"></span>
+                                                                      <span class="zk-check__text">${escapeHtml(f.label)}</span>
+                                                                  </label>`;
+                                                              })
+                                                              .join('')}
+                                                      </div>
+                                                  </div>`;
+                                              })
+                                              .join('')
+                                }
+                            </div>
+                        </div>
+                    </details>
+
+                    <details class="zk-card" id="aa-zf-arena-card" ${arenaEnabledCount > 0 || arenaFieldSearchTerm || arenaFieldGroupFilter !== 'All' ? 'open' : ''}>
+                        <summary>
+                            <span class="zk-summary-left">
+                                <span class="zk-summary-chevron" aria-hidden="true">▸</span>
+                                <span>Arena.ai (LMArena)</span>
+                            </span>
+                            <span class="zk-row" style="gap:4px;">
+                                <span class="zk-badge ${arenaEnabledCount > 0 ? 'zk-badge--warning' : 'zk-badge--neutral'}">${arenaEnabledCount}/${allArena.length}</span>
+                                <span class="zk-badge ${arenaSyncedCount > 0 ? 'zk-badge--success' : 'zk-badge--neutral'}" title="Arena.ai boards synced via browser tab">${arenaSyncedCount} synced</span>
+                            </span>
+                        </summary>
+                        <div class="zk-card__body">
+                            <div class="zk-hint">
+                                Because <code>arena.ai</code> uses Cloudflare, open any leaderboard tab on Arena and the script auto-syncs live scores here (or click <strong>Sync visible tabs</strong> on Arena).
+                            </div>
+                            <div class="zk-row" style="gap:5px;flex-wrap:wrap;">
+                                <a href="https://arena.ai/leaderboard/code/webdev/frontend" target="_blank" rel="noopener noreferrer" class="zk-btn zk-btn--sm" style="text-decoration:none;">Open WebDev FE ↗</a>
+                                <a href="https://arena.ai/leaderboard/text" target="_blank" rel="noopener noreferrer" class="zk-btn zk-btn--sm" style="text-decoration:none;">Open Text ↗</a>
+                                <a href="https://arena.ai/leaderboard/code" target="_blank" rel="noopener noreferrer" class="zk-btn zk-btn--sm" style="text-decoration:none;">Open Code ↗</a>
+                                ${!IS_EXPORTED_SNAPSHOT ? `<button type="button" id="aa-zf-arena-reload" class="zk-btn zk-btn--sm zk-btn--ghost" title="Reload synced Arena.ai data from GM Storage">Reload</button>` : ''}
+                                ${!IS_EXPORTED_SNAPSHOT && arenaSyncedCount > 0 ? `<button type="button" id="aa-zf-arena-clear-cache" class="zk-btn zk-btn--sm zk-btn--danger zk-btn--ghost" title="Clear cached Arena.ai board snapshots">Clear cache</button>` : ''}
+                                <button type="button" id="aa-zf-arena-none" class="zk-btn zk-btn--sm zk-btn--ghost" ${arenaEnabledCount === 0 ? 'disabled' : ''}>Unselect all</button>
+                            </div>
+                            <div class="zk-row" style="gap:4px;flex-wrap:wrap;" role="group" aria-label="Filter Arena.ai fields by group">
+                                ${arenaAvailableGroups
+                                    .map(
+                                        (grpName) =>
+                                            `<button type="button" class="zk-btn zk-btn--sm ${arenaFieldGroupFilter === grpName ? 'zk-btn--primary' : 'zk-btn--ghost'} aa-zf-arena-group-filter" data-group="${escapeHtml(grpName)}">${escapeHtml(grpName)}</button>`
+                                    )
+                                    .join('')}
+                            </div>
+                            <input id="aa-zf-arena-search" class="zk-input" type="search" placeholder="Search Arena.ai boards &amp; subcategories..." value="${escapeHtml(arenaFieldSearchTerm)}" />
+                            <div class="aa-arena-field-list" style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+                                ${
+                                    arenaGroups.length === 0
+                                        ? '<div class="zk-empty">No Arena.ai fields match your search.</div>'
+                                        : arenaGroups
+                                              .map((grp) => {
+                                                  const allGrpFields = allArena.filter((f) => (f.group || 'Discovered') === grp.name);
+                                                  const grpEnabledCount = allGrpFields.filter((f) => enabledSet.has(f.id)).length;
+                                                  return `<div>
+                                                      <div class="zk-card__head" style="padding-bottom:4px;margin-bottom:4px;border-bottom:1px solid var(--zk-border);">
+                                                          <span style="font-size:12px;font-weight:700;color:var(--zk-text-2);">${escapeHtml(grp.name)} (${grpEnabledCount}/${allGrpFields.length})</span>
+                                                          <div class="zk-card__actions">
+                                                              <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-zf-arena-group-all" data-group="${escapeHtml(grp.name)}">All</button>
+                                                              <button type="button" class="zk-btn zk-btn--sm zk-btn--ghost aa-zf-arena-group-none" data-group="${escapeHtml(grp.name)}">None</button>
+                                                          </div>
+                                                      </div>
+                                                      <div class="zk-check-grid" style="max-height:none;">
+                                                          ${grp.fields
+                                                              .map((f) => {
+                                                                  const rec = arenaBoardStore.get(f.id);
+                                                                  const dotColor = rec ? '#10b981' : '#cbd5e1';
+                                                                  const statusTip = rec ? `Synced (${rec.rows.length} models · ${new Date(rec.syncedAt || Date.now()).toLocaleString()})` : 'Not synced yet — visit arena.ai/leaderboard/' + f.boardSlug;
+                                                                  return `<label class="zk-check" title="${escapeHtml(`${f.tooltip}\nStatus: ${statusTip}`)}">
+                                                                      <input type="checkbox" class="aa-zf-cb" value="${escapeHtml(f.id)}" ${enabledSet.has(f.id) ? 'checked' : ''} />
+                                                                      <span style="width:7px;height:7px;border-radius:999px;background:${dotColor};flex-shrink:0;" aria-hidden="true"></span>
+                                                                      <span class="zk-check__text">${escapeHtml(f.label)}</span>
+                                                                  </label>`;
+                                                              })
+                                                              .join('')}
+                                                      </div>
+                                                  </div>`;
+                                              })
+                                              .join('')
+                                }
+                            </div>
+                        </div>
+                    </details>
 
                     <div class="zk-card">
                         <div class="zk-card__head">
@@ -11229,6 +12245,10 @@ ${'<'}/script>
             if (nextOrderList && prevOrderTop > 0) nextOrderList.scrollTop = prevOrderTop;
             const nextNative = panel.querySelector('.aa-native-field-list');
             if (nextNative && prevNativeTop > 0) nextNative.scrollTop = prevNativeTop;
+            const nextIntel = panel.querySelector('.aa-intel-field-list');
+            if (nextIntel && prevIntelTop > 0) nextIntel.scrollTop = prevIntelTop;
+            const nextArena = panel.querySelector('.aa-arena-field-list');
+            if (nextArena && prevArenaTop > 0) nextArena.scrollTop = prevArenaTop;
 
             const compactCb = panel.querySelector('#aa-zf-compact');
             if (compactCb) {
@@ -11392,6 +12412,78 @@ ${'<'}/script>
                 withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
             });
 
+            // Intelligence.ai card handlers
+            panel.querySelector('#aa-zf-intel-refresh')?.addEventListener('click', async () => {
+                showToast('Refreshing active Intelligence.ai boards…', 'info');
+                const okCount = await ensureNeededIntelData(true);
+                await fullSync();
+                showToast(`Updated ${okCount} Intelligence.ai board(s).`, okCount > 0 ? 'success' : 'warning');
+            });
+            panel.querySelector('#aa-zf-intel-none')?.addEventListener('click', () =>
+                toggleCategory(INTEL_FIELDS.map((f) => f.id), false)
+            );
+            panel.querySelectorAll('.aa-zf-intel-group-filter').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    intelFieldGroupFilter = btn.dataset.group || 'All';
+                    withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
+                });
+            });
+            panel.querySelectorAll('.aa-zf-intel-group-all').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const gName = btn.dataset.group;
+                    toggleCategory(INTEL_FIELDS.filter((f) => f.group === gName).map((f) => f.id), true);
+                });
+            });
+            panel.querySelectorAll('.aa-zf-intel-group-none').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const gName = btn.dataset.group;
+                    toggleCategory(INTEL_FIELDS.filter((f) => f.group === gName).map((f) => f.id), false);
+                });
+            });
+            panel.querySelector('#aa-zf-intel-search')?.addEventListener('input', (e) => {
+                intelFieldSearchTerm = e.target.value;
+                withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
+            });
+
+            // Arena.ai card handlers
+            panel.querySelector('#aa-zf-arena-reload')?.addEventListener('click', () => {
+                const cnt = reloadArenaStoreFromStorage();
+                fullSync();
+                showToast(`Loaded ${cnt} synced Arena.ai board(s) from GM Storage.`, 'info');
+            });
+            panel.querySelector('#aa-zf-arena-clear-cache')?.addEventListener('click', () => {
+                safeRemoveStorage(ARENA_SHARED_STORE_KEY);
+                arenaBoardStore.clear();
+                externalBoardIndexCache.clear();
+                fullSync();
+                showToast('Cleared cached Arena.ai board snapshots.', 'info');
+            });
+            panel.querySelector('#aa-zf-arena-none')?.addEventListener('click', () =>
+                toggleCategory(getAllArenaFields().map((f) => f.id), false)
+            );
+            panel.querySelectorAll('.aa-zf-arena-group-filter').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    arenaFieldGroupFilter = btn.dataset.group || 'All';
+                    withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
+                });
+            });
+            panel.querySelectorAll('.aa-zf-arena-group-all').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const gName = btn.dataset.group;
+                    toggleCategory(getAllArenaFields().filter((f) => (f.group || 'Discovered') === gName).map((f) => f.id), true);
+                });
+            });
+            panel.querySelectorAll('.aa-zf-arena-group-none').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const gName = btn.dataset.group;
+                    toggleCategory(getAllArenaFields().filter((f) => (f.group || 'Discovered') === gName).map((f) => f.id), false);
+                });
+            });
+            panel.querySelector('#aa-zf-arena-search')?.addEventListener('input', (e) => {
+                arenaFieldSearchTerm = e.target.value;
+                withPreservedFocus(panel, () => renderFieldsManagerPanel(panel));
+            });
+
             panel.querySelectorAll('.aa-zf-cb').forEach((cb) => {
                 cb.addEventListener('change', () => {
                     const set = new Set(zakkiFieldsConfig.enabled);
@@ -11495,7 +12587,7 @@ ${'<'}/script>
         }
 
         function getNumericFieldOptions() {
-            return [...CUSTOM_FIELDS, ...getAllAvailableNativeFields()].filter((field) => !['native:actions', 'native:isOpenWeights'].includes(field.id));
+            return [...CUSTOM_FIELDS, ...getAllAvailableNativeFields(), ...INTEL_FIELDS, ...getAllArenaFields()].filter((field) => !['native:actions', 'native:isOpenWeights'].includes(field.id));
         }
 
         // Parameter quick filters share the existing numericRules store and evaluator.
@@ -14468,6 +15560,7 @@ ${'<'}/script>
         function isLowerBetterField(fieldId) {
             const id = String(fieldId || '').toLowerCase();
             if (!id) return false;
+            if (id.startsWith('intel:') || id.startsWith('arena:')) return false;
             if (id.includes('per-cost') || id.includes('percost')) return false;
             if (id.includes('non-hallucination')) return false;
             return (
@@ -15610,6 +16703,14 @@ ${'<'}/script>
                     await p;
                     await fullSync();
                 });
+                add('Actions', 'Refresh active Intelligence.ai boards', `${intelBoardStore.size} cached`, async () => {
+                    const count = await ensureNeededIntelData(true);
+                    await fullSync();
+                    showToast(`Refreshed ${count} Intelligence.ai board(s).`, count > 0 ? 'success' : 'info');
+                });
+                add('Actions', 'Open Arena.ai WebDev Frontend (sync)', `${arenaBoardStore.size} synced`, () => {
+                    window.open('https://arena.ai/leaderboard/code/webdev/frontend', '_blank', 'noopener,noreferrer');
+                });
             }
 
             const tbody = getTable()?.querySelector('tbody');
@@ -15627,7 +16728,7 @@ ${'<'}/script>
             }
 
             const enabled = new Set(zakkiFieldsConfig.enabled);
-            for (const field of [...CUSTOM_FIELDS, ...getAllAvailableNativeFields()]) {
+            for (const field of [...CUSTOM_FIELDS, ...getAllAvailableNativeFields(), ...INTEL_FIELDS, ...getAllArenaFields()]) {
                 const isOn = enabled.has(field.id);
                 add('Columns', field.label, isOn ? 'Hide column' : 'Show column', async () => {
                     const next = isOn ? zakkiFieldsConfig.enabled.filter((id) => id !== field.id) : [...zakkiFieldsConfig.enabled, field.id];
@@ -16600,6 +17701,7 @@ ${'<'}/script>
                 if (parameterDataNeeded()) requestParameterData();
                 if (releaseDateDataNeeded()) requestReleaseDateData();
                 if (creatorCountryDataNeeded()) requestCreatorCountryData();
+                requestNeededExternalData();
 
                 const activeNeedsVariants =
                     activeEnabled &&
@@ -17022,6 +18124,21 @@ ${'<'}/script>
                         // ignore if unsupported by userscript manager
                     }
                 }
+                // Live cross-tab Arena.ai sync listener
+                try {
+                    const arenaListenerId = GM_addValueChangeListener(ARENA_SHARED_STORE_KEY, (_name, _oldVal, _newVal, remote) => {
+                        if (!remote) return;
+                        const cnt = reloadArenaStoreFromStorage();
+                        if (isLeaderboardModelsRoute()) {
+                            fullSync();
+                            if (activePanel === 'fields') renderActivePanel();
+                            showToast(`Synced Arena.ai leaderboard data (${cnt} board${cnt === 1 ? '' : 's'} ready).`, 'success', 3500);
+                        }
+                    });
+                    gmListenerIds.push(arenaListenerId);
+                } catch {
+                    // ignore if unsupported
+                }
             }
 
             const activateOnLeaderboard = () => {
@@ -17194,5 +18311,484 @@ ${'<'}/script>
         init();
     }
 
-    runLeaderboardHelper({ isExportedSnapshot: false });
+    // -------------------------------------------------------------------------
+    // Arena.ai Cross-Tab Sync Bridge (runs only on https://arena.ai/leaderboard*)
+    // -------------------------------------------------------------------------
+    function runArenaSyncBridge() {
+        const ARENA_SHARED_STORE_KEY = 'aa_helper_v2_arena_store_v1';
+        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const slugify = (s) =>
+            clean(s)
+                .toLowerCase()
+                .replace(/&/g, ' and ')
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '');
+
+        const NON_SUBCAT_LABELS = new Set([
+            'overall', 'all', 'all categories', 'all models', 'open weights', 'open source',
+            'proprietary', 'style control', 'no style control', 'hide deprecated', 'show deprecated',
+            'deprecated', 'leaderboard', 'leaderboards', 'arena', 'battle', 'direct chat', 'side by side',
+            'login', 'sign in', 'sign up', 'about', 'blog', 'docs', 'api', 'faq', 'theme', 'dark', 'light',
+            'search', 'filter', 'filters', 'reset', 'clear', 'export', 'download', 'share', 'copy',
+            'rank', 'model', 'score', 'votes', 'organization', 'license', '95% ci', 'ci', 'elo',
+        ]);
+
+        const SUBCAT_ALIASES = {
+            'all': 'overall',
+            'all-categories': 'overall',
+            'full-stack': 'fullstack',
+            'full-stack-apps': 'fullstack',
+            '3d-graphics': '3d',
+            '3d-design': '3d',
+            'js': 'javascript',
+            'html-css': 'html',
+            'data-viz': 'visualization',
+            'data-visualization': 'visualization',
+            'landing-pages': 'landing-page',
+            'games': 'game',
+            'animations': 'animation',
+            'dashboards': 'dashboard',
+            'hard-prompts-english': 'hard-prompts',
+            'hard': 'hard-prompts',
+            'instr-following': 'instruction-following',
+        };
+
+        let lastSyncSummary = '';
+        let sweepAbort = false;
+        let sweeping = false;
+        let collapsed = false;
+
+        function getBoardSlugFromLocation() {
+            const path = (location.pathname || '').replace(/^\/leaderboard\/?/i, '').replace(/\/+$/, '').toLowerCase();
+            return path || 'overall';
+        }
+
+        function normalizeSubSlug(rawLabel) {
+            const base = slugify(rawLabel);
+            if (!base) return 'overall';
+            return SUBCAT_ALIASES[base] || base;
+        }
+
+        function isVisibleEl(el) {
+            if (!el || !el.isConnected) return false;
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return false;
+            const style = window.getComputedStyle(el);
+            return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+        }
+
+        function isLikelySubcategoryControl(el, mainRoot) {
+            if (!el || !isVisibleEl(el)) return false;
+            if (el.closest('#aa-arena-sync-pill, header, nav, footer, thead, tbody, [role="dialog"]')) return false;
+            if (mainRoot && !mainRoot.contains(el)) return false;
+            const txt = clean(el.textContent);
+            if (!txt || txt.length > 36 || /^\d[\d,.\s%]*$/.test(txt)) return false;
+            const lower = txt.toLowerCase();
+            if (NON_SUBCAT_LABELS.has(lower) && lower !== 'overall') return false;
+            if (/^(show|hide|view|see|load|more|less|previous|next|page|\d+)$/i.test(lower)) return false;
+            if (el.tagName === 'A') {
+                const href = el.getAttribute('href') || '';
+                if (href && /^https?:\/\//i.test(href) && !href.includes('arena.ai/leaderboard')) return false;
+            }
+            return true;
+        }
+
+        function findSubcategoryTabs() {
+            const mainRoot = document.querySelector('main') || document.body;
+            const tableEl = findBestLeaderboardTable();
+            const tableTop = tableEl ? tableEl.getBoundingClientRect().top : Infinity;
+
+            // Strategy 1: Explicit ARIA tablist above the leaderboard table
+            const tablists = Array.from(mainRoot.querySelectorAll('[role="tablist"]')).filter((tl) => {
+                if (!isVisibleEl(tl)) return false;
+                if (tl.closest('header, nav, footer')) return false;
+                const r = tl.getBoundingClientRect();
+                return r.top <= tableTop + 40;
+            });
+            for (const tl of tablists.reverse()) {
+                const tabs = Array.from(tl.querySelectorAll('[role="tab"], button')).filter((b) => isLikelySubcategoryControl(b, mainRoot));
+                if (tabs.length >= 2 && tabs.length <= 30) {
+                    return tabs;
+                }
+            }
+
+            // Strategy 2: Sibling button/pill group containing "Overall" or known subcategory names right above the table
+            const knownHints = new Set(['overall', '3d', 'fullstack', 'full-stack', 'html', 'react', 'css', 'svg', 'hard prompts', 'coding', 'math', 'creative writing', 'game', 'dashboard', 'animation', 'landing page']);
+            const candidates = Array.from(mainRoot.querySelectorAll('button, [role="tab"]')).filter((b) => {
+                if (!isLikelySubcategoryControl(b, mainRoot)) return false;
+                const r = b.getBoundingClientRect();
+                return r.top <= tableTop + 20 && r.top >= Math.max(0, tableTop - 420);
+            });
+            const byParent = new Map();
+            for (const btn of candidates) {
+                const parent = btn.parentElement;
+                if (!parent) continue;
+                if (!byParent.has(parent)) byParent.set(parent, []);
+                byParent.get(parent).push(btn);
+            }
+            let bestGroup = [];
+            let bestScore = -1;
+            for (const group of byParent.values()) {
+                if (group.length < 2 || group.length > 30) continue;
+                let hits = 0;
+                for (const b of group) {
+                    if (knownHints.has(clean(b.textContent).toLowerCase())) hits++;
+                }
+                const score = hits * 10 + group.length;
+                if (hits >= 1 && score > bestScore) {
+                    bestScore = score;
+                    bestGroup = group;
+                }
+            }
+            return bestGroup;
+        }
+
+        function detectActiveSubcategory(tabs) {
+            const sp = new URLSearchParams(location.search);
+            for (const param of ['category', 'subcategory', 'sub', 'tab', 'filter', 'domain']) {
+                const v = clean(sp.get(param));
+                if (v) return { slug: normalizeSubSlug(v), label: v };
+            }
+            const list = Array.isArray(tabs) ? tabs : findSubcategoryTabs();
+            for (const el of list) {
+                const isSelected =
+                    el.getAttribute('aria-selected') === 'true' ||
+                    el.getAttribute('aria-pressed') === 'true' ||
+                    el.getAttribute('aria-current') === 'page' ||
+                    el.getAttribute('aria-current') === 'true' ||
+                    el.getAttribute('data-state') === 'active' ||
+                    el.getAttribute('data-active') === 'true' ||
+                    /\b(active|selected|bg-primary|bg-black|bg-foreground|text-primary-foreground)\b/i.test(el.className || '');
+                if (isSelected) {
+                    const label = clean(el.textContent);
+                    if (label) return { slug: normalizeSubSlug(label), label };
+                }
+            }
+            return { slug: 'overall', label: 'Overall' };
+        }
+
+        function findBestLeaderboardTable() {
+            const tables = Array.from(document.querySelectorAll('table, [role="table"]')).filter(isVisibleEl);
+            let best = null;
+            let bestRows = 0;
+            for (const t of tables) {
+                const rows = t.tagName === 'TABLE' ? t.querySelectorAll('tbody tr') : t.querySelectorAll('[role="row"]');
+                if (rows.length > bestRows) {
+                    bestRows = rows.length;
+                    best = t;
+                }
+            }
+            return bestRows >= 2 ? best : null;
+        }
+
+        function parseScoreAndCi(rawText) {
+            const txt = clean(rawText);
+            if (!txt) return { score: null, ci: '' };
+            const m = txt.match(/(\d{3,4}(?:\.\d+)?)\s*(?:([±+]\s*\d+(?:\.\d+)?(?:\s*\/\s*-\s*\d+(?:\.\d+)?)?))?/);
+            if (!m) return { score: null, ci: '' };
+            const num = parseFloat(m[1]);
+            if (!Number.isFinite(num) || num < 400 || num > 2600) return { score: null, ci: '' };
+            return { score: num, ci: m[2] ? clean(m[2]) : '' };
+        }
+
+        function extractModelNameFromCell(cell) {
+            if (!cell) return '';
+            const link = cell.querySelector('a[href]');
+            if (link && clean(link.textContent)) {
+                return clean(link.textContent);
+            }
+            const clone = cell.cloneNode(true);
+            clone.querySelectorAll('svg, img, button, [data-badge], .badge').forEach((n) => n.remove());
+            const firstLine = String(clone.innerText || clone.textContent || '')
+                .split(/\r?\n/)
+                .map(clean)
+                .filter((line) => line && !/^(preliminary|new|beta|open|proprietary|apache|mit|gpl|cc-by|custom)$/i.test(line))[0];
+            return firstLine || clean(clone.textContent);
+        }
+
+        function extractArenaTableRows() {
+            const table = findBestLeaderboardTable();
+            if (!table) return [];
+            const isSemantic = table.tagName === 'TABLE';
+            const headerCells = Array.from(isSemantic ? table.querySelectorAll('thead th, thead td') : table.querySelectorAll('[role="columnheader"]'));
+            const headers = headerCells.map((h) => clean(h.textContent).toLowerCase());
+
+            const findCol = (re) => headers.findIndex((h) => re.test(h));
+            let rankIdx = findCol(/\brank\b|^#$/);
+            let modelIdx = findCol(/\bmodel\b|\bname\b/);
+            let scoreIdx = findCol(/\bscore\b|\belo\b|\brating\b/);
+            let ciIdx = findCol(/\bci\b|confidence|\bmoe\b|±/);
+            let votesIdx = findCol(/\bvotes?\b|\bbattles?\b|\bsamples?\b/);
+            let orgIdx = findCol(/\borg|provider|creator|lab|vendor/);
+
+            const bodyRows = Array.from(isSemantic ? table.querySelectorAll('tbody tr') : table.querySelectorAll('[role="row"]')).filter((r) => {
+                if (!isSemantic && r.querySelector('[role="columnheader"]')) return false;
+                return isVisibleEl(r);
+            });
+
+            const parsed = [];
+            const seenNames = new Set();
+            for (let i = 0; i < bodyRows.length; i++) {
+                const tr = bodyRows[i];
+                const cells = Array.from(isSemantic ? tr.querySelectorAll(':scope > td, :scope > th') : tr.querySelectorAll('[role="cell"], [role="gridcell"], [role="rowheader"]'));
+                if (cells.length < 2) continue;
+
+                if (scoreIdx < 0) {
+                    scoreIdx = cells.findIndex((c, idx) => idx > 0 && parseScoreAndCi(c.textContent).score !== null);
+                }
+                if (modelIdx < 0) {
+                    modelIdx = cells.findIndex((c, idx) => idx !== scoreIdx && /[a-z]{2,}/i.test(clean(c.textContent)) && !/^\d+$/.test(clean(c.textContent)));
+                }
+                if (modelIdx < 0 || scoreIdx < 0 || !cells[modelIdx] || !cells[scoreIdx]) continue;
+
+                const name = extractModelNameFromCell(cells[modelIdx]);
+                const { score, ci: inlineCi } = parseScoreAndCi(cells[scoreIdx].textContent);
+                if (!name || score === null) continue;
+                const lower = name.toLowerCase();
+                if (seenNames.has(lower)) continue;
+                seenNames.add(lower);
+
+                const rankRaw = rankIdx >= 0 && cells[rankIdx] ? clean(cells[rankIdx].textContent).match(/\d+/) : null;
+                const rank = rankRaw ? parseInt(rankRaw[0], 10) : parsed.length + 1;
+                const ci = ciIdx >= 0 && cells[ciIdx] ? clean(cells[ciIdx].textContent) : inlineCi;
+                const votesRaw = votesIdx >= 0 && cells[votesIdx] ? clean(cells[votesIdx].textContent).replace(/,/g, '').match(/\d+/) : null;
+                const votes = votesRaw ? parseInt(votesRaw[0], 10) : null;
+                const org = orgIdx >= 0 && cells[orgIdx] ? clean(cells[orgIdx].textContent) : '';
+
+                parsed.push({
+                    id: slugify(name),
+                    name,
+                    score,
+                    rank,
+                    ci,
+                    votes,
+                    org,
+                });
+            }
+            return parsed;
+        }
+
+        function loadSharedArenaStore() {
+            try {
+                const raw = typeof GM_getValue === 'function' ? GM_getValue(ARENA_SHARED_STORE_KEY, null) : localStorage.getItem(ARENA_SHARED_STORE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(String(raw));
+                    if (parsed && typeof parsed === 'object') {
+                        return { updatedAt: parsed.updatedAt || 0, boards: parsed.boards && typeof parsed.boards === 'object' ? parsed.boards : {} };
+                    }
+                }
+            } catch { /* ignore */ }
+            return { updatedAt: 0, boards: {} };
+        }
+
+        function saveArenaBoardSnapshot(boardSlug, subInfo, rows) {
+            if (!rows || rows.length === 0) return null;
+            const fieldId = `arena:${boardSlug}:${subInfo.slug}`;
+            const store = loadSharedArenaStore();
+            const boardTitle = clean(document.querySelector('h1')?.textContent) || boardSlug;
+            store.updatedAt = Date.now();
+            store.boards[fieldId] = {
+                syncedAt: store.updatedAt,
+                boardSlug,
+                subSlug: subInfo.slug,
+                boardTitle,
+                subTitle: subInfo.label || subInfo.slug,
+                sourceUrl: location.href,
+                rows,
+            };
+            const serialized = JSON.stringify(store);
+            try {
+                if (typeof GM_setValue === 'function') GM_setValue(ARENA_SHARED_STORE_KEY, serialized);
+                else localStorage.setItem(ARENA_SHARED_STORE_KEY, serialized);
+            } catch (err) {
+                console.warn('[AA Helper Arena Bridge] Failed to save GM storage:', err);
+                return null;
+            }
+            return { fieldId, count: rows.length, totalBoards: Object.keys(store.boards).length };
+        }
+
+        function isArenaLeaderboardPage() {
+            return /^\/leaderboard(?:\/|$)/i.test(location.pathname || '');
+        }
+
+        function captureCurrentArenaView({ silent = true } = {}) {
+            const pill = document.getElementById('aa-arena-sync-pill');
+            if (!isArenaLeaderboardPage()) {
+                if (pill) pill.style.display = 'none';
+                return null;
+            }
+            if (pill) pill.style.display = 'flex';
+            const boardSlug = getBoardSlugFromLocation();
+            const tabs = findSubcategoryTabs();
+            const subInfo = detectActiveSubcategory(tabs);
+            const rows = extractArenaTableRows();
+            if (rows.length < 2) {
+                if (!silent) updatePill(`Waiting for table on ${boardSlug}…`);
+                return null;
+            }
+            const saved = saveArenaBoardSnapshot(boardSlug, subInfo, rows);
+            if (saved) {
+                lastSyncSummary = `${subInfo.label} (${saved.count} models · ${saved.totalBoards} boards total)`;
+                updatePill(`Synced: ${lastSyncSummary}`);
+            }
+            return saved;
+        }
+
+        async function sweepVisibleArenaTabs() {
+            if (sweeping) {
+                sweepAbort = true;
+                return;
+            }
+            const tabs = findSubcategoryTabs();
+            if (tabs.length < 2) {
+                captureCurrentArenaView({ silent: false });
+                return;
+            }
+            sweeping = true;
+            sweepAbort = false;
+            const origSub = detectActiveSubcategory(tabs);
+            let synced = 0;
+            const getSig = () => {
+                const rows = extractArenaTableRows();
+                return rows.slice(0, 5).map((r) => `${r.name}:${r.score}`).join('|');
+            };
+            try {
+                for (let i = 0; i < tabs.length; i++) {
+                    if (sweepAbort) break;
+                    const tab = tabs[i];
+                    if (!tab || !tab.isConnected) continue;
+                    const label = clean(tab.textContent);
+                    updatePill(`Syncing ${i + 1}/${tabs.length}: ${label}…`, true);
+                    const prevSig = getSig();
+                    tab.click();
+                    const start = Date.now();
+                    let changed = false;
+                    while (Date.now() - start < 2200) {
+                        await new Promise((r) => setTimeout(r, 150));
+                        const curSig = getSig();
+                        if (curSig && curSig !== prevSig) {
+                            changed = true;
+                            await new Promise((r) => setTimeout(r, 250));
+                            break;
+                        }
+                        if (Date.now() - start > 750 && i === 0) break;
+                    }
+                    const rows = extractArenaTableRows();
+                    if (rows.length >= 2) {
+                        const subInfo = { slug: normalizeSubSlug(label), label };
+                        if (saveArenaBoardSnapshot(getBoardSlugFromLocation(), subInfo, rows)) synced++;
+                    }
+                    if (!changed) await new Promise((r) => setTimeout(r, 150));
+                }
+                const origBtn = tabs.find((t) => normalizeSubSlug(clean(t.textContent)) === origSub.slug);
+                if (origBtn && origBtn.isConnected) origBtn.click();
+                const total = Object.keys(loadSharedArenaStore().boards).length;
+                updatePill(`Synced ${synced}/${tabs.length} tabs (${total} total boards)`, false);
+            } finally {
+                sweeping = false;
+                sweepAbort = false;
+                renderPillButtons();
+            }
+        }
+
+        function ensurePill() {
+            let pill = document.getElementById('aa-arena-sync-pill');
+            if (pill) return pill;
+            pill = document.createElement('div');
+            pill.id = 'aa-arena-sync-pill';
+            pill.style.cssText = [
+                'position:fixed', 'right:16px', 'bottom:16px', 'z-index:99999',
+                'display:flex', 'align-items:center', 'gap:8px', 'padding:7px 11px',
+                'border-radius:10px', 'background:rgba(255,255,255,0.96)', 'color:#0f172a',
+                'border:1px solid #cbd5e1', 'box-shadow:0 4px 20px rgba(15,23,42,0.14)',
+                'font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif', 'font-size:12px',
+                'backdrop-filter:blur(8px)',
+            ].join(';');
+
+            const brand = document.createElement('span');
+            brand.textContent = 'AA Helper · Arena';
+            brand.style.cssText = 'font-weight:800;color:#3730a3;background:#eef2ff;padding:2px 7px;border-radius:6px;white-space:nowrap;';
+
+            const status = document.createElement('span');
+            status.id = 'aa-arena-sync-status';
+            status.textContent = 'Ready';
+            status.style.cssText = 'color:#334155;font-weight:500;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+
+            const syncBtn = document.createElement('button');
+            syncBtn.id = 'aa-arena-sync-now';
+            syncBtn.type = 'button';
+            syncBtn.textContent = 'Sync now';
+            syncBtn.style.cssText = 'padding:4px 9px;border-radius:6px;border:1px solid #cbd5e1;background:#ffffff;color:#0f172a;font-weight:600;font-size:11.5px;cursor:pointer;';
+            syncBtn.addEventListener('click', () => captureCurrentArenaView({ silent: false }));
+
+            const sweepBtn = document.createElement('button');
+            sweepBtn.id = 'aa-arena-sync-sweep';
+            sweepBtn.type = 'button';
+            sweepBtn.textContent = 'Sync visible tabs';
+            sweepBtn.style.cssText = 'padding:4px 9px;border-radius:6px;border:1px solid #4f46e5;background:#4f46e5;color:#ffffff;font-weight:600;font-size:11.5px;cursor:pointer;';
+            sweepBtn.addEventListener('click', () => sweepVisibleArenaTabs());
+
+            const toggleBtn = document.createElement('button');
+            toggleBtn.id = 'aa-arena-sync-toggle';
+            toggleBtn.type = 'button';
+            toggleBtn.textContent = '▾';
+            toggleBtn.title = 'Collapse or expand Arena sync pill';
+            toggleBtn.style.cssText = 'padding:2px 6px;border-radius:6px;border:none;background:transparent;color:#64748b;cursor:pointer;font-weight:700;';
+            toggleBtn.addEventListener('click', () => {
+                collapsed = !collapsed;
+                status.style.display = collapsed ? 'none' : '';
+                syncBtn.style.display = collapsed ? 'none' : '';
+                sweepBtn.style.display = collapsed ? 'none' : '';
+                toggleBtn.textContent = collapsed ? '☰' : '▾';
+            });
+
+            pill.append(brand, status, syncBtn, sweepBtn, toggleBtn);
+            document.body.appendChild(pill);
+            return pill;
+        }
+
+        function renderPillButtons() {
+            const sweepBtn = document.getElementById('aa-arena-sync-sweep');
+            if (sweepBtn) {
+                sweepBtn.textContent = sweeping ? 'Stop' : 'Sync visible tabs';
+                sweepBtn.style.background = sweeping ? '#dc2626' : '#4f46e5';
+                sweepBtn.style.borderColor = sweeping ? '#dc2626' : '#4f46e5';
+            }
+        }
+
+        function updatePill(text, isRunning = sweeping) {
+            ensurePill();
+            const status = document.getElementById('aa-arena-sync-status');
+            if (status) {
+                status.textContent = text;
+                status.title = text;
+            }
+            if (isRunning !== undefined) renderPillButtons();
+        }
+
+        let captureTimer = null;
+        function scheduleCapture(delay = 650) {
+            if (sweeping) return;
+            if (captureTimer) clearTimeout(captureTimer);
+            captureTimer = setTimeout(() => {
+                captureTimer = null;
+                captureCurrentArenaView({ silent: true });
+            }, delay);
+        }
+
+        ensurePill();
+        scheduleCapture(900);
+
+        const obs = new MutationObserver(() => scheduleCapture(800));
+        obs.observe(document.body, { childList: true, subtree: true });
+        window.addEventListener('popstate', () => scheduleCapture(700));
+        document.addEventListener('click', () => scheduleCapture(700), true);
+    }
+
+    const currentHost = typeof location !== 'undefined' ? (location.hostname || '').toLowerCase() : '';
+    if (currentHost === 'arena.ai' || currentHost.endsWith('.arena.ai')) {
+        runArenaSyncBridge();
+    } else {
+        runLeaderboardHelper({ isExportedSnapshot: false });
+    }
 })();

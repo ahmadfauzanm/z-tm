@@ -1925,3 +1925,66 @@ test('2.25.1: sticky Active rows default OFF, preserve legacy config hash, and d
     api.setSortState('custom:cai', 'desc', [], ['custom:release-date']);
     assert.deepEqual(JSON.parse(JSON.stringify(api.getCustomSortFields())), []);
 });
+
+test('2.26.0: Intelligence.ai and Arena.ai external fields, matching, host guard, and resolution', async () => {
+    const api = loadHelperApi(
+        [
+            'getFieldMeta',
+            'normalizeExternalText',
+            'matchExternalModelRecord',
+            'buildIntelApiUrl',
+            'parseIntelModelRegistryFromHtml',
+            'isLowerBetterField',
+            'gmFetchText',
+            'resolveFieldCell',
+            'serializeExternalScoresForSnapshot',
+        ],
+        `
+        seedIntel: (fid, rows) => { intelBoardStore.set(fid, { fetchedAt: Date.now(), lastUpdateTime: '', totalVotes: 100, rows }); },
+        seedArena: (fid, rows) => { arenaBoardStore.set(fid, { syncedAt: Date.now(), boardSlug: 'code/webdev/frontend', subSlug: 'overall', rows }); },
+        enableFields: (ids) => { showZakki = true; zakkiFieldsConfig = normalizeZakkiFieldsConfig({ order: ids, enabled: ids }); }`
+    );
+
+    // Catalog lookup & dynamic Arena field registration
+    const hii = api.getFieldMeta('intel:hii');
+    assert.equal(hii.kind, 'intel');
+    assert.equal(api.buildIntelApiUrl(hii), 'https://intelligence.ai/api/leaderboard?arenaType=models&category=human-intelligence-index');
+    const dynArena = api.getFieldMeta('arena:custom-board:coding');
+    assert.equal(dynArena.kind, 'arena');
+    assert.equal(dynArena.dynamic, true);
+    assert.equal(api.isLowerBetterField('intel:website'), false);
+    assert.equal(api.isLowerBetterField('arena:code/webdev/frontend:overall'), false);
+
+    // Model registry HTML parsing
+    const parsedCount = api.parseIntelModelRegistryFromHtml('{"id":"claude-opus-4-6-high","displayName":"Claude Opus 4.6 (High)"}');
+    assert.equal(parsedCount, 1);
+
+    // External model matching: exact, effort conflict rejection, reasoning vs non-reasoning rejection, date stripping
+    const board = {
+        fetchedAt: 1,
+        rows: [
+            { id: 'claude-opus-4-6-high', name: 'Claude Opus 4.6 (High)', score: 1420, rank: 1 },
+            { id: 'gpt-5-2-20251214', name: 'GPT-5.2 20251214', score: 1380, rank: 2 },
+            { id: 'deepseek-r1-thinking', name: 'DeepSeek R1 Thinking', score: 1310, rank: 3 },
+        ],
+    };
+    assert.equal(api.matchExternalModelRecord('intel', 'intel:website', board, 'Claude Opus 4.6', 'High')?.row.score, 1420);
+    assert.equal(api.matchExternalModelRecord('intel', 'intel:website', board, 'Claude Opus 4.6', 'Low'), null);
+    assert.equal(api.matchExternalModelRecord('intel', 'intel:website', board, 'GPT-5.2', '__default__')?.row.score, 1380);
+    assert.equal(api.matchExternalModelRecord('intel', 'intel:website', board, 'DeepSeek R1', 'Non-reasoning'), null);
+
+    // Host allowlist guard in gmFetchText
+    await assert.rejects(() => api.gmFetchText('https://example.com/api/leaderboard'), /Disallowed external host/);
+    await assert.rejects(() => api.gmFetchText('http://intelligence.ai/api/leaderboard'), /Disallowed external host/);
+
+    // Cell resolution & snapshot serialization
+    api.seedIntel('intel:website', board.rows);
+    api.seedArena('arena:code/webdev/frontend:overall', [{ id: 'gpt-5-2', name: 'GPT-5.2', score: 1455, rank: 1, ci: '±8', votes: 1200 }]);
+    assert.equal(api.resolveFieldCell(api.getFieldMeta('intel:website'), 'Claude Opus 4.6', 'High').text, '1420');
+    assert.equal(api.resolveFieldCell(api.getFieldMeta('arena:code/webdev/frontend:overall'), 'GPT-5.2', '__default__').text, '1455');
+
+    api.enableFields(['intel:website']);
+    const snap = api.serializeExternalScoresForSnapshot();
+    assert.ok(snap.intelBoards['intel:website']);
+    assert.equal(snap.arenaBoards['arena:code/webdev/frontend:overall'], undefined);
+});
