@@ -1,4 +1,15 @@
-# Artificial Analysis Leaderboard Helper — 2.26.1
+# Artificial Analysis Leaderboard Helper — 2.27.0
+
+## 2.27.0 — Instant Active/Reorder Fast Paths, 60fps Scroll & UI/UX Polish
+
+- **Instant Add to Active, Pin Priority & Reordering (no more full-table rebuilds):**
+  - Added dedicated fast paths (`fastSyncActiveRows`, `fastSyncPriorityOrder`, `fastSyncColumnOrder`) so clicking `⚡`, `📌`, `↑`/`↓`, or dragging rows/columns updates only the affected rows/columns in place instead of re-harvesting 6,000+ cells, re-filtering, and re-scanning variants.
+  - Fixed `activeNeedsVariants` triggering repeated full-table variant scans for standalone/non-expandable Active models, and deferred Priority drawer rebuilds via `requestAnimationFrame` so the table updates immediately on the first frame.
+- **60fps scroll performance:**
+  - Removed GPU-heavy `filter: grayscale(1)` from 600+ row action buttons, hid unhovered `.aa-row-actions` with `display: none`, replaced thousands of `inset box-shadow` paints on Important columns with crisp borders, and fixed the `bodyObserver` fast-path guard (`Boolean(dataset.aaHelperAttached)`).
+  - Added passive scroll-idle hover suppression (`aa-is-scrolling`) so sweeping the pointer across rows during scroll triggers zero hover repaints.
+- **UI/UX polish:**
+  - Added a subtle pulse highlight on newly added/moved Active & Priority rows, clearer 3 px drag-drop target lines, dimmed dragging-row state, a wider easier-to-grab `⋮⋮` handle, a cleaner `Active · N` pill badge, and reserved right padding so `⚡` never overlaps model names.
 
 ## 2.26.1 — Performance Optimization & Sticky Header Seam Fix
 

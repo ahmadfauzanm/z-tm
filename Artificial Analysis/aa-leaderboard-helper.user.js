@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.26.1
+// @version      2.27.0
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset, Intelligence.ai / DesignArena Code & Office boards + micro subcategories, Arena.ai WebDev Frontend & LLM boards via cross-tab sync), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -28,7 +28,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.26.1';
+        const SCRIPT_VERSION = '2.27.0';
         const ARENA_SHARED_STORE_KEY = 'aa_helper_v2_arena_store_v1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
@@ -1471,12 +1471,143 @@
             return activeModels.some((it) => getActiveModelKey(it.model, it.variant) === key);
         }
 
-        function renderPriorityPanelNow() {
+        let priorityPanelRaf = 0;
+        function renderPriorityPanelNow({ immediate = false } = {}) {
             if (activePanel !== 'priority') return;
-            const content = document.getElementById('aa-helper-panel-content');
-            if (!content) return;
-            withPreservedFocus(content, () => renderPriorityPanel(content));
-            lastRenderedPanelKey = getActivePanelRenderKey();
+            const run = () => {
+                priorityPanelRaf = 0;
+                if (activePanel !== 'priority') return;
+                const content = document.getElementById('aa-helper-panel-content');
+                if (!content) return;
+                withPreservedFocus(content, () => renderPriorityPanel(content));
+                lastRenderedPanelKey = getActivePanelRenderKey();
+            };
+            if (immediate || typeof requestAnimationFrame !== 'function') {
+                if (priorityPanelRaf && typeof cancelAnimationFrame === 'function') {
+                    cancelAnimationFrame(priorityPanelRaf);
+                    priorityPanelRaf = 0;
+                }
+                run();
+                return;
+            }
+            if (priorityPanelRaf) return;
+            priorityPanelRaf = requestAnimationFrame(run);
+        }
+
+        function flashMovedTableRow(tr) {
+            if (!tr || !tr.classList) return;
+            tr.classList.remove('aa-row-just-moved');
+            void tr.offsetWidth;
+            tr.classList.add('aa-row-just-moved');
+            setTimeout(() => {
+                if (tr.isConnected) tr.classList.remove('aa-row-just-moved');
+            }, 600);
+        }
+
+        function updatePinnedUIState() {
+            if (typeof document === 'undefined') return;
+            const activeToggleBtn = document.getElementById('aa-helper-active-toggle-btn');
+            if (activeToggleBtn) activeToggleBtn.setAttribute('aria-checked', String(activeEnabled));
+            const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
+            if (priorityToggleBtn) priorityToggleBtn.setAttribute('aria-checked', String(priorityEnabled));
+            const priorityBtn = document.getElementById('aa-helper-priority-btn');
+            if (priorityBtn) {
+                const totalPinned = activeModels.length + priorityModels.length;
+                setBtnWithBadge(priorityBtn, 'Manage Active & Priority…', totalPinned > 0 ? totalPinned : null);
+            }
+            const table = getTable();
+            if (table) renderFilterChipsBar(table);
+        }
+
+        function fastSyncActiveRows({ highlightKey = null } = {}) {
+            if (typeof document === 'undefined') return;
+            const table = getTable();
+            if (!table || !isReactHydrated(table)) return;
+            if (activeSyncPromise || !table.dataset.aaHelperAttached) {
+                fullSync();
+                return;
+            }
+            try {
+                syncActiveRows(table);
+                syncRowControls(table);
+                if (analysisPrefs.heatmap) applyConditionalFormatting(table);
+                layoutStickyTable(table);
+                updatePinnedUIState();
+                if (highlightKey) {
+                    const targetTr = Array.from(table.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`)).find(
+                        (tr) => getActiveModelKey(tr.getAttribute(ATTRS.activeModel) || '', tr.getAttribute(ATTRS.activeVariant) || '__default__') === highlightKey
+                    );
+                    if (targetTr) flashMovedTableRow(targetTr);
+                }
+            } catch (err) {
+                console.error('[AA Helper v2] fastSyncActiveRows error:', err);
+                fullSync();
+            }
+        }
+
+        function fastSyncPriorityOrder({ highlightModel = null } = {}) {
+            if (typeof document === 'undefined') return;
+            const table = getTable();
+            if (!table || !isReactHydrated(table)) return;
+            if (activeSyncPromise || !table.dataset.aaHelperAttached) {
+                fullSync();
+                return;
+            }
+            try {
+                if (getCustomSortFields().length > 0) {
+                    applyCustomSort(table);
+                } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
+                    applyNativeSort(table);
+                } else {
+                    restoreOriginalDomOrder(table, false);
+                }
+                syncRowControls(table);
+                updatePinnedUIState();
+                if (highlightModel) {
+                    const lower = cleanText(highlightModel).toLowerCase();
+                    const tbody = table.querySelector('tbody');
+                    const targetTr = tbody && Array.from(tbody.querySelectorAll(`tr[${ATTRS.priorityRow}="1"]`)).find(
+                        (tr) => getRowModelAndVariant(tr).modelName.toLowerCase() === lower
+                    );
+                    if (targetTr) flashMovedTableRow(targetTr);
+                }
+            } catch (err) {
+                console.error('[AA Helper v2] fastSyncPriorityOrder error:', err);
+                fullSync();
+            }
+        }
+
+        function fastSyncColumnOrder() {
+            if (typeof document === 'undefined') return;
+            const table = getTable();
+            if (!table || !isReactHydrated(table)) return;
+            if (activeSyncPromise || !table.dataset.aaHelperAttached) {
+                fullSync();
+                return;
+            }
+            try {
+                syncZakkiGroup(table);
+                const activeFields = showZakki ? getActiveZakkiFields() : [];
+                const activeTrs = Array.from(table.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`));
+                if (activeTrs.length > 0) {
+                    runWithoutObserving(() => {
+                        for (const tr of activeTrs) {
+                            const model = tr.getAttribute(ATTRS.activeModel) || '';
+                            const variant = tr.getAttribute(ATTRS.activeVariant) || '__default__';
+                            if (showZakki && activeFields.length > 0) {
+                                updateZakkiCellsInRow(tr, model, variant, false, false, activeFields);
+                            } else {
+                                tr.querySelectorAll(`td[${ATTRS.zakkiCol}]`).forEach((td) => td.remove());
+                            }
+                        }
+                    });
+                }
+                if (analysisPrefs.heatmap) applyConditionalFormatting(table);
+                layoutStickyTable(table);
+            } catch (err) {
+                console.error('[AA Helper v2] fastSyncColumnOrder error:', err);
+                fullSync();
+            }
         }
 
         // Put one removed item back at its old position; later changes to the list are kept.
@@ -1491,16 +1622,16 @@
             const removed = activeModels[idx];
             activeModels = activeModels.filter((_, i) => i !== idx);
             saveActiveModels();
+            fastSyncActiveRows();
             renderPriorityPanelNow();
-            fullSync();
             if (!silentToast) {
                 const vLbl = formatActiveVariantLabel(removed.variant);
                 showRemovedToast(`Removed ${removed.model}${vLbl ? ` (${vLbl})` : ''} from Active.`, () => {
                     if (isActiveModel(removed.model, removed.variant)) return;
                     activeModels = [...activeModels.slice(0, idx), removed, ...activeModels.slice(idx)];
                     saveActiveModels();
+                    fastSyncActiveRows({ highlightKey: getActiveModelKey(removed.model, removed.variant) });
                     renderPriorityPanelNow();
-                    fullSync();
                 });
             }
             return true;
@@ -1513,12 +1644,14 @@
             const removed = priorityModels[idx];
             priorityModels = priorityModels.filter((_, i) => i !== idx);
             savePriorityModels();
-            fullSync();
+            fastSyncPriorityOrder();
+            renderPriorityPanelNow();
             showRemovedToast(`Unpinned ${removed} from Priority.`, () => {
                 if (priorityModels.some((m) => m.toLowerCase() === lower)) return;
                 priorityModels = [...priorityModels.slice(0, idx), removed, ...priorityModels.slice(idx)];
                 savePriorityModels();
-                fullSync();
+                fastSyncPriorityOrder({ highlightModel: removed });
+                renderPriorityPanelNow();
             });
             return true;
         }
@@ -1539,8 +1672,8 @@
                 safeSetStorage(KEYS.activeEnabled, 'true');
             }
             saveActiveModels();
+            fastSyncActiveRows({ highlightKey: key });
             renderPriorityPanelNow();
-            fullSync();
             if (!silentToast) {
                 const vLbl = formatActiveVariantLabel(cleanVariant);
                 showToast(`Added ${cleanModel}${vLbl ? ` (${vLbl})` : ''} to Active.`, 'success', 3000);
@@ -1568,8 +1701,8 @@
                 safeSetStorage(KEYS.activeEnabled, 'true');
             }
             saveActiveModels();
+            fastSyncActiveRows();
             renderPriorityPanelNow();
-            fullSync();
             return { addedCount: toAdd.length, totalCount: activeModels.length };
         }
 
@@ -1600,7 +1733,8 @@
                 safeSetStorage(KEYS.priorityEnabled, 'true');
             }
             savePriorityModels();
-            fullSync();
+            fastSyncPriorityOrder({ highlightModel: cleanModel });
+            renderPriorityPanelNow();
             showToast(`Pinned ${cleanModel} to Priority.`, 'success', 3000);
             return true;
         }
@@ -1616,8 +1750,8 @@
             next.splice(idx, 0, srcItem);
             activeModels = next;
             saveActiveModels();
+            fastSyncActiveRows({ highlightKey: sourceKey });
             renderPriorityPanelNow();
-            fullSync();
         }
 
         function moveActiveModelByIndex(fromIdx, toIdx) {
@@ -1627,8 +1761,8 @@
             next.splice(toIdx, 0, item);
             activeModels = next;
             saveActiveModels();
+            fastSyncActiveRows({ highlightKey: getActiveModelKey(item.model, item.variant) });
             renderPriorityPanelNow();
-            fullSync();
         }
 
         function movePriorityModelByIndex(fromIdx, toIdx) {
@@ -1638,7 +1772,8 @@
             next.splice(toIdx, 0, item);
             priorityModels = next;
             savePriorityModels();
-            fullSync();
+            fastSyncPriorityOrder({ highlightModel: item });
+            renderPriorityPanelNow();
         }
 
         function getPriorityIndexMap() {
@@ -3296,10 +3431,11 @@
                 }
                 table[data-aa-helper-target] tbody tr td[${ATTRS.zakkiCol}].zk-col-important {
                     background-color: var(--zkt-imp-fill);
-                    box-shadow: inset 1px 0 0 var(--zkt-imp-line), inset -1px 0 0 var(--zkt-imp-line);
+                    border-left: 1px solid var(--zkt-imp-line);
+                    border-right: 1px solid var(--zkt-imp-line);
                     font-weight: 600;
                 }
-                table[data-aa-helper-target] tbody tr:hover td[${ATTRS.zakkiCol}].zk-col-important {
+                body:not(.aa-helper-scrolling) table[data-aa-helper-target] tbody tr:hover td[${ATTRS.zakkiCol}].zk-col-important {
                     background-color: var(--zkt-imp-fill-hover);
                 }
                 .zk-th-imp-btn {
@@ -3433,10 +3569,15 @@
                 }
                 table[data-aa-helper-target] tbody td[data-aa-active-label]::before {
                     content: attr(data-aa-active-label);
-                    display: block;
-                    font-size: 10px;
+                    display: inline-block;
+                    margin-bottom: 3px;
+                    padding: 1px 6px;
+                    border-radius: 999px;
+                    background: #d1fae5;
+                    border: 1px solid #a7f3d0;
+                    font-size: 9.5px;
                     font-weight: 700;
-                    line-height: 1.3;
+                    line-height: 1.35;
                     letter-spacing: 0.04em;
                     text-transform: uppercase;
                     color: #047857;
@@ -3453,11 +3594,21 @@
                 table[data-aa-helper-target] tbody tr.aa-active-sticky-last td {
                     border-bottom: 2px solid var(--zkt-active-line);
                 }
+                table[data-aa-helper-target] tbody tr.aa-table-row-dragging {
+                    opacity: 0.45;
+                }
+                @keyframes aaRowPulse {
+                    0% { outline: 2px solid #4f46e5; outline-offset: -2px; }
+                    100% { outline: 2px solid transparent; outline-offset: -2px; }
+                }
+                table[data-aa-helper-target] tbody tr.aa-row-just-moved {
+                    animation: aaRowPulse 0.55s ease-out;
+                }
                 table[data-aa-helper-target] tbody tr.aa-table-dnd-over-top td {
-                    box-shadow: inset 0 2px 0 0 var(--zkt-drop) !important;
+                    box-shadow: inset 0 3px 0 0 var(--zkt-drop) !important;
                 }
                 table[data-aa-helper-target] tbody tr.aa-table-dnd-over-bottom td {
-                    box-shadow: inset 0 -2px 0 0 var(--zkt-drop) !important;
+                    box-shadow: inset 0 -3px 0 0 var(--zkt-drop) !important;
                 }
                 table[data-aa-helper-target] thead th[${ATTRS.zakkiCol}].aa-col-dnd-over-left {
                     box-shadow: inset 3px 0 0 0 var(--zkt-drop) !important;
@@ -3475,13 +3626,13 @@
                     min-width: 0;
                     max-width: 100%;
                     overflow: hidden;
-                    padding-right: 2px;
+                    padding-right: 34px;
                 }
                 .aa-active-jump {
                     display: inline-flex;
                     flex-direction: column;
                     align-items: flex-start;
-                    gap: 1px;
+                    gap: 2px;
                     background: none;
                     border: none;
                     padding: 0;
@@ -3526,24 +3677,20 @@
                     right: 4px;
                     top: 50%;
                     transform: translateY(-50%);
-                    display: inline-flex;
+                    display: none;
                     align-items: center;
-                    gap: 0;
-                    padding: 1px;
+                    gap: 1px;
+                    padding: 1px 2px;
                     border-radius: 6px;
-                    background: rgba(255, 255, 255, 0.94);
+                    background: rgba(255, 255, 255, 0.96);
                     border: 1px solid #e2e8f0;
-                    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
-                    opacity: 0;
-                    pointer-events: none;
-                    transition: opacity 0.12s ease;
+                    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
                     z-index: 5;
                 }
-                table[data-aa-helper-target] tbody tr:hover .aa-row-actions,
-                table[data-aa-helper-target] tbody tr:focus-within .aa-row-actions,
-                table[data-aa-helper-target] tbody tr.aa-has-pinned-action .aa-row-actions {
-                    opacity: 1;
-                    pointer-events: auto;
+                table[data-aa-helper-target] tbody tr.aa-has-pinned-action .aa-row-actions,
+                body:not(.aa-helper-scrolling) table[data-aa-helper-target] tbody tr:hover .aa-row-actions,
+                table[data-aa-helper-target] tbody tr:focus-within .aa-row-actions {
+                    display: inline-flex;
                 }
                 .aa-row-act-btn {
                     display: inline-flex;
@@ -3559,19 +3706,19 @@
                     font-size: 12px;
                     line-height: 1;
                     cursor: pointer;
-                    transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
                 }
                 .aa-row-act-btn:hover:not(:disabled) {
                     background: #f1f5f9;
                     color: #0f172a;
                     border-color: #cbd5e1;
+                    opacity: 1;
                 }
                 .aa-row-act-btn:disabled {
-                    opacity: 0.35;
+                    opacity: 0.3;
                     cursor: not-allowed;
                 }
                 .aa-row-act-btn:not(.is-active-on):not(.is-prio-on):not(:hover) {
-                    filter: grayscale(1);
+                    opacity: 0.48;
                 }
                 .aa-row-act-btn.is-active-on {
                     background: #d1fae5;
@@ -3587,17 +3734,25 @@
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
-                    width: 16px;
+                    width: 20px;
                     height: 24px;
+                    border-radius: 4px;
                     color: #64748b;
-                    font-size: 11px;
+                    font-size: 12px;
                     cursor: grab;
                     user-select: none;
+                }
+                .aa-row-drag-handle:hover {
+                    background: #eef2ff;
+                    color: #4f46e5;
+                }
+                .aa-row-drag-handle:active {
+                    cursor: grabbing;
                 }
                 .aa-row-act-hover-only {
                     display: none;
                 }
-                table[data-aa-helper-target] tbody tr:hover .aa-row-act-hover-only,
+                body:not(.aa-helper-scrolling) table[data-aa-helper-target] tbody tr:hover .aa-row-act-hover-only,
                 table[data-aa-helper-target] tbody tr:focus-within .aa-row-act-hover-only {
                     display: inline-flex;
                 }
@@ -5145,6 +5300,7 @@
                 removeAllSubstituteRows(targetTable);
                 restoreOriginalDomOrder(targetTable, true);
                 removeZakkiGroup(targetTable);
+                document.body.classList.remove('aa-helper-scrolling');
                 targetTable.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
                 targetTable.querySelectorAll('tbody tr').forEach((row) => {
                     row.style.display = '';
@@ -9856,6 +10012,7 @@
                 if (!curKind || !curKey || !e.target?.closest?.('.aa-row-drag-handle')) return;
                 draggedTableRowKind = curKind;
                 draggedTableRowKey = curKey;
+                tr.classList.add('aa-table-row-dragging');
                 e.dataTransfer.effectAllowed = 'move';
                 try {
                     e.dataTransfer.setData('text/plain', curKey);
@@ -9896,8 +10053,8 @@
             tr.addEventListener('dragend', () => {
                 draggedTableRowKind = null;
                 draggedTableRowKey = null;
-                table.querySelectorAll('tbody tr.aa-table-dnd-over-top, tbody tr.aa-table-dnd-over-bottom').forEach((el) => {
-                    el.classList.remove('aa-table-dnd-over-top', 'aa-table-dnd-over-bottom');
+                table.querySelectorAll('tbody tr.aa-table-row-dragging, tbody tr.aa-table-dnd-over-top, tbody tr.aa-table-dnd-over-bottom').forEach((el) => {
+                    el.classList.remove('aa-table-row-dragging', 'aa-table-dnd-over-top', 'aa-table-dnd-over-bottom');
                 });
             });
         }
@@ -11949,6 +12106,7 @@ ${'<'}/script>
                 if (el) el.classList.remove('is-just-moved');
             }, 900);
             saveZakkiFieldsConfig();
+            fastSyncColumnOrder();
             if (activePanel === 'fields') {
                 const content = document.getElementById('aa-helper-panel-content');
                 if (content) {
@@ -11956,7 +12114,6 @@ ${'<'}/script>
                     lastRenderedPanelKey = getActivePanelRenderKey();
                 }
             }
-            fullSync();
         }
 
         function renderFieldsManagerPanel(panel) {
@@ -14707,7 +14864,8 @@ ${'<'}/script>
             next.splice(idx, 0, sourceName);
             priorityModels = next;
             savePriorityModels();
-            fullSync();
+            fastSyncPriorityOrder({ highlightModel: sourceName });
+            renderPriorityPanelNow();
         }
 
         function renderPriorityPanel(panel) {
@@ -15004,27 +15162,31 @@ ${'<'}/script>
             panel.querySelector('#aa-active-panel-toggle')?.addEventListener('click', () => {
                 activeEnabled = !activeEnabled;
                 safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
-                fullSync();
+                fastSyncActiveRows();
+                renderPriorityPanelNow();
             });
 
             panel.querySelector('#aa-prio-panel-toggle')?.addEventListener('click', () => {
                 priorityEnabled = !priorityEnabled;
                 safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
-                fullSync();
+                fastSyncPriorityOrder();
+                renderPriorityPanelNow();
             });
 
             panel.querySelector('#aa-active-clear')?.addEventListener('click', () => {
                 const prev = JSON.stringify(activeModels);
                 activeModels = [];
                 saveActiveModels();
-                fullSync();
+                fastSyncActiveRows();
+                renderPriorityPanelNow();
                 showToast('Cleared all Active models.', 'info', 6500, {
                     label: 'Undo',
                     onClick: () => {
                         try {
                             activeModels = normalizeActiveModels(JSON.parse(prev));
                             saveActiveModels();
-                            fullSync();
+                            fastSyncActiveRows();
+                            renderPriorityPanelNow();
                         } catch {
                             // ignore
                         }
@@ -17248,11 +17410,12 @@ ${'<'}/script>
                     await fullSync();
                 });
 
-                const activeToggleBtn = mkMenuSwitch('aa-helper-active-toggle-btn', 'Active models', 'Show or hide Active (model + reasoning) rows above Priority', async () => {
+                const activeToggleBtn = mkMenuSwitch('aa-helper-active-toggle-btn', 'Active models', 'Show or hide Active (model + reasoning) rows above Priority', () => {
                     if (isBusy) return;
                     activeEnabled = !activeEnabled;
                     safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
-                    await fullSync();
+                    fastSyncActiveRows();
+                    renderPriorityPanelNow();
                 });
 
                 const stickyActiveToggleBtn = mkMenuSwitch('aa-helper-sticky-active-toggle-btn', 'Sticky Active rows', 'Keep top Active rows stuck below the header while scrolling', () => {
@@ -17260,11 +17423,12 @@ ${'<'}/script>
                     setStickyActiveRows(!analysisPrefs.stickyActiveRows);
                 });
 
-                const priorityToggleBtn = mkMenuSwitch('aa-helper-priority-toggle-btn', 'Pin priority models', 'Enable or disable pinning priority models to top', async () => {
+                const priorityToggleBtn = mkMenuSwitch('aa-helper-priority-toggle-btn', 'Pin priority models', 'Enable or disable pinning priority models to top', () => {
                     if (isBusy) return;
                     priorityEnabled = !priorityEnabled;
                     safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
-                    await fullSync();
+                    fastSyncPriorityOrder();
+                    renderPriorityPanelNow();
                 });
 
                 const heatmapBtn = mkMenuSwitch('aa-helper-heatmap-toggle-btn', 'Heatmap', 'Shade Zakki cells by relative value (darker = better)', async () => {
@@ -17818,9 +17982,28 @@ ${'<'}/script>
                 if (creatorCountryDataNeeded()) requestCreatorCountryData();
                 requestNeededExternalData();
 
-                const activeNeedsVariants =
-                    activeEnabled &&
-                    activeModels.some((it) => it.variant && !it.variant.startsWith('__') && !findVariantSnapshotForModel(it.model, it.variant));
+                const activeNeedsVariants = (() => {
+                    if (!activeEnabled || activeModels.length === 0) return false;
+                    const expandableMissing = new Set();
+                    const tbody = table.querySelector('tbody');
+                    if (tbody) {
+                        for (const tr of getRealBodyRows(tbody)) {
+                            if (isChildRow(tr)) continue;
+                            const btn = getExpandButton(tr);
+                            if (!btn || btn.getAttribute('aria-expanded') !== 'false') continue;
+                            const mName = getRowModelAndVariant(tr).modelName;
+                            if (mName && !variantSnapshotCache.has(mName)) expandableMissing.add(mName.toLowerCase());
+                        }
+                    }
+                    if (expandableMissing.size === 0) return false;
+                    return activeModels.some(
+                        (it) =>
+                            it.variant &&
+                            !it.variant.startsWith('__') &&
+                            expandableMissing.has(it.model.toLowerCase()) &&
+                            !findVariantSnapshotForModel(it.model, it.variant)
+                    );
+                })();
                 if (
                     activeNeedsVariants ||
                     (filterEnabled && (filterState.variants.mode === 'custom' || filterState.license.mode !== 'all' || filterState.specialCases.some((it) => it.enabled) || filterState.numericRules.some((it) => it.enabled)))
@@ -17989,6 +18172,20 @@ ${'<'}/script>
             table.dataset.aaHelperAttached = 'true';
             if (tableListenerController) tableListenerController.abort();
             tableListenerController = new AbortController();
+
+            // Suppress hover-only button & row repaints while actively scrolling for smooth 60fps.
+            let tableScrollTimer = 0;
+            const markTableScrolling = () => {
+                if (!document.body.classList.contains('aa-helper-scrolling')) document.body.classList.add('aa-helper-scrolling');
+                if (tableScrollTimer) clearTimeout(tableScrollTimer);
+                tableScrollTimer = setTimeout(() => {
+                    tableScrollTimer = 0;
+                    document.body.classList.remove('aa-helper-scrolling');
+                }, 110);
+            };
+            const scrollHost = table.parentElement;
+            if (scrollHost) scrollHost.addEventListener('scroll', markTableScrolling, { passive: true, signal: tableListenerController.signal });
+            window.addEventListener('scroll', markTableScrolling, { passive: true, signal: tableListenerController.signal });
 
             table.addEventListener(
                 'click',
@@ -18402,7 +18599,7 @@ ${'<'}/script>
                 if (isSyncing) return;
                 if (
                     targetTable?.isConnected &&
-                    targetTable.dataset.aaHelperAttached === '1' &&
+                    Boolean(targetTable.dataset.aaHelperAttached) &&
                     location.pathname === lastObservedPath &&
                     location.search === lastObservedSearch &&
                     isLeaderboardModelsRoute()

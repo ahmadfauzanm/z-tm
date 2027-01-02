@@ -44,7 +44,17 @@ async function scenario() {
     const button = (tr, text) => [...tr.querySelectorAll('.aa-row-act-btn')].find((b) => b.textContent === text);
     const out = { bar: Boolean(document.getElementById('aa-helper-bar')) };
     button(table.querySelector('tbody tr'), '⚡').click();
-    await wait(500);
+    await wait(150);
+    const secondReal = [...table.querySelectorAll('tbody tr:not([data-aa-active-row])')][1];
+    button(secondReal, '⚡').click();
+    await wait(150);
+    const beforeOrder = active().map((tr) => tr.getAttribute('data-aa-active-model'));
+    button(active()[0], '↓').click();
+    await wait(150);
+    const afterOrder = active().map((tr) => tr.getAttribute('data-aa-active-model'));
+    out.reorderedFast = beforeOrder.length === 2 && afterOrder[0] === beforeOrder[1] && afterOrder[1] === beforeOrder[0];
+    button(active()[0], '⚡').click();
+    await wait(150);
     table.parentElement.scrollTop = 900;
     await wait(100);
     const superBox = table.querySelector('thead tr:nth-child(1) th')?.getBoundingClientRect();
@@ -108,7 +118,7 @@ async function main() {
         }
         const { result, exceptionDetails } = await send(100, 'Runtime.evaluate', { expression: `(${scenario})()`, awaitPromise: true, returnByValue: true });
         assert.ok(!exceptionDetails, exceptionDetails?.exception?.description);
-        assert.deepEqual(result.value, { bar: true, headerNoGap: true, scrollsAwayByDefault: true, stickyWhenEnabled: true, removed: true, undone: true, heatmapOn: true, problems: [] });
+        assert.deepEqual(result.value, { bar: true, reorderedFast: true, headerNoGap: true, scrollsAwayByDefault: true, stickyWhenEnabled: true, removed: true, undone: true, heatmapOn: true, problems: [] });
         console.log('Browser check passed');
     } finally {
         clearTimeout(timer);
