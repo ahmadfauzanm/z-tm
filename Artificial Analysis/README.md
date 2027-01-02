@@ -1,4 +1,12 @@
-# Artificial Analysis Leaderboard Helper — 2.26.0
+# Artificial Analysis Leaderboard Helper — 2.26.1
+
+## 2.26.1 — Performance Optimization & Sticky Header Seam Fix
+
+- **Eliminated scroll/sync lag:**
+  - Filtered `tableObserver` to ignore non-structural cell/tooltip/helper mutations and added an O(1) fast-path exit to `bodyObserver` when the leaderboard table is already attached.
+  - Memoized Zakki cell HTML, width, sort value, tooltip, heatmap background, and row action-bar signatures so unchanged cells and row buttons are skipped instead of torn down and recreated on every sync.
+  - Memoized external model tokenizing (`splitModelTokens`) and per-board lookup results (`matchExternalModelRecord`), debounced `resize` layout with `requestAnimationFrame`, and removed per-frame `backdrop-filter: blur(8px)` GPU readback on the floating dock.
+- **Fixed sticky header seam while scrolling:** Row 2 (`metricRow`) now aligns dynamically to row 1 (`superRow`) with a 1 px overlap (`--zkt-super-h`), preventing scrolling rows from peeking through the horizontal gap between the two sticky header rows at fractional DPI scaling.
 
 ## 2.26.0 — External Leaderboards (Intelligence.ai & Arena.ai)
 

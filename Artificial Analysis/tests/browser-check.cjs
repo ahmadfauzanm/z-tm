@@ -47,6 +47,9 @@ async function scenario() {
     await wait(500);
     table.parentElement.scrollTop = 900;
     await wait(100);
+    const superBox = table.querySelector('thead tr:nth-child(1) th')?.getBoundingClientRect();
+    const metricBox = table.querySelector('thead tr:nth-child(2) th')?.getBoundingClientRect();
+    out.headerNoGap = Boolean(superBox && metricBox && metricBox.top <= superBox.bottom);
     const cell = active()[0]?.cells[1];
     const box = cell?.getBoundingClientRect();
     out.scrollsAwayByDefault = Boolean(!active()[0]?.classList.contains('aa-active-sticky') && box && box.bottom <= 0);
@@ -105,7 +108,7 @@ async function main() {
         }
         const { result, exceptionDetails } = await send(100, 'Runtime.evaluate', { expression: `(${scenario})()`, awaitPromise: true, returnByValue: true });
         assert.ok(!exceptionDetails, exceptionDetails?.exception?.description);
-        assert.deepEqual(result.value, { bar: true, scrollsAwayByDefault: true, stickyWhenEnabled: true, removed: true, undone: true, heatmapOn: true, problems: [] });
+        assert.deepEqual(result.value, { bar: true, headerNoGap: true, scrollsAwayByDefault: true, stickyWhenEnabled: true, removed: true, undone: true, heatmapOn: true, problems: [] });
         console.log('Browser check passed');
     } finally {
         clearTimeout(timer);

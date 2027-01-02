@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.26.0
+// @version      2.26.1
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset, Intelligence.ai / DesignArena Code & Office boards + micro subcategories, Arena.ai WebDev Frontend & LLM boards via cross-tab sync), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -28,7 +28,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.26.0';
+        const SCRIPT_VERSION = '2.26.1';
         const ARENA_SHARED_STORE_KEY = 'aa_helper_v2_arena_store_v1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
@@ -3207,6 +3207,13 @@
                 }
 
                 /* Table integration (light-only) */
+                table[data-aa-helper-target] thead tr:nth-child(1) th {
+                    top: 0 !important;
+                }
+                /* Align row 2 flush with row 1 (1px overlap) so scrolling rows never peek through at fractional DPI scaling. */
+                table[data-aa-helper-target] thead tr:nth-child(2) th {
+                    top: var(--zkt-super-h, 35px) !important;
+                }
                 table[data-aa-helper-target] thead tr:nth-child(1) th:first-child,
                 table[data-aa-helper-target] thead tr:nth-child(2) th:first-child,
                 table[data-aa-helper-target] tbody tr td:first-child {
@@ -4269,11 +4276,10 @@
                     gap: 6px;
                     padding: 6px 9px;
                     border-radius: 12px;
-                    background: rgba(255, 255, 255, 0.96);
+                    background: rgba(255, 255, 255, 0.98);
                     color: var(--zk-text);
                     box-shadow: var(--zk-shadow);
                     border: 1px solid var(--zk-border-strong);
-                    backdrop-filter: blur(8px);
                     transition: right 0.2s ease;
                 }
                 body.aa-helper-drawer-open #aa-helper-bar {
@@ -7025,8 +7031,12 @@
             return s;
         }
 
+        const splitModelTokensCache = new Map();
         function splitModelTokens(raw) {
-            const norm = normalizeExternalText(raw);
+            const key = String(raw || '');
+            const hit = splitModelTokensCache.get(key);
+            if (hit) return hit;
+            const norm = normalizeExternalText(key);
             if (!norm) return { full: '', base: '', stripped: '', qualifiers: new Set() };
             const tokens = norm.split(' ').filter(Boolean);
             const qualifiers = new Set();
@@ -7044,12 +7054,15 @@
                 }
                 strippedTokens.push(tok);
             }
-            return {
+            const res = {
                 full: norm,
                 base: baseTokens.join(' '),
                 stripped: strippedTokens.join(' ') || baseTokens.join(' '),
                 qualifiers,
             };
+            if (splitModelTokensCache.size > 4000) splitModelTokensCache.clear();
+            splitModelTokensCache.set(key, res);
+            return res;
         }
 
         function buildExternalBoardIndex(cacheKey, stamp, rows) {
@@ -7077,7 +7090,7 @@
                     pushTo(stripped, parsed.stripped, rec);
                 }
             }
-            const idx = { stamp, exact, base, stripped };
+            const idx = { stamp, exact, base, stripped, matchCache: new Map() };
             externalBoardIndexCache.set(cacheKey, idx);
             return idx;
         }
@@ -7128,6 +7141,12 @@
             if (!boardData || !Array.isArray(boardData.rows) || boardData.rows.length === 0 || !modelName) return null;
             const stamp = boardData.fetchedAt || boardData.syncedAt || boardData.rows.length;
             const index = buildExternalBoardIndex(`${kind}:${fieldId}`, stamp, boardData.rows);
+            const lookupKey = `${modelName}|||${variantName || ''}`;
+            if (index.matchCache.has(lookupKey)) return index.matchCache.get(lookupKey);
+            const memo = (val) => {
+                index.matchCache.set(lookupKey, val);
+                return val;
+            };
             const cleanModel = cleanText(modelName);
             const cleanVar = cleanText(variantName);
             const hasVariant = Boolean(cleanVar && !cleanVar.startsWith('__'));
@@ -7142,14 +7161,14 @@
             // Tier 1: Exact full match (Model + Variant)
             const exactCombined = index.exact.get(aaCombined.full);
             if (exactCombined && exactCombined.length) {
-                return { ...exactCombined[0], matchType: 'exact' };
+                return memo({ ...exactCombined[0], matchType: 'exact' });
             }
 
             // Tier 2: Exact model match when standalone or matching qualifiers
             if (!hasVariant) {
                 const exactModel = index.exact.get(aaBase.full);
                 if (exactModel && exactModel.length) {
-                    return { ...exactModel[0], matchType: 'exact' };
+                    return memo({ ...exactModel[0], matchType: 'exact' });
                 }
             }
 
@@ -7157,17 +7176,17 @@
             const baseCandidates = index.base.get(aaCombined.base) || index.base.get(aaBase.base);
             if (baseCandidates && baseCandidates.length) {
                 const hit = pickBestExternalCandidate(baseCandidates, aaQuals, !hasVariant);
-                if (hit) return { ...hit, matchType: hit.isBaseFallback ? 'base' : 'exact' };
+                if (hit) return memo({ ...hit, matchType: hit.isBaseFallback ? 'base' : 'exact' });
             }
 
             // Tier 4: Date/preview-stripped match with compatible qualifier
             const strippedCandidates = index.stripped.get(aaCombined.stripped) || index.stripped.get(aaBase.stripped);
             if (strippedCandidates && strippedCandidates.length) {
                 const hit = pickBestExternalCandidate(strippedCandidates, aaQuals, !hasVariant);
-                if (hit) return { ...hit, matchType: hit.isBaseFallback ? 'base' : 'normalized' };
+                if (hit) return memo({ ...hit, matchType: hit.isBaseFallback ? 'base' : 'normalized' });
             }
 
-            return null;
+            return memo(null);
         }
 
         function gmFetchText(url, timeoutMs = 20000) {
@@ -8388,6 +8407,9 @@
         function applyFieldWidth(el, field) {
             const override = analysisPrefs.widths[field.id];
             const width = getEffectiveFieldMinWidth(field);
+            const widthKey = `${width}|${override ? 1 : 0}`;
+            if (el.__aaWidthKey === widthKey) return;
+            el.__aaWidthKey = widthKey;
             el.style.minWidth = width;
             el.style.width = override ? width : '';
             el.style.maxWidth = override ? width : '9007199254740991px';
@@ -8424,19 +8446,36 @@
                 applyFieldWidth(td, f);
 
                 if (expParent) {
-                    if (td.innerHTML !== '') td.innerHTML = '';
-                    td.removeAttribute(ATTRS.sortVal);
-                    td.removeAttribute('title');
+                    if (td.__aaHtml !== '') {
+                        td.innerHTML = '';
+                        td.__aaHtml = '';
+                    }
+                    if (td.__aaSortVal !== null) {
+                        td.removeAttribute(ATTRS.sortVal);
+                        td.__aaSortVal = null;
+                    }
+                    if (td.__aaTitle !== '') {
+                        td.removeAttribute('title');
+                        td.__aaTitle = '';
+                    }
                 } else {
                     const resolved = resolveFieldCell(f, modelName, variantName);
-                    if (td.innerHTML !== resolved.html) td.innerHTML = resolved.html;
-                    if (resolved.num !== null && Number.isFinite(resolved.num)) {
-                        td.setAttribute(ATTRS.sortVal, String(resolved.num));
-                    } else {
-                        td.removeAttribute(ATTRS.sortVal);
+                    if (td.__aaHtml !== resolved.html) {
+                        td.innerHTML = resolved.html;
+                        td.__aaHtml = resolved.html;
+                    }
+                    const nextSortVal = resolved.num !== null && Number.isFinite(resolved.num) ? String(resolved.num) : null;
+                    if (td.__aaSortVal !== nextSortVal) {
+                        if (nextSortVal !== null) td.setAttribute(ATTRS.sortVal, nextSortVal);
+                        else td.removeAttribute(ATTRS.sortVal);
+                        td.__aaSortVal = nextSortVal;
                     }
                     const source = f.kind === 'intel' ? 'Intelligence.ai (DesignArena)' : f.kind === 'arena' ? 'Arena.ai (LMArena synced)' : f.id === 'custom:release-date' || f.id === 'custom:creator-country' ? 'AA /models catalog' : PARAMETER_FIELDS.has(f.id) ? 'AA model parameter metadata (B)' : f.kind === 'custom' ? (['custom:aa-cai', 'custom:swe-atlas', 'custom:agent-count', 'custom:reward-hacking', 'custom:safety-refusal'].includes(f.id) ? 'Coding Agents / ' + codingAgentsStatus : 'Calculated from AA model metrics') : 'AA model leaderboard';
-                    td.title = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) && f.id !== 'custom:release-date' ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
+                    const nextTitle = [resolved.title, 'Source: ' + source, 'Model: ' + modelName + ' | Variant: ' + variantName, 'Status: ' + (Number.isFinite(resolved.num) ? 'Available' : resolved.text === '--' ? 'Unavailable' : 'Text'), Number.isFinite(resolved.num) && f.id !== 'custom:release-date' ? 'Raw value: ' + resolved.num : ''].filter(Boolean).join('\n');
+                    if (td.__aaTitle !== nextTitle) {
+                        td.title = nextTitle;
+                        td.__aaTitle = nextTitle;
+                    }
                 }
                 anchorAfter = td;
             }
@@ -9738,20 +9777,32 @@
             const { superRow, metricRow } = getHeaderRows(table);
             if (!superRow || !metricRow) return;
             const rows = Array.from(table.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`));
+            // Read every size first, then write, to avoid repeated layouts.
+            const superH = superRow.getBoundingClientRect().height;
+            const superTop = Math.max(0, Math.floor(superH) - 1);
             const modelWidth = metricRow.firstElementChild ? metricRow.firstElementChild.offsetWidth : 0;
             if (!analysisPrefs.stickyActiveRows) {
                 runWithoutObserving(() => {
-                    table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
+                    if (table.__aaSuperTop !== superTop) {
+                        table.style.setProperty('--zkt-super-h', `${superTop}px`);
+                        table.__aaSuperTop = superTop;
+                    }
+                    if (table.__aaModelW !== modelWidth) {
+                        table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
+                        table.__aaModelW = modelWidth;
+                    }
                     rows.forEach((tr) => {
-                        tr.classList.remove('aa-active-sticky', 'aa-active-sticky-last');
-                        tr.style.removeProperty('--zkt-sticky-top');
+                        if (tr.classList.contains('aa-active-sticky') || tr.classList.contains('aa-active-sticky-last')) {
+                            tr.classList.remove('aa-active-sticky', 'aa-active-sticky-last');
+                            tr.style.removeProperty('--zkt-sticky-top');
+                        }
                     });
                 });
                 return;
             }
             const scroller = table.parentElement;
-            // Read every size first, then write, to avoid repeated layouts.
-            const headerHeight = superRow.getBoundingClientRect().height + metricRow.getBoundingClientRect().height;
+            const metricH = metricRow.getBoundingClientRect().height;
+            const headerHeight = superTop + metricH;
             const heights = rows.map((tr) => tr.getBoundingClientRect().height);
             const viewport = Math.min(scroller?.clientHeight || window.innerHeight, window.innerHeight);
             const tops = computeStickyTops(headerHeight, heights, viewport);
@@ -9763,7 +9814,14 @@
                 }
             }
             runWithoutObserving(() => {
-                table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
+                if (table.__aaSuperTop !== superTop) {
+                    table.style.setProperty('--zkt-super-h', `${superTop}px`);
+                    table.__aaSuperTop = superTop;
+                }
+                if (table.__aaModelW !== modelWidth) {
+                    table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
+                    table.__aaModelW = modelWidth;
+                }
                 rows.forEach((tr, idx) => {
                     const isSticky = tops[idx] !== null;
                     tr.classList.toggle('aa-active-sticky', isSticky);
@@ -9869,8 +9927,7 @@
             priorityModels.forEach((name, idx) => prioLowerMap.set(name.toLowerCase(), { name, idx }));
 
             runWithoutObserving(() => {
-                // Remove stale action bars before re-attaching cleanly
-                tbody.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
+                const keptBars = new Set();
 
                 // 1. Active rows at the top of tbody
                 const activeTrs = Array.from(tbody.querySelectorAll(`tr[${ATTRS.activeRow}]`));
@@ -9885,9 +9942,18 @@
                     tr.classList.add('aa-has-pinned-action');
                     attachTableRowDragHandlers(tr, 'active', activeKey, table);
 
+                    const sig = `a|${idx}|${activeModels.length}|${model}|${variant}`;
+                    const existing = firstTd.querySelector(`[${ATTRS.rowActions}]`);
+                    if (existing && existing.dataset.aaActSig === sig) {
+                        keptBars.add(existing);
+                        return;
+                    }
+                    if (existing) existing.remove();
+
                     const bar = document.createElement('span');
                     bar.className = 'aa-row-actions';
                     bar.setAttribute(ATTRS.rowActions, '1');
+                    bar.dataset.aaActSig = sig;
 
                     bar.appendChild(createRowDragHandle('Drag to reorder Active'));
 
@@ -9912,6 +9978,7 @@
                         )
                     );
                     firstTd.appendChild(bar);
+                    keptBars.add(bar);
                 });
 
                 // 2. Real model groups (parent, substitute, and child rows)
@@ -9934,56 +10001,67 @@
                         const firstTd = displayTr.querySelector('td:first-child');
                         if (firstTd) {
                             displayTr.classList.toggle('aa-has-pinned-action', isPrioActive || isRowActive);
-                            const bar = document.createElement('span');
-                            bar.className = 'aa-row-actions';
-                            bar.setAttribute(ATTRS.rowActions, '1');
-
                             if (isPrioActive) {
                                 attachTableRowDragHandlers(displayTr, 'priority', prioInfo.name, table);
-                                bar.appendChild(createRowDragHandle('Drag to reorder Priority'));
-
-                                bar.appendChild(
-                                    createRowActionBtn(
-                                        '↑',
-                                        `Move ${modelName} up in Priority`,
-                                        'aa-row-act-hover-only',
-                                        () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx - 1),
-                                        prioInfo.idx === 0
-                                    )
-                                );
-                                bar.appendChild(
-                                    createRowActionBtn(
-                                        '↓',
-                                        `Move ${modelName} down in Priority`,
-                                        'aa-row-act-hover-only',
-                                        () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx + 1),
-                                        prioInfo.idx >= priorityModels.length - 1
-                                    )
-                                );
                             } else {
                                 delete displayTr.dataset.aaRowDndKind;
                                 delete displayTr.dataset.aaRowDndKey;
                             }
+                            const sig = `p|${isPrio ? 1 : 0}|${isPrioActive ? 1 : 0}|${prioInfo ? prioInfo.idx : -1}|${priorityModels.length}|${isRowActive ? 1 : 0}|${modelName}|${displayVariant}`;
+                            const existing = firstTd.querySelector(`[${ATTRS.rowActions}]`);
+                            if (existing && existing.dataset.aaActSig === sig) {
+                                keptBars.add(existing);
+                            } else {
+                                if (existing) existing.remove();
+                                const bar = document.createElement('span');
+                                bar.className = 'aa-row-actions';
+                                bar.setAttribute(ATTRS.rowActions, '1');
+                                bar.dataset.aaActSig = sig;
 
-                            bar.appendChild(
-                                createRowActionBtn(
-                                    '⚡',
-                                    isRowActive
-                                        ? `Remove ${modelName}${vLbl ? ` (${vLbl})` : ''} from Active`
-                                        : `Add ${modelName}${vLbl ? ` (${vLbl})` : ''} to Active`,
-                                    isRowActive ? 'is-active-on' : '',
-                                    () => toggleActiveModel(modelName, displayVariant)
-                                )
-                            );
-                            bar.appendChild(
-                                createRowActionBtn(
-                                    '📌',
-                                    isPrio ? `Unpin ${modelName} from Priority` : `Pin ${modelName} to Priority`,
-                                    isPrio ? 'is-prio-on' : '',
-                                    () => togglePriorityModel(modelName)
-                                )
-                            );
-                            firstTd.appendChild(bar);
+                                if (isPrioActive) {
+                                    bar.appendChild(createRowDragHandle('Drag to reorder Priority'));
+
+                                    bar.appendChild(
+                                        createRowActionBtn(
+                                            '↑',
+                                            `Move ${modelName} up in Priority`,
+                                            'aa-row-act-hover-only',
+                                            () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx - 1),
+                                            prioInfo.idx === 0
+                                        )
+                                    );
+                                    bar.appendChild(
+                                        createRowActionBtn(
+                                            '↓',
+                                            `Move ${modelName} down in Priority`,
+                                            'aa-row-act-hover-only',
+                                            () => movePriorityModelByIndex(prioInfo.idx, prioInfo.idx + 1),
+                                            prioInfo.idx >= priorityModels.length - 1
+                                        )
+                                    );
+                                }
+
+                                bar.appendChild(
+                                    createRowActionBtn(
+                                        '⚡',
+                                        isRowActive
+                                            ? `Remove ${modelName}${vLbl ? ` (${vLbl})` : ''} from Active`
+                                            : `Add ${modelName}${vLbl ? ` (${vLbl})` : ''} to Active`,
+                                        isRowActive ? 'is-active-on' : '',
+                                        () => toggleActiveModel(modelName, displayVariant)
+                                    )
+                                );
+                                bar.appendChild(
+                                    createRowActionBtn(
+                                        '📌',
+                                        isPrio ? `Unpin ${modelName} from Priority` : `Pin ${modelName} to Priority`,
+                                        isPrio ? 'is-prio-on' : '',
+                                        () => togglePriorityModel(modelName)
+                                    )
+                                );
+                                firstTd.appendChild(bar);
+                                keptBars.add(bar);
+                            }
                         }
                     }
 
@@ -9998,9 +10076,18 @@
                         const cvLbl = formatActiveVariantLabel(cVar);
                         childTr.classList.toggle('aa-has-pinned-action', childIsActive);
 
+                        const sig = `c|${childIsActive ? 1 : 0}|${modelName}|${cVar}`;
+                        const existing = firstTd.querySelector(`[${ATTRS.rowActions}]`);
+                        if (existing && existing.dataset.aaActSig === sig) {
+                            keptBars.add(existing);
+                            continue;
+                        }
+                        if (existing) existing.remove();
+
                         const bar = document.createElement('span');
                         bar.className = 'aa-row-actions';
                         bar.setAttribute(ATTRS.rowActions, '1');
+                        bar.dataset.aaActSig = sig;
                         bar.appendChild(
                             createRowActionBtn(
                                 '⚡',
@@ -10012,8 +10099,14 @@
                             )
                         );
                         firstTd.appendChild(bar);
+                        keptBars.add(bar);
                     }
                 }
+
+                // Remove only stale action bars that are no longer needed
+                tbody.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => {
+                    if (!keptBars.has(el)) el.remove();
+                });
             });
         }
 
@@ -15331,16 +15424,38 @@ ${'<'}/script>
                 if (!byField.has(id)) byField.set(id, []);
                 byField.get(id).push(td);
             }
+            const setBg = (td, color) => {
+                if (td.__aaBg === color) return;
+                td.style.backgroundColor = color;
+                td.__aaBg = color;
+            };
             for (const [id, cells] of byField.entries()) {
-                for (const td of cells) if (td.style.backgroundColor) td.style.backgroundColor = '';
-                if (!analysisPrefs.heatmap || HEATMAP_NEUTRAL_FIELDS.has(id)) continue;
-                const valid = cells.filter((td) => td.closest('tr')?.style.display !== 'none' && td.hasAttribute(ATTRS.sortVal)).map((td) => ({ td, value: Number(td.getAttribute(ATTRS.sortVal)) })).filter((cell) => Number.isFinite(cell.value));
-                // Active rows are copies of rows below: color them, but do not count them twice in the scale.
-                const source = valid.filter((cell) => !cell.td.closest(`tr[${ATTRS.activeRow}]`));
-                const heat = createHeatScale((source.length ? source : valid).map((cell) => cell.value), isLowerBetterField(id));
-                if (!heat) continue;
+                if (!analysisPrefs.heatmap || HEATMAP_NEUTRAL_FIELDS.has(id)) {
+                    for (const td of cells) setBg(td, '');
+                    continue;
+                }
+                const valid = [];
+                const sourceVals = [];
+                const validSet = new Set();
+                for (const td of cells) {
+                    const tr = td.parentElement;
+                    if (!tr || tr.style.display === 'none' || !td.hasAttribute(ATTRS.sortVal)) continue;
+                    const value = Number(td.getAttribute(ATTRS.sortVal));
+                    if (!Number.isFinite(value)) continue;
+                    valid.push({ td, value });
+                    validSet.add(td);
+                    if (!tr.hasAttribute(ATTRS.activeRow)) sourceVals.push(value);
+                }
+                const heat = createHeatScale(sourceVals.length ? sourceVals : valid.map((cell) => cell.value), isLowerBetterField(id));
+                if (!heat) {
+                    for (const td of cells) setBg(td, '');
+                    continue;
+                }
+                for (const td of cells) {
+                    if (!validSet.has(td)) setBg(td, '');
+                }
                 for (const cell of valid) {
-                    cell.td.style.backgroundColor = heatColor(heat(cell.value));
+                    setBg(cell.td, heatColor(heat(cell.value)));
                 }
             }
         }
@@ -17964,8 +18079,38 @@ ${'<'}/script>
 
             if (!IS_EXPORTED_SNAPSHOT) {
                 if (tableObserver) tableObserver.disconnect();
-                tableObserver = new MutationObserver(() => {
-                    if (!isSyncing) scheduleSync();
+                tableObserver = new MutationObserver((mutations) => {
+                    if (isSyncing) return;
+                    let structuralChange = false;
+                    for (let i = 0; i < mutations.length; i++) {
+                        const m = mutations[i];
+                        const t = m.target;
+                        if (t && t.nodeType === 1) {
+                            if (t.closest?.(`[${ATTRS.rowActions}], [${ATTRS.activeRow}], [${ATTRS.subRow}], [${ATTRS.zakkiCol}], [${ATTRS.zakkiSuper}]`)) {
+                                continue;
+                            }
+                            const tag = t.tagName;
+                            if (tag === 'TBODY' || tag === 'THEAD' || tag === 'TABLE' || tag === 'TR') {
+                                structuralChange = true;
+                                break;
+                            }
+                        }
+                        for (const node of m.addedNodes) {
+                            if (node.nodeType === 1 && (node.tagName === 'TR' || node.tagName === 'TH' || node.tagName === 'TBODY' || node.tagName === 'THEAD')) {
+                                structuralChange = true;
+                                break;
+                            }
+                        }
+                        if (structuralChange) break;
+                        for (const node of m.removedNodes) {
+                            if (node.nodeType === 1 && (node.tagName === 'TR' || node.tagName === 'TH' || node.tagName === 'TBODY' || node.tagName === 'THEAD')) {
+                                structuralChange = true;
+                                break;
+                            }
+                        }
+                        if (structuralChange) break;
+                    }
+                    if (structuralChange) scheduleSync();
                 });
                 tableObserver.observe(table, { childList: true, subtree: true });
             }
@@ -17978,11 +18123,16 @@ ${'<'}/script>
                 if (exportMenuOpen && outside('aa-helper-export-menu', 'aa-helper-export-menu-btn')) closeExportMenu();
                 if (syncMenuOpen && outside('aa-helper-sync-menu', 'aa-helper-sync-menu-btn')) closeSyncMenu();
             }, { signal });
+            let resizeRaf = 0;
             window.addEventListener('resize', () => {
-                if (viewMenuOpen) positionViewMenu();
-                if (exportMenuOpen) positionExportMenu();
-                if (syncMenuOpen) positionSyncMenu();
-                layoutStickyTable();
+                if (resizeRaf) return;
+                resizeRaf = requestAnimationFrame(() => {
+                    resizeRaf = 0;
+                    if (viewMenuOpen) positionViewMenu();
+                    if (exportMenuOpen) positionExportMenu();
+                    if (syncMenuOpen) positionSyncMenu();
+                    layoutStickyTable();
+                });
             }, { signal });
             document.addEventListener('keydown', (e) => {
                 if (!isBusy && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.target?.closest?.('input, textarea, select, [contenteditable="true"]') && getTable()) {
@@ -18250,6 +18400,15 @@ ${'<'}/script>
             let bodyObsTimer = null;
             const bodyObserver = new MutationObserver(() => {
                 if (isSyncing) return;
+                if (
+                    targetTable?.isConnected &&
+                    targetTable.dataset.aaHelperAttached === '1' &&
+                    location.pathname === lastObservedPath &&
+                    location.search === lastObservedSearch &&
+                    isLeaderboardModelsRoute()
+                ) {
+                    return;
+                }
                 handleUrlChange();
                 if (bodyObsTimer) return;
                 bodyObsTimer = setTimeout(() => {
@@ -18699,10 +18858,9 @@ ${'<'}/script>
             pill.style.cssText = [
                 'position:fixed', 'right:16px', 'bottom:16px', 'z-index:99999',
                 'display:flex', 'align-items:center', 'gap:8px', 'padding:7px 11px',
-                'border-radius:10px', 'background:rgba(255,255,255,0.96)', 'color:#0f172a',
+                'border-radius:10px', 'background:rgba(255,255,255,0.98)', 'color:#0f172a',
                 'border:1px solid #cbd5e1', 'box-shadow:0 4px 20px rgba(15,23,42,0.14)',
                 'font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif', 'font-size:12px',
-                'backdrop-filter:blur(8px)',
             ].join(';');
 
             const brand = document.createElement('span');
