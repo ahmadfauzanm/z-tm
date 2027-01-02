@@ -1,4 +1,13 @@
-# Artificial Analysis Leaderboard Helper — 2.25.0
+# Artificial Analysis Leaderboard Helper — 2.25.1
+
+## 2.25.1 — Scrollable Active Rows by Default & Bug Fixes
+
+- **Active rows now scroll normally by default** instead of sticking to the top of the table while scrolling. If you want the top Active rows to stay pinned under the header, turn on the opt-in **Sticky** toggle in `Priority` or `View ▾ → Sticky Active rows` (with a crisp bottom divider on the last sticky row).
+- **Fixed Excel (`.xlsx`) export** duplicating synthetic Active rows at the top of the sheet.
+- **Fixed React table reconciliation guards** by clearing synthetic Active rows before Expand/Collapse All, Variant Scan, Interactive HTML export, and SPA table detach.
+- **Fixed disabled primary custom sort column** staying stuck active when the sorted Zakki column is hidden.
+- **Fixed Analysis History delete** resurrecting the last deleted snapshot as `"Migrated Baseline"`, and hardened Gist history pull against invalid or truncated (>1 MB) JSON.
+- **Fixed smaller UI/filter bugs:** cancelled Active drags no longer leave `.is-dragging` stuck, Command Palette `Shift+Enter` works on expanded models, Pareto & Palette compare limits count only visible selected variants, manual keyword re-add respects the current Include/Exclude mode, clearing the Creator chip preserves its combinator, and the sticky Model column keeps `!important` z-index priority.
 
 ## 2.25.0 — Active Rows Stay Visible
 

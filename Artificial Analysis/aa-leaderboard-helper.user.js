@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Artificial Analysis Leaderboard Helper
 // @namespace    https://artificialanalysis.ai/
-// @version      2.25.0
+// @version      2.25.1
 // @description  Compact floating dock + tabbed side drawer for Artificial Analysis Models Leaderboard: Configurable "Zakki" column group (Coding Agent Index, Reward Hacking & Safety Refusals, Frontier + Terminal Index, SWE-Atlas-QnA-AA, Total & Active Parameters, Release Date, Creator Country, II v5.1 preset), Compact 1-word-per-line headers, Hide Native toggle, Views (Presets saving filters + columns + sort), Quick Command Palette (Alt+Shift+K), Interactive Pareto & Compare Radar with tabbed Analysis drawer, Multi-Snapshot History Timeline & Gist Backup, Active (model + reasoning) & Priority Models with 1-click table shortcuts and direct in-table reordering, 1-Click Device Pairing & Smart Secret Gist Auto-Sync, and XLSX/HTML/Markdown/CSV/JSON Export.
 // @author       Antigravity
 // @match        https://artificialanalysis.ai/*
@@ -25,7 +25,7 @@
     'use strict';
 
     function runLeaderboardHelper(RUNTIME_CONFIG) {
-        const SCRIPT_VERSION = '2.25.0';
+        const SCRIPT_VERSION = '2.25.1';
         const cfg = RUNTIME_CONFIG || {};
         const IS_EXPORTED_SNAPSHOT = Boolean(cfg.isExportedSnapshot);
         const SNAP_PREFIX = IS_EXPORTED_SNAPSHOT ? `aa_snap_${cfg.snapshotId || 'default'}_` : 'aa_helper_v2_';
@@ -1177,6 +1177,7 @@
                 agentName: typeof raw?.agentName === 'string' ? raw.agentName.trim() : '',
                 frontierWeight: Number.isFinite(raw?.frontierWeight) ? Math.max(0, Math.min(100, raw.frontierWeight)) : 50,
                 heatmap: raw?.heatmap === true,
+                stickyActiveRows: raw?.stickyActiveRows === true,
                 paretoLogX: raw?.paretoLogX === true,
                 paretoLogY: raw?.paretoLogY === true,
                 paretoColorBy: ['frontier', 'creator', 'license'].includes(raw?.paretoColorBy) ? raw.paretoColorBy : 'frontier',
@@ -1712,6 +1713,9 @@
                     const ap = normalizeAnalysisPrefs(src.analysisPrefs);
                     if (!ap.importantFields || Object.keys(ap.importantFields).length === 0) {
                         delete ap.importantFields;
+                    }
+                    if (!ap.stickyActiveRows) {
+                        delete ap.stickyActiveRows;
                     }
                     return ap;
                 })(),
@@ -2982,7 +2986,7 @@
                     max-width: var(--zk-model-width, none);
                 }
                 table[data-aa-helper-target] tbody tr td:first-child {
-                    z-index: 10;
+                    z-index: 10 !important;
                     background-color: hsl(var(--background, 0 0% 100%));
                 }
                 body.aa-helper-zakki-on table[data-aa-helper-target] tbody tr td:first-child div.border-l-4:not(.border-transparent) {
@@ -3203,7 +3207,8 @@
                     position: sticky;
                     left: calc(var(--zkt-model-w, 235px) + 8px);
                 }
-                table[data-aa-helper-target] tbody tr.aa-active-last td {
+                table[data-aa-helper-target] tbody tr.aa-active-last td,
+                table[data-aa-helper-target] tbody tr.aa-active-sticky-last td {
                     border-bottom: 2px solid var(--zkt-active-line);
                 }
                 table[data-aa-helper-target] tbody tr.aa-table-dnd-over-top td {
@@ -4848,6 +4853,7 @@
         }
 
         function getTable() {
+            if (typeof document === 'undefined') return null;
             if (IS_EXPORTED_SNAPSHOT) {
                 const snapshot = document.querySelector('.aa-export-table-wrap table') || document.querySelector('table:not(.aa-cmp):not(.zk-table)');
                 if (snapshot) snapshot.dataset.aaHelperTarget = '1';
@@ -4894,13 +4900,16 @@
             tableObserver = null;
             tableListenerController = null;
             if (targetTable.isConnected) {
+                removeAllActiveRows(targetTable);
                 removeAllSubstituteRows(targetTable);
                 restoreOriginalDomOrder(targetTable, true);
                 removeZakkiGroup(targetTable);
+                targetTable.querySelectorAll(`[${ATTRS.rowActions}]`).forEach((el) => el.remove());
                 targetTable.querySelectorAll('tbody tr').forEach((row) => {
                     row.style.display = '';
                     row.removeAttribute(ATTRS.priorityRow);
                     row.removeAttribute(ATTRS.origIdx);
+                    row.classList.remove('aa-has-pinned-action', 'aa-active-sticky', 'aa-active-sticky-last');
                 });
             }
             delete targetTable.dataset.aaHelperAttached;
@@ -7967,7 +7976,12 @@
         function getCustomSortFields() {
             if (!customSortCol || !customSortDir) return [];
             const enabled = new Set(getActiveZakkiFields().map((field) => field.id));
-            return [{ id: customSortCol, dir: customSortDir }, ...customSortExtras.filter((sort) => sort.id !== customSortCol && enabled.has(sort.id))];
+            const out = [];
+            if (enabled.has(customSortCol)) out.push({ id: customSortCol, dir: customSortDir });
+            for (const sort of customSortExtras) {
+                if (sort.id !== customSortCol && enabled.has(sort.id)) out.push(sort);
+            }
+            return out;
         }
 
         function compareSortKeys(a, b, sorts) {
@@ -8012,7 +8026,14 @@
 
         function applyCustomSort(table) {
             if (!table) return;
-            if (!customSortCol || !customSortDir) {
+            const sorts = getCustomSortFields();
+            if (!customSortCol || !customSortDir || sorts.length === 0) {
+                if (customSortCol !== null || customSortDir !== null || customSortExtras.length > 0) {
+                    customSortCol = null;
+                    customSortDir = null;
+                    customSortExtras = [];
+                    updateAllZakkiSortButtons(table);
+                }
                 if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
                     applyNativeSort(table);
                 } else {
@@ -8024,7 +8045,6 @@
             if (!tbody) return;
 
             const groups = buildRowGroups(tbody);
-            const sorts = getCustomSortFields();
             const sortKeys = new Map();
             const keysFor = (tr) => {
                 if (!sortKeys.has(tr)) sortKeys.set(tr, sorts.map((sort) => getRowSortScore(tr, sort.id)));
@@ -8111,6 +8131,7 @@
             if (restoreSortLater) restoreOriginalDomOrder(table, true);
 
             try {
+                removeAllActiveRows(table);
                 removeAllSubstituteRows(table);
                 const CHUNK = 35;
                 for (let i = 0; i < targets.length; i += CHUNK) {
@@ -8131,6 +8152,7 @@
         }
 
         async function restoreExpandedModels(table, expandedNames) {
+            removeAllActiveRows(table);
             removeAllSubstituteRows(table);
             if (!IS_EXPORTED_SNAPSHOT) restoreOriginalDomOrder(table, true);
             const previousSyncing = isSyncing;
@@ -8498,6 +8520,8 @@
             isSyncing = true;
             const expandedNames = new Set(getExpandState(table).expanded.map((btn) => getRowModelAndVariant(btn.closest('tr')).modelName));
             try {
+                removeAllActiveRows(table);
+                removeAllSubstituteRows(table);
                 const CHUNK = 30;
                 for (let i = 0; i < missingBtns.length; i += CHUNK) {
                     const slice = missingBtns.slice(i, i + CHUNK);
@@ -8847,9 +8871,10 @@
                         }
                     }
 
-                    // Populate Zakki cells using resolved effectiveVariant
+                    // Populate Zakki cells using resolved effectiveVariant and canonical model casing
+                    const zakkiModelName = (!hit && cachedRow && cachedRow.modelName) ? cachedRow.modelName : modelName;
                     if (showZakki && activeFields.length > 0) {
-                        updateZakkiCellsInRow(activeTr, modelName, effectiveVariant, false, false, activeFields);
+                        updateZakkiCellsInRow(activeTr, zakkiModelName, effectiveVariant, false, false, activeFields);
                     } else {
                         activeTr.querySelectorAll(`td[${ATTRS.zakkiCol}]`).forEach((td) => td.remove());
                     }
@@ -8880,23 +8905,51 @@
             });
         }
 
+        function setStickyActiveRows(enabled) {
+            analysisPrefs = normalizeAnalysisPrefs({ ...analysisPrefs, stickyActiveRows: Boolean(enabled) });
+            saveAnalysisPrefs();
+            layoutStickyTable();
+            renderPriorityPanelNow();
+            updateFloatingUI();
+        }
+
         function layoutStickyTable(table = getTable()) {
             if (!table) return;
             const { superRow, metricRow } = getHeaderRows(table);
             if (!superRow || !metricRow) return;
             const rows = Array.from(table.querySelectorAll(`tbody tr[${ATTRS.activeRow}]`));
+            const modelWidth = metricRow.firstElementChild ? metricRow.firstElementChild.offsetWidth : 0;
+            if (!analysisPrefs.stickyActiveRows) {
+                runWithoutObserving(() => {
+                    table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
+                    rows.forEach((tr) => {
+                        tr.classList.remove('aa-active-sticky', 'aa-active-sticky-last');
+                        tr.style.removeProperty('--zkt-sticky-top');
+                    });
+                });
+                return;
+            }
             const scroller = table.parentElement;
             // Read every size first, then write, to avoid repeated layouts.
             const headerHeight = superRow.getBoundingClientRect().height + metricRow.getBoundingClientRect().height;
             const heights = rows.map((tr) => tr.getBoundingClientRect().height);
-            const modelWidth = metricRow.firstElementChild ? metricRow.firstElementChild.offsetWidth : 0;
             const viewport = Math.min(scroller?.clientHeight || window.innerHeight, window.innerHeight);
             const tops = computeStickyTops(headerHeight, heights, viewport);
+            let lastStickyIdx = -1;
+            for (let i = tops.length - 1; i >= 0; i--) {
+                if (tops[i] !== null) {
+                    lastStickyIdx = i;
+                    break;
+                }
+            }
             runWithoutObserving(() => {
                 table.style.setProperty('--zkt-model-w', `${modelWidth}px`);
                 rows.forEach((tr, idx) => {
-                    tr.classList.toggle('aa-active-sticky', tops[idx] !== null);
-                    if (tops[idx] !== null) tr.style.setProperty('--zkt-sticky-top', `${tops[idx]}px`);
+                    const isSticky = tops[idx] !== null;
+                    tr.classList.toggle('aa-active-sticky', isSticky);
+                    tr.classList.toggle('aa-active-sticky-last', isSticky && idx === lastStickyIdx);
+                    if (isSticky) tr.style.setProperty('--zkt-sticky-top', `${tops[idx]}px`);
+                    else tr.style.removeProperty('--zkt-sticky-top');
                 });
             });
         }
@@ -9485,7 +9538,7 @@
                 });
 
                 const tbody = table.querySelector('tbody');
-                const trs = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.snapCollapsed}="1"])`));
+                const trs = Array.from(tbody.querySelectorAll(`tr:not([${ATTRS.snapCollapsed}="1"]):not([${ATTRS.activeRow}])`));
                 const sheetRows = [];
                 let currentParent = null;
 
@@ -10133,6 +10186,7 @@
                 if (releaseDateDataNeeded()) await ensureReleaseDateData();
                 if (creatorCountryDataNeeded()) await ensureCreatorCountryData();
 
+                removeAllActiveRows(table);
                 removeAllSubstituteRows(table);
                 restoreOriginalDomOrder(table, true);
                 removeZakkiGroup(table);
@@ -10544,6 +10598,7 @@ ${'<'}/script>
                         'priority',
                         activeModels,
                         activeEnabled,
+                        analysisPrefs.stickyActiveRows,
                         priorityModels,
                         priorityEnabled,
                         filterCounts.visible,
@@ -12592,7 +12647,7 @@ ${'<'}/script>
                 const names = e.target.value.split(/[\n,]+/).map(cleanText).filter(Boolean).map((name) => ({name:known.get(name.toLowerCase()) || name,known:known.has(name.toLowerCase())}));
                 if (!names.length) return;
                 e.target.value = '';
-                filterState.manual.items = setManualModelSelection(filterState.manual.items, names, true);
+                filterState.manual.items = setManualModelSelection(filterState.manual.items, names, true, filterState.manual.includeMode);
                 updateManualSelectionUI(panel);
                 refreshFilters();
             });
@@ -13534,6 +13589,10 @@ ${'<'}/script>
                         <div class="zk-card__head">
                             <span class="zk-card__title">⚡ Active (model + reasoning)</span>
                             <div class="zk-card__actions">
+                                <button type="button" id="aa-active-sticky-toggle" class="zk-switch" role="switch" aria-checked="${analysisPrefs.stickyActiveRows ? 'true' : 'false'}" title="Keep top Active rows stuck below the header while scrolling">
+                                    <span class="zk-switch__track"><span class="zk-switch__thumb"></span></span>
+                                    <span>Sticky</span>
+                                </button>
                                 <button type="button" id="aa-active-panel-toggle" class="zk-switch" role="switch" aria-checked="${activeEnabled ? 'true' : 'false'}" title="Show or hide Active rows above Priority">
                                     <span class="zk-switch__track"><span class="zk-switch__thumb"></span></span>
                                     <span>${activeEnabled ? 'ON' : 'OFF'}</span>
@@ -13753,6 +13812,10 @@ ${'<'}/script>
             const nextList = panel.querySelector('.aa-prio-filtered-list');
             if (nextList && prevListTop > 0) nextList.scrollTop = prevListTop;
 
+            panel.querySelector('#aa-active-sticky-toggle')?.addEventListener('click', () => {
+                setStickyActiveRows(!analysisPrefs.stickyActiveRows);
+            });
+
             panel.querySelector('#aa-active-panel-toggle')?.addEventListener('click', () => {
                 activeEnabled = !activeEnabled;
                 safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
@@ -13908,7 +13971,7 @@ ${'<'}/script>
                 item.addEventListener('dragend', () => {
                     draggedActiveKey = null;
                     panel.querySelectorAll('.aa-active-dnd-item').forEach((el) => {
-                        el.classList.remove('aa-dnd-dragging', 'aa-dnd-over-top', 'aa-dnd-over-bottom');
+                        el.classList.remove('is-dragging', 'aa-dnd-over-top', 'aa-dnd-over-bottom');
                     });
                 });
             });
@@ -14307,11 +14370,36 @@ ${'<'}/script>
                 return false;
             }
             const fileObj = res.json?.files?.[HISTORY_GIST_FILENAME];
-            if (!fileObj || !fileObj.content) {
+            if (!fileObj || (!fileObj.content && !fileObj.raw_url)) {
                 showToast('No history backup found in Secret Gist yet.', 'info');
                 return false;
             }
-            const parsed = JSON.parse(fileObj.content);
+            let rawContent = fileObj.content || '';
+            if (fileObj.truncated && fileObj.raw_url) {
+                try {
+                    const rawUrl = new URL(fileObj.raw_url);
+                    if (rawUrl.protocol !== 'https:' || rawUrl.hostname !== 'gist.githubusercontent.com') {
+                        showToast('History pull failed: unexpected Gist download host.', 'error');
+                        return false;
+                    }
+                    const rawRes = await githubApiRequest({ url: fileObj.raw_url, method: 'GET', token: gh.token, parseJson: false });
+                    if (!rawRes.ok || !rawRes.text) {
+                        showToast(`History pull failed: ${formatGitHubError(rawRes.status, rawRes.json?.message, 'gist')}`, 'error');
+                        return false;
+                    }
+                    rawContent = rawRes.text;
+                } catch {
+                    showToast('History pull failed: could not download full Gist history.', 'error');
+                    return false;
+                }
+            }
+            let parsed;
+            try {
+                parsed = JSON.parse(rawContent);
+            } catch {
+                showToast('History pull failed: Secret Gist history JSON is invalid or truncated.', 'error');
+                return false;
+            }
             const remoteSnaps = Array.isArray(parsed?.snapshots) ? parsed.snapshots : [];
             const merged = saveHistorySnapshots(mergeHistorySnapshots(loadHistorySnapshots(), remoteSnaps));
             showToast(`Pulled & merged history (${merged.length} total snapshot(s)).`, 'success');
@@ -14888,7 +14976,7 @@ ${'<'}/script>
                         const key = found.hit.row.key;
                         if (e.shiftKey) {
                             if (comparisonKeys.has(key)) comparisonKeys.delete(key);
-                            else if (comparisonKeys.size < 8) comparisonKeys.add(key);
+                            else if (Array.from(comparisonKeys).filter((k) => visibleRowKeySet.has(k)).length < 8) comparisonKeys.add(key);
                             else showToast('You can compare up to 8 visible variants at once.', 'warning');
                             renderAnalysisPanel(panel);
                             return;
@@ -14903,7 +14991,7 @@ ${'<'}/script>
             panel.querySelector('#aa-dot-compare')?.addEventListener('click', () => {
                 if (!chartSelectedKey) return;
                 if (comparisonKeys.has(chartSelectedKey)) comparisonKeys.delete(chartSelectedKey);
-                else if (comparisonKeys.size < 8) comparisonKeys.add(chartSelectedKey);
+                else if (Array.from(comparisonKeys).filter((k) => visibleRowKeySet.has(k)).length < 8) comparisonKeys.add(chartSelectedKey);
                 else { showToast('You can compare up to 8 visible variants at once.', 'warning'); return; }
                 renderAnalysisPanel(panel);
             });
@@ -15083,13 +15171,19 @@ ${'<'}/script>
             panel.querySelector('#aa-an-del-snap')?.addEventListener('click', () => {
                 const snaps = loadHistorySnapshots();
                 const prev = JSON.stringify(snaps);
+                const prevBase = safeGetStorage(KEYS.analysisBaseline);
                 const next = snaps.filter((s) => s.id !== selectedHistorySnapshotId);
                 saveHistorySnapshots(next);
+                if (next.length === 0) safeRemoveStorage(KEYS.analysisBaseline);
                 selectedHistorySnapshotId = next[0]?.id || '';
                 withPreservedFocus(panel, () => renderAnalysisPanel(panel));
                 showToast('Snapshot deleted.', 'info', 6500, {
                     label: 'Undo',
-                    onClick: () => { safeSetStorage(KEYS.historySnapshots, prev); if (activePanel === 'analysis') renderActivePanel(); },
+                    onClick: () => {
+                        safeSetStorage(KEYS.historySnapshots, prev);
+                        if (prevBase !== null) safeSetStorage(KEYS.analysisBaseline, prevBase);
+                        if (activePanel === 'analysis') renderActivePanel();
+                    },
                 });
             });
             panel.querySelector('#aa-an-hist-push')?.addEventListener('click', () => { pushHistoryToGist(); });
@@ -15407,7 +15501,7 @@ ${'<'}/script>
                         btn.addEventListener('click', () => {
                             const k = btn.dataset.aaChipClear;
                             const prev = JSON.stringify({ filterState, activePresetName, manualSearchTerm, manualSelectedOnly });
-                            if (k === 'creators') filterState.creators = { mode: 'all', selected: [] };
+                            if (k === 'creators') filterState.creators = { ...filterState.creators, mode: 'all', selected: [] };
                             else if (k === 'variants') filterState.variants = { ...filterState.variants, mode: 'all', selected: [], onlyCreators: [] };
                             else if (k === 'license') filterState.license = { mode: 'all', combinator: 'and' };
                             else if (k === 'manual') filterState.manual.items = [];
@@ -15490,6 +15584,9 @@ ${'<'}/script>
                 safeSetStorage(KEYS.activeEnabled, String(activeEnabled));
                 await fullSync();
             });
+            add('Actions', 'Toggle Sticky Active rows', onOff(analysisPrefs.stickyActiveRows), () => {
+                setStickyActiveRows(!analysisPrefs.stickyActiveRows);
+            });
             add('Actions', 'Toggle Priority pinned models', onOff(priorityEnabled), async () => {
                 priorityEnabled = !priorityEnabled;
                 safeSetStorage(KEYS.priorityEnabled, String(priorityEnabled));
@@ -15521,7 +15618,7 @@ ${'<'}/script>
                     const info = getRowModelAndVariant(group.parentTr);
                     if (!info.modelName) continue;
                     const shown = [group.parentTr, ...group.childTrs, group.subTr].some((tr) => tr && tr.style.display !== 'none');
-                    const variant = (group.subTr?.style.display !== 'none' && group.subTr?.getAttribute(ATTRS.subVariant)) || info.variantName;
+                    const variant = resolveActiveRowVariantForParent(group);
                     add('Models', info.modelName, shown ? getRowCreator(group.parentTr, info.modelName) : 'Hidden by filters', () => {
                         if (shown) scrollToRowByKey(info.modelName);
                         else showToast(`${info.modelName} is hidden by your active filters.`, 'info', 6500);
@@ -15611,14 +15708,16 @@ ${'<'}/script>
                 if (!item) return;
                 closePalette();
                 if (item.model && e.shiftKey) {
+                    const visibleKeys = new Set(getVisibleAnalysisRows(getTable()).map((r) => r.key));
+                    const visibleSelected = Array.from(comparisonKeys).filter((k) => visibleKeys.has(k)).length;
                     if (comparisonKeys.has(item.key)) {
                         comparisonKeys.delete(item.key);
                         showToast(`Removed ${item.model} from Compare.`, 'info');
-                    } else if (comparisonKeys.size < 8) {
+                    } else if (visibleSelected < 8) {
                         comparisonKeys.add(item.key);
                         showToast(`Added ${item.model} to Compare.`, 'success');
                     } else {
-                        showToast('Compare supports up to 8 variants at once.', 'warning');
+                        showToast('Compare supports up to 8 visible variants at once.', 'warning');
                     }
                     if (activePanel === 'analysis') renderActivePanel();
                 } else if (item.model && e.altKey) {
@@ -15940,6 +16039,11 @@ ${'<'}/script>
                     await fullSync();
                 });
 
+                const stickyActiveToggleBtn = mkMenuSwitch('aa-helper-sticky-active-toggle-btn', 'Sticky Active rows', 'Keep top Active rows stuck below the header while scrolling', () => {
+                    if (isBusy) return;
+                    setStickyActiveRows(!analysisPrefs.stickyActiveRows);
+                });
+
                 const priorityToggleBtn = mkMenuSwitch('aa-helper-priority-toggle-btn', 'Pin priority models', 'Enable or disable pinning priority models to top', async () => {
                     if (isBusy) return;
                     priorityEnabled = !priorityEnabled;
@@ -15991,7 +16095,7 @@ ${'<'}/script>
                     if (!isBusy) openPanel('priority', btn, { toggle: false });
                 });
 
-                vmenu.append(secToggles, zakkiToggleBtn, hideNativeBtn, compactBtn, activeToggleBtn, priorityToggleBtn, heatmapBtn, legend, sepRows, expandBtn, fieldsBtn, priorityBtn);
+                vmenu.append(secToggles, zakkiToggleBtn, hideNativeBtn, compactBtn, activeToggleBtn, stickyActiveToggleBtn, priorityToggleBtn, heatmapBtn, legend, sepRows, expandBtn, fieldsBtn, priorityBtn);
 
                 if (!IS_EXPORTED_SNAPSHOT) {
                     const sepAgent = document.createElement('div');
@@ -16223,6 +16327,7 @@ ${'<'}/script>
             const filterToggleBtn = document.getElementById('aa-helper-filter-toggle-btn');
             const filterBtn = document.getElementById('aa-helper-filter-btn');
             const activeToggleBtn = document.getElementById('aa-helper-active-toggle-btn');
+            const stickyActiveToggleBtn = document.getElementById('aa-helper-sticky-active-toggle-btn');
             const heatmapToggleBtn = document.getElementById('aa-helper-heatmap-toggle-btn');
             const priorityToggleBtn = document.getElementById('aa-helper-priority-toggle-btn');
             const priorityBtn = document.getElementById('aa-helper-priority-btn');
@@ -16395,6 +16500,10 @@ ${'<'}/script>
             if (activeToggleBtn) {
                 activeToggleBtn.setAttribute('aria-checked', String(activeEnabled));
             }
+            if (stickyActiveToggleBtn) {
+                stickyActiveToggleBtn.disabled = busy;
+                stickyActiveToggleBtn.setAttribute('aria-checked', String(analysisPrefs.stickyActiveRows));
+            }
             if (priorityToggleBtn) {
                 priorityToggleBtn.setAttribute('aria-checked', String(priorityEnabled));
             }
@@ -16509,12 +16618,20 @@ ${'<'}/script>
                 applyCustomFilters(table);
                 renderFilterChipsBar(table);
 
-                if (customSortCol && customSortDir) {
+                if (getCustomSortFields().length > 0) {
                     applyCustomSort(table);
-                } else if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
-                    applyNativeSort(table);
                 } else {
-                    restoreOriginalDomOrder(table, false);
+                    if (customSortCol !== null || customSortDir !== null || customSortExtras.length > 0) {
+                        customSortCol = null;
+                        customSortDir = null;
+                        customSortExtras = [];
+                        updateAllZakkiSortButtons(table);
+                    }
+                    if (IS_EXPORTED_SNAPSHOT && nativeSortOrigColIdx !== null && nativeSortDir !== null) {
+                        applyNativeSort(table);
+                    } else {
+                        restoreOriginalDomOrder(table, false);
+                    }
                 }
 
                 syncActiveRows(table);

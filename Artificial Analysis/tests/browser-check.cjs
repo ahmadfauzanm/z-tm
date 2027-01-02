@@ -49,7 +49,15 @@ async function scenario() {
     await wait(100);
     const cell = active()[0]?.cells[1];
     const box = cell?.getBoundingClientRect();
-    out.stickyOnTop = Boolean(box && cell.contains(document.elementFromPoint(box.left + 5, box.top + box.height / 2)));
+    out.scrollsAwayByDefault = Boolean(!active()[0]?.classList.contains('aa-active-sticky') && box && box.bottom <= 0);
+    document.getElementById('aa-helper-sticky-active-toggle-btn').click();
+    await wait(200);
+    const stickyBox = active()[0]?.cells[1]?.getBoundingClientRect();
+    out.stickyWhenEnabled = Boolean(stickyBox && active()[0].cells[1].contains(document.elementFromPoint(stickyBox.left + 5, stickyBox.top + stickyBox.height / 2)));
+    document.getElementById('aa-helper-sticky-active-toggle-btn').click();
+    await wait(150);
+    table.parentElement.scrollTop = 0;
+    await wait(100);
     button(active()[0], '⚡').click();
     await wait(500);
     out.removed = active().length === 0;
@@ -97,7 +105,7 @@ async function main() {
         }
         const { result, exceptionDetails } = await send(100, 'Runtime.evaluate', { expression: `(${scenario})()`, awaitPromise: true, returnByValue: true });
         assert.ok(!exceptionDetails, exceptionDetails?.exception?.description);
-        assert.deepEqual(result.value, { bar: true, stickyOnTop: true, removed: true, undone: true, heatmapOn: true, problems: [] });
+        assert.deepEqual(result.value, { bar: true, scrollsAwayByDefault: true, stickyWhenEnabled: true, removed: true, undone: true, heatmapOn: true, problems: [] });
         console.log('Browser check passed');
     } finally {
         clearTimeout(timer);

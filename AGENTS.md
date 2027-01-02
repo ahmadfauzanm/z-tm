@@ -11,9 +11,9 @@ Project: Tampermonkey userscripts. This file applies to the entire repository an
 - `Artificial Analysis/tests/browser-smoke.py`: local browser smoke tests.
 
 ## Before editing
-1. Read the relevant source, tests, and documentation. Inspect `git status --short --branch` and `git diff` to identify existing user changes.
-2. When a Git remote is available, run `git fetch origin` before substantial work and compare the current branch with its upstream (for example, `git status -sb`). Do not assume the task runs on `main`.
-3. Do **not** automatically `git pull`, `git stash`, reset, switch branches, or overwrite local changes. If synchronization would affect uncommitted work or introduce a merge/rebase, explain the blocker and use a safe approach. If the environment has no Git access, continue using the available checkout and disclose that freshness could not be verified.
+1. **Always sync/pull from the latest `main` (or `master`) first before starting any work.** Inspect `git status --short --branch` and `git diff` to check for local uncommitted changes, then run `git fetch origin` and pull the latest upstream (`git pull --ff-only origin main` or the repo's default `master`/`main` branch).
+2. If uncommitted local changes would conflict with pulling, or if fast-forward is not possible, do **not** discard or overwrite local work silently: explain the local changes/blocker to the user (or stash safely with a descriptive name only when appropriate and disclose it) before continuing. Never run destructive resets or force-overwrites. If the environment has no Git access, continue using the available checkout and disclose that freshness could not be verified.
+3. Read the relevant source, tests, and documentation after syncing to the latest branch state.
 4. Keep edits focused. Do not modify unrelated files, generated artifacts, or archived releases without a task-specific reason.
 
 ## Implementation rules
@@ -43,5 +43,5 @@ node "Artificial Analysis/tests/check-release.cjs"
 
 ## Git and delivery
 - Prefer descriptive Conventional Commit messages (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`) when creating commits.
-- **Do not commit, push, force-push, merge, or open a PR unless the task or execution workflow explicitly calls for it.** When asked to publish, verify branch/upstream and working-tree state first; never force-push without explicit authorization.
+- **After completing and validating work, automatically commit and push the changes to `main`** (verify branch/upstream and working-tree state first; never force-push without explicit authorization).
 - Summarize changes, relevant checks and their results, any unverified behavior, and remaining risks or follow-up actions.

@@ -1893,3 +1893,35 @@ test('2.25.0: sticky Active rows stop at half of the table and heat colors are o
     assert.match(api.heatColor(0), /^rgb\(/);
     assert.notEqual(api.heatColor(0), api.heatColor(1));
 });
+
+test('2.25.1: sticky Active rows default OFF, preserve legacy config hash, and disabled primary sort column drops out', () => {
+    const api = loadHelperApi(
+        ['setStickyActiveRows', 'computeConfigHash', 'exportUserConfigObject', 'getCustomSortFields'],
+        `
+        sticky: () => analysisPrefs.stickyActiveRows,
+        setSortState: (col, dir, extras, enabledIds) => {
+            customSortCol = col;
+            customSortDir = dir;
+            customSortExtras = extras;
+            zakkiFieldsConfig = normalizeZakkiFieldsConfig({ order: enabledIds, enabled: enabledIds });
+        }`
+    );
+    // Sticky Active rows must default to OFF so rows scroll normally unless opted in.
+    assert.equal(api.sticky(), false);
+    const legacyCfg = api.exportUserConfigObject();
+    const withoutFlag = JSON.parse(JSON.stringify(legacyCfg));
+    delete withoutFlag.analysisPrefs.stickyActiveRows;
+    assert.equal(api.computeConfigHash(legacyCfg), api.computeConfigHash(withoutFlag));
+
+    api.setStickyActiveRows(true);
+    assert.equal(api.sticky(), true);
+    assert.notEqual(api.computeConfigHash(api.exportUserConfigObject()), api.computeConfigHash(withoutFlag));
+    api.setStickyActiveRows(false);
+    assert.equal(api.sticky(), false);
+
+    // Disabling the primary sorted Zakki column must drop it from active sorts (promoting enabled extras).
+    api.setSortState('custom:cai', 'desc', [{ id: 'custom:release-date', dir: 'asc' }], ['custom:release-date']);
+    assert.deepEqual(JSON.parse(JSON.stringify(api.getCustomSortFields())), [{ id: 'custom:release-date', dir: 'asc' }]);
+    api.setSortState('custom:cai', 'desc', [], ['custom:release-date']);
+    assert.deepEqual(JSON.parse(JSON.stringify(api.getCustomSortFields())), []);
+});
